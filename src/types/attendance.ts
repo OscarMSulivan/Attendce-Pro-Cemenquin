@@ -25,6 +25,9 @@ export interface Employee {
   puesto?: string;
   departamento?: string; // Departamento del colaborador (mapeable a Gerencia para calibración salarial)
   gerencia?: string; // Gerencia a la que pertenece el departamento/colaborador
+  sueldoDiario?: number; // Sueldo diario del colaborador en MXN
+  fechaIngreso?: string; // Fecha de ingreso (YYYY-MM-DD o DD/MM/YYYY)
+  antiguedad?: string; // Antigüedad explícita si viene del Excel (si hay fechaIngreso se puede calcular dinámicamente)
   turno?: string;
   empresa?: string; // Nombre de la empresa o razón social origen (soporte multi-empresa)
   origenArchivo?: string; // Nombre del archivo desde el que se importó por última vez
@@ -37,6 +40,49 @@ export interface Employee {
 export function isEmployeeActive(emp?: Pick<Employee, 'status'> | null): boolean {
   if (!emp) return false;
   return (emp.status || 'activo') !== 'inactivo';
+}
+
+/**
+ * Calcula una etiqueta legible de antigüedad (ej. "3 años, 4 meses") a partir de una fecha de ingreso
+ * en formato YYYY-MM-DD o DD/MM/YYYY.
+ */
+export function formatAntiguedadFromFechaIngreso(
+  fechaIngreso?: string | null,
+  referenceDate: Date = new Date()
+): string {
+  if (!fechaIngreso || !fechaIngreso.trim()) return '';
+  const raw = fechaIngreso.trim();
+  let start: Date | null = null;
+
+  const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  const dmyMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+
+  if (isoMatch) {
+    start = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  } else if (dmyMatch) {
+    start = new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]));
+  } else {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) start = parsed;
+  }
+
+  if (!start || Number.isNaN(start.getTime()) || start > referenceDate) return '';
+
+  let years = referenceDate.getFullYear() - start.getFullYear();
+  let months = referenceDate.getMonth() - start.getMonth();
+  if (referenceDate.getDate() < start.getDate()) {
+    months -= 1;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+  if (years < 0) return '';
+
+  if (years === 0 && months === 0) return 'Menos de 1 mes';
+  if (years === 0) return `${months} ${months === 1 ? 'mes' : 'meses'}`;
+  if (months === 0) return `${years} ${years === 1 ? 'año' : 'años'}`;
+  return `${years} ${years === 1 ? 'año' : 'años'}, ${months} ${months === 1 ? 'mes' : 'meses'}`;
 }
 
 

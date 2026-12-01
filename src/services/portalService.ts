@@ -4,6 +4,7 @@
  */
 
 import {
+  DepartmentRecord,
   DispersalEmailDispatch,
   EmailServerConfig,
   IncidentRequest,
@@ -32,6 +33,7 @@ const STORAGE_KEYS = {
   EMAIL_CONFIG: 'attendancePro_portal_email_config_v1',
   EVALUATION_CAMPAIGNS: 'attendancePro_portal_eval_campaigns_v1',
   EVALUATION_RECORDS: 'attendancePro_portal_eval_records_v1',
+  DEPARTMENTS_CATALOG: 'attendancePro_portal_departments_catalog_v1',
 };
 
 export const DEFAULT_USERS: PortalUser[] = [
@@ -272,6 +274,7 @@ export class PortalService {
         selectedWeek: payload.selectedWeek as string | undefined,
         evaluationCampaigns: payload.evaluationCampaigns as EvaluationCampaign[] | undefined,
         evaluationRecords: payload.evaluationRecords as EmployeeEvaluationRecord[] | undefined,
+        departmentsCatalog: payload.departmentsCatalog as DepartmentRecord[] | undefined,
       },
     });
     fetch('/api/portal/sync', {
@@ -384,6 +387,7 @@ export class PortalService {
     config?: Record<string, any>;
     evaluationCampaigns?: EvaluationCampaign[];
     evaluationRecords?: EmployeeEvaluationRecord[];
+    departmentsCatalog?: DepartmentRecord[];
     serverInfo?: { hostname: string; uptime: number; storagePath: string };
   } | null> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return null;
@@ -491,13 +495,32 @@ export class PortalService {
         data.evaluationRecords = resolvedEvalRecords;
       }
 
+      // 7. Catálogo de Departamentos y Gerencias
+      const localDepartments = this.getDepartmentsCatalog();
+      const srvDepartments: DepartmentRecord[] | null = Array.isArray(data.departmentsCatalog)
+        ? data.departmentsCatalog
+        : null;
+      let resolvedDepartments: DepartmentRecord[] | undefined;
+      let departmentsNeedSync = false;
+      if (srvDepartments !== null) {
+        this.safeSetLocalStorage(STORAGE_KEYS.DEPARTMENTS_CATALOG, srvDepartments);
+        resolvedDepartments = srvDepartments;
+      } else if (localDepartments.length > 0) {
+        resolvedDepartments = localDepartments;
+        departmentsNeedSync = true;
+      }
+      if (resolvedDepartments !== undefined) {
+        data.departmentsCatalog = resolvedDepartments;
+      }
+
       // Si el servidor tenía menos usuarios o evaluaciones que el almacenamiento local (ej. tras un push / redeploy),
       // sincronizar al servidor los registros rescatados (sin resucitar dispersiones/liberaciones canceladas)
       if (
         usersNeedSync ||
         (srvDispersals.length === 0 && localDispersals.length > 0 && !data.updatedAt) ||
         evalCampaignsNeedSync ||
-        evalRecordsNeedSync
+        evalRecordsNeedSync ||
+        departmentsNeedSync
       ) {
         this.pushToServer({
           users: mergedUsers,
@@ -510,6 +533,9 @@ export class PortalService {
             : {}),
           ...(evalRecordsNeedSync && resolvedEvalRecords
             ? { evaluationRecords: resolvedEvalRecords }
+            : {}),
+          ...(departmentsNeedSync && resolvedDepartments
+            ? { departmentsCatalog: resolvedDepartments }
             : {}),
         });
       }
@@ -1460,6 +1486,32 @@ export class PortalService {
         evaluationCampaigns: campaigns,
         evaluationRecords: records,
       });
+    }
+  }
+
+  static getDepartmentsCatalog(): DepartmentRecord[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DEPARTMENTS_CATALOG);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed as DepartmentRecord[];
+        }
+      }
+    } catch (e) {
+      console.warn('Error loading departments catalog', e);
+    }
+    return [];
+  }
+
+  static saveDepartmentsCatalog(
+    departments: DepartmentRecord[],
+    options?: { skipSync?: boolean }
+  ): void {
+    this.safeSetLocalStorage(STORAGE_KEYS.DEPARTMENTS_CATALOG, departments);
+    if (!options?.skipSync) {
+      this.pushToServer({ departmentsCatalog: departments });
     }
   }
 }

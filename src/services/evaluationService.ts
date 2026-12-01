@@ -1006,10 +1006,17 @@ export function buildRecordsFromEmployeesDirectory(
         ...existing,
         empleadoId: normId || existing.empleadoId,
         nombre: emp.nombre?.trim() || existing.nombre,
+        fechaIngreso: existing.fechaIngreso || emp.fechaIngreso?.trim() || '',
         supervisor: emp.jefe?.trim() || existing.supervisor || 'SIN SUPERVISOR',
         puesto: emp.puesto?.trim() || existing.puesto,
         departamento: emp.departamento?.trim() || existing.departamento,
         gerencia: emp.gerencia?.trim() || existing.gerencia,
+        sueldoActual:
+          existing.sueldoActual !== undefined
+            ? existing.sueldoActual
+            : typeof emp.sueldoDiario === 'number' && emp.sueldoDiario > 0
+              ? emp.sueldoDiario
+              : undefined,
         actualizadaEn: nowIso,
       };
       mergedMap.set(existing.id, updated);
@@ -1031,12 +1038,16 @@ export function buildRecordsFromEmployeesDirectory(
       campaignId,
       empleadoId: normId || undefined,
       nombre: emp.nombre?.trim() || `Empleado ${normId || idx + 1}`,
-      fechaIngreso: '',
+      fechaIngreso: emp.fechaIngreso?.trim() || '',
       supervisor: emp.jefe?.trim() || 'SIN SUPERVISOR',
       puesto: emp.puesto?.trim() || '',
       area: emp.empresa?.trim() || '',
       departamento: emp.departamento?.trim() || undefined,
       gerencia: emp.gerencia?.trim() || undefined,
+      sueldoActual:
+        typeof emp.sueldoDiario === 'number' && emp.sueldoDiario > 0
+          ? emp.sueldoDiario
+          : undefined,
       justificacion: 'Evaluación Anual.',
       incidencias,
       puntajesIncidencias: scores.puntajesIncidencias,

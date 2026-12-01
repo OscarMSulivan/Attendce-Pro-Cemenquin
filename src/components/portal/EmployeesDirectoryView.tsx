@@ -26,14 +26,19 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { Employee, ScheduleConfig } from '../../types/attendance';
-import { PortalUser } from '../../types/portal';
+import {
+  Employee,
+  ScheduleConfig,
+  formatAntiguedadFromFechaIngreso,
+} from '../../types/attendance';
+import { DepartmentRecord, PortalUser } from '../../types/portal';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../../utils/calendarUtils';
 
 interface EmployeesDirectoryViewProps {
   empleadosDB: Record<string, Employee>;
   horarios: Record<string, ScheduleConfig>;
   portalUsers: PortalUser[];
+  departmentsCatalog?: DepartmentRecord[];
   isLoadingEmployees: boolean;
   onLoadEmployeesFile: (file: File, empresaTag?: string) => void;
   onUpsertEmployee: (emp: Employee) => void;
@@ -49,6 +54,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   empleadosDB,
   horarios,
   portalUsers,
+  departmentsCatalog = [],
   isLoadingEmployees,
   onLoadEmployeesFile,
   onUpsertEmployee,
@@ -83,6 +89,9 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     puesto: string;
     departamento: string;
     gerencia: string;
+    sueldoDiario: string;
+    fechaIngreso: string;
+    antiguedad: string;
     isEdit: boolean;
   }>({
     id: '',
@@ -94,6 +103,9 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     puesto: '',
     departamento: '',
     gerencia: '',
+    sueldoDiario: '',
+    fechaIngreso: '',
+    antiguedad: '',
     isEdit: false,
   });
 
@@ -219,6 +231,9 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       puesto: '',
       departamento: '',
       gerencia: '',
+      sueldoDiario: '',
+      fechaIngreso: '',
+      antiguedad: '',
       isEdit: false,
     });
     setIsModalOpen(true);
@@ -235,6 +250,12 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       puesto: emp.puesto || '',
       departamento: emp.departamento || '',
       gerencia: emp.gerencia || '',
+      sueldoDiario:
+        typeof emp.sueldoDiario === 'number' && emp.sueldoDiario > 0
+          ? String(emp.sueldoDiario)
+          : '',
+      fechaIngreso: emp.fechaIngreso || '',
+      antiguedad: emp.antiguedad || '',
       isEdit: true,
     });
     setIsModalOpen(true);
@@ -251,6 +272,12 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       alert('Por favor completa el ID, Nombre y Lista (Supervisor) del colaborador.');
       return;
     }
+    const parsedSalary = Number(editingEmp.sueldoDiario.replace(/,/g, '').trim());
+    const cleanSueldoDiario =
+      editingEmp.sueldoDiario.trim() !== '' && Number.isFinite(parsedSalary) && parsedSalary > 0
+        ? Math.round(parsedSalary * 100) / 100
+        : undefined;
+
     onUpsertEmployee({
       ...(empleadosDB[cleanId] || {}),
       id: cleanId,
@@ -261,6 +288,9 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       puesto: editingEmp.puesto.trim() || undefined,
       departamento: editingEmp.departamento.trim() || undefined,
       gerencia: editingEmp.gerencia.trim() || undefined,
+      sueldoDiario: cleanSueldoDiario,
+      fechaIngreso: editingEmp.fechaIngreso.trim() || undefined,
+      antiguedad: editingEmp.antiguedad.trim() || undefined,
       listaPersonalizada: true,
       ...(!editingEmp.isEdit ? { status: 'activo' as const, fechaBaja: undefined } : {}),
       actualizadoEn: new Date().toISOString(),
@@ -318,6 +348,10 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       Lista_Asignada_Supervisor: emp.jefe || 'GENERAL',
       Departamento: emp.departamento || '',
       Gerencia: emp.gerencia || '',
+      Sueldo_Diario: typeof emp.sueldoDiario === 'number' ? emp.sueldoDiario : '',
+      Fecha_Ingreso: emp.fechaIngreso || '',
+      Antiguedad:
+        emp.antiguedad || formatAntiguedadFromFechaIngreso(emp.fechaIngreso) || '',
       Empresa_Origen: emp.empresa || 'SIN ESPECIFICAR',
       Horario_Turno: emp.horario || 'ADMO',
       Lista_Blindada_Manual: emp.listaPersonalizada ? 'SÍ' : 'NO',
@@ -778,8 +812,30 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                               </span>
                             )}
                           </div>
+                          {(emp.departamento ||
+                            typeof emp.sueldoDiario === 'number' ||
+                            emp.fechaIngreso ||
+                            emp.antiguedad) && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              {emp.departamento && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[10px] font-semibold">
+                                  {emp.departamento}
+                                </span>
+                              )}
+                              {typeof emp.sueldoDiario === 'number' && emp.sueldoDiario > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[10px] font-mono font-semibold tabular-nums">
+                                  SD: ${emp.sueldoDiario.toFixed(2)}
+                                </span>
+                              )}
+                              {(emp.antiguedad || formatAntiguedadFromFechaIngreso(emp.fechaIngreso)) && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-700/40 border border-white/10 text-slate-300 text-[10px]">
+                                  Ant: {emp.antiguedad || formatAntiguedadFromFechaIngreso(emp.fechaIngreso)}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {emp.origenArchivo && (
-                            <div className="text-[10px] text-[#87888C] font-mono truncate max-w-[220px]">
+                            <div className="text-[10px] text-[#87888C] font-mono truncate max-w-[220px] mt-0.5">
                               Archivo: {emp.origenArchivo}
                             </div>
                           )}
@@ -1167,25 +1223,84 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
-                    Departamento (Opcional)
+                    Departamento
                   </label>
                   <input
                     type="text"
+                    list="cemenqtime-departments-datalist"
                     value={editingEmp.departamento}
-                    onChange={e => setEditingEmp(p => ({ ...p, departamento: e.target.value }))}
-                    placeholder="Ej. Seguridad Patrimonial / Calidad"
+                    onChange={e => {
+                      const val = e.target.value;
+                      const matched = departmentsCatalog.find(
+                        d => d.nombre.trim().toUpperCase() === val.trim().toUpperCase()
+                      );
+                      setEditingEmp(p => ({
+                        ...p,
+                        departamento: val,
+                        gerencia: matched?.gerenciaNombre || p.gerencia,
+                      }));
+                    }}
+                    placeholder="Ej. Producción / Seguridad e Higiene"
                     className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
                   />
+                  <datalist id="cemenqtime-departments-datalist">
+                    {departmentsCatalog.map(d => (
+                      <option key={d.id} value={d.nombre} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
-                    Gerencia (Calibración Salarial)
+                    Gerencia (Se autocompleta con Depto)
                   </label>
                   <input
                     type="text"
                     value={editingEmp.gerencia}
                     onChange={e => setEditingEmp(p => ({ ...p, gerencia: e.target.value }))}
-                    placeholder="Ej. Seguridad / Operaciones"
+                    placeholder="Ej. Gerencia de Producción"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-emerald-300 block mb-1">
+                    Sueldo Diario ($ MXN)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editingEmp.sueldoDiario}
+                    onChange={e => setEditingEmp(p => ({ ...p, sueldoDiario: e.target.value }))}
+                    placeholder="Ej. 450.00"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-emerald-500/30 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Fecha de Ingreso
+                  </label>
+                  <input
+                    type="date"
+                    value={editingEmp.fechaIngreso}
+                    onChange={e => setEditingEmp(p => ({ ...p, fechaIngreso: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Antigüedad
+                  </label>
+                  <input
+                    type="text"
+                    value={editingEmp.antiguedad}
+                    onChange={e => setEditingEmp(p => ({ ...p, antiguedad: e.target.value }))}
+                    placeholder={
+                      formatAntiguedadFromFechaIngreso(editingEmp.fechaIngreso) ||
+                      'Automática por fecha'
+                    }
                     className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
                   />
                 </div>

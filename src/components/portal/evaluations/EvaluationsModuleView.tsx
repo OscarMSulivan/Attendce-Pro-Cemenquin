@@ -43,6 +43,7 @@ import {
 import {
   getUserAllowedLists,
   userHasModuleAccess,
+  type DepartmentRecord,
   type PortalUser,
 } from '../../../types/portal';
 import type { Employee } from '../../../types/attendance';
@@ -64,6 +65,8 @@ export interface EvaluationsModuleViewProps {
   empleadosDB: Record<string, Employee>;
   campaigns: EvaluationCampaign[];
   records: EmployeeEvaluationRecord[];
+  departmentsCatalog?: DepartmentRecord[];
+  portalUsers?: PortalUser[];
   onSaveBundle: (
     campaigns: EvaluationCampaign[],
     records: EmployeeEvaluationRecord[],
@@ -168,6 +171,8 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
   empleadosDB,
   campaigns,
   records,
+  departmentsCatalog = [],
+  portalUsers = [],
   onSaveBundle,
   onShowToast,
 }) => {
@@ -1021,6 +1026,8 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
           records={records.filter((r) => r.campaignId === activeCampaign.id)}
           currentUser={currentUser}
           canAdmin={isManager}
+          departmentsCatalog={departmentsCatalog}
+          portalUsers={portalUsers}
           onUpdateCampaign={(updatedCamp) => {
             const nextCampaigns = campaigns.map((c) =>
               c.id === updatedCamp.id ? updatedCamp : c,

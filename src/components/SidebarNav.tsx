@@ -29,6 +29,7 @@ import {
   MessageCircle,
   X,
   Award,
+  Building2,
 } from 'lucide-react';
 import { UserRole, PortalUser, PortalModule, userHasModuleAccess, userHasAnyAdminPanelAccess } from '../types/portal';
 
@@ -154,6 +155,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       isActive: activeTab === 'empleados',
       badge: 0,
       show: checkAccess('empleados') || checkAccess('nomina'),
+    },
+    {
+      id: 'departamentos',
+      label: 'Departamentos y Gerencias',
+      icon: Building2,
+      onClick: () => handleAction(() => onTabChange('departamentos')),
+      isActive: activeTab === 'departamentos',
+      badge: 0,
+      show: checkAccess('departamentos') || checkAccess('empleados'),
     },
     {
       id: 'semaforo',

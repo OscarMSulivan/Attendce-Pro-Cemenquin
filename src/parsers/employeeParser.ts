@@ -253,6 +253,62 @@ export async function parseEmployeesFile(
       const colEmp = headerValues.findIndex(h => h.includes('empresa') || h.includes('razon') || h.includes('planta'));
       const colDepto = headerValues.findIndex(h => h.includes('departamento') || h.includes('depto') || h.includes('dpto'));
       const colGerencia = headerValues.findIndex(h => h.includes('gerencia') || h.includes('direccion'));
+      const colSueldo = headerValues.findIndex(
+        h =>
+          h.includes('sueldo diario') ||
+          h.includes('salario diario') ||
+          h.includes('sueldo_diario') ||
+          h === 'sd' ||
+          h === 'sdi' ||
+          h.includes('sueldo') ||
+          h.includes('salario')
+      );
+      const colFechaIngreso = headerValues.findIndex(
+        h =>
+          h.includes('fecha ingreso') ||
+          h.includes('fecha de ingreso') ||
+          h.includes('fecha_ingreso') ||
+          h.includes('hiredate') ||
+          h.includes('fecha alta') ||
+          h === 'ingreso'
+      );
+      const colAntiguedad = headerValues.findIndex(
+        h => h.includes('antiguedad') || h.includes('antigüedad')
+      );
+
+      const parseExcelDateISO = (rawVal: unknown): string => {
+        if (rawVal === null || rawVal === undefined || rawVal === '') return '';
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 1000 && rawVal < 100000) {
+          const utcDays = Math.floor(rawVal - 25569);
+          const d = new Date(utcDays * 86400 * 1000);
+          if (!Number.isNaN(d.getTime())) {
+            const y = d.getUTCFullYear();
+            const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+            const day = String(d.getUTCDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+          }
+        }
+        const s = String(rawVal).trim();
+        if (!s) return '';
+        const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        if (dmy) {
+          return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+        }
+        return s;
+      };
+
+      const parseSalaryVal = (rawVal: unknown): number | undefined => {
+        if (typeof rawVal === 'number') {
+          return Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal * 100) / 100 : undefined;
+        }
+        const s = String(rawVal ?? '')
+          .replace(/MXN|USD|\$|\s/gi, '')
+          .replace(/,/g, '')
+          .trim();
+        if (!s) return undefined;
+        const n = Number(s);
+        return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : undefined;
+      };
 
       for (let i = headerRowIdx + 1; i < rows.length; i++) {
         const row = rows[i] || [];
@@ -263,6 +319,9 @@ export async function parseEmployeesFile(
         const rowEmpresa = colEmp !== -1 ? String(row[colEmp] || '').trim().toUpperCase() : '';
         const rowDepto = colDepto !== -1 ? String(row[colDepto] || '').trim() : '';
         const rowGerencia = colGerencia !== -1 ? String(row[colGerencia] || '').trim() : '';
+        const rowSueldoDiario = colSueldo !== -1 ? parseSalaryVal(row[colSueldo]) : undefined;
+        const rowFechaIngreso = colFechaIngreso !== -1 ? parseExcelDateISO(row[colFechaIngreso]) : '';
+        const rowAntiguedad = colAntiguedad !== -1 ? String(row[colAntiguedad] || '').trim() : '';
         const parsedStatus = colStatus !== -1 ? parseEmployeeStatus(row[colStatus]) : undefined;
         if (parsedStatus) hasStatusColumn = true;
         const isInactive = parsedStatus === 'inactivo';
@@ -276,6 +335,9 @@ export async function parseEmployeesFile(
             empresa: rowEmpresa || detectedCompany,
             ...(rowDepto ? { departamento: rowDepto } : {}),
             ...(rowGerencia ? { gerencia: rowGerencia } : {}),
+            ...(rowSueldoDiario !== undefined ? { sueldoDiario: rowSueldoDiario } : {}),
+            ...(rowFechaIngreso ? { fechaIngreso: rowFechaIngreso } : {}),
+            ...(rowAntiguedad ? { antiguedad: rowAntiguedad } : {}),
             origenArchivo: file.name,
             actualizadoEn: nowISO,
             ...(parsedStatus ? { status: parsedStatus } : {}),

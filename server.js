@@ -487,6 +487,7 @@ function writeDatabase(partial) {
   }
   const mergedEvaluationCampaigns = Array.isArray(partial.evaluationCampaigns) ? partial.evaluationCampaigns : current.evaluationCampaigns;
   const mergedEvaluationRecords = Array.isArray(partial.evaluationRecords) ? partial.evaluationRecords : current.evaluationRecords;
+  const mergedDepartmentsCatalog = Array.isArray(partial.departmentsCatalog) ? partial.departmentsCatalog : current.departmentsCatalog;
   const updated = {
     ...current,
     ...cleanPartial,
@@ -505,6 +506,7 @@ function writeDatabase(partial) {
     ...mergedEmailConfig ? { emailConfig: mergedEmailConfig } : {},
     ...mergedEvaluationCampaigns !== void 0 ? { evaluationCampaigns: mergedEvaluationCampaigns } : {},
     ...mergedEvaluationRecords !== void 0 ? { evaluationRecords: mergedEvaluationRecords } : {},
+    ...mergedDepartmentsCatalog !== void 0 ? { departmentsCatalog: mergedDepartmentsCatalog } : {},
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   const diskSnapshot = transformBase64FieldsDeep(updated, "offload");
@@ -931,11 +933,12 @@ async function startServer() {
         ...body.config && typeof body.config === "object" ? { config: body.config } : {},
         ...body.emailConfig && typeof body.emailConfig === "object" ? { emailConfig: body.emailConfig } : emailServerFromConfig ? { emailConfig: emailServerFromConfig } : {},
         ...Array.isArray(body.evaluationCampaigns) ? { evaluationCampaigns: body.evaluationCampaigns } : {},
-        ...Array.isArray(body.evaluationRecords) ? { evaluationRecords: body.evaluationRecords } : {}
+        ...Array.isArray(body.evaluationRecords) ? { evaluationRecords: body.evaluationRecords } : {},
+        ...Array.isArray(body.departmentsCatalog) ? { departmentsCatalog: body.departmentsCatalog } : {}
       });
       const hasEmployeeChanges = body.empleadosDB && typeof body.empleadosDB === "object" || Array.isArray(body.deletedEmployeeIds);
       const shouldBroadcastReportes = Array.isArray(body.reportes) && (body.reportes.length > 0 || Boolean(body.clearReportes)) || Array.isArray(body.dispersals) && Array.isArray(updated.reportes) && updated.reportes.length > 0;
-      const hasRealtimeRelevantChanges = Array.isArray(body.incidents) || Array.isArray(body.dispersals) || Array.isArray(body.notifications) || body.releases && typeof body.releases === "object" || shouldBroadcastReportes || Array.isArray(body.users) || hasEmployeeChanges || Array.isArray(body.evaluationCampaigns) || Array.isArray(body.evaluationRecords);
+      const hasRealtimeRelevantChanges = Array.isArray(body.incidents) || Array.isArray(body.dispersals) || Array.isArray(body.notifications) || body.releases && typeof body.releases === "object" || shouldBroadcastReportes || Array.isArray(body.users) || hasEmployeeChanges || Array.isArray(body.evaluationCampaigns) || Array.isArray(body.evaluationRecords) || Array.isArray(body.departmentsCatalog);
       if (hasRealtimeRelevantChanges) {
         broadcastRealtimeEvent({
           type: "portal_sync",
@@ -948,6 +951,7 @@ async function startServer() {
             ...Array.isArray(body.notifications) ? { notifications: updated.notifications } : {},
             ...Array.isArray(body.evaluationCampaigns) ? { evaluationCampaigns: updated.evaluationCampaigns } : {},
             ...Array.isArray(body.evaluationRecords) ? { evaluationRecords: updated.evaluationRecords } : {},
+            ...Array.isArray(body.departmentsCatalog) ? { departmentsCatalog: updated.departmentsCatalog } : {},
             ...hasEmployeeChanges ? {
               empleadosDB: updated.empleadosDB,
               asignaciones: updated.asignaciones

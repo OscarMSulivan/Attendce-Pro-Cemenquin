@@ -9,6 +9,7 @@ export type PortalModule =
   | 'nomina'             // Módulo de Dispersión y Cálculo Global de Nómina
   | 'trabajar_listas'    // Módulo para Trabajar y Liberar Listas de Nómina Asignadas
   | 'empleados'          // Padrón Permanente de Empleados y Asignación de Listas (Multi-Empresa)
+  | 'departamentos'      // Catálogo de Departamentos y Gerencias (Estructura Organizacional)
   | 'semaforo'           // Semáforo de Nóminas y Monitoreo
   | 'incidencias'        // Bandeja de Incidencias
   | 'evaluaciones_admin' // Gestor / Distribuidor de Evaluaciones Anuales (RH)
@@ -25,6 +26,7 @@ export const ALL_PORTAL_MODULES: PortalModule[] = [
   'nomina',
   'trabajar_listas',
   'empleados',
+  'departamentos',
   'semaforo',
   'incidencias',
   'evaluaciones_admin',
@@ -53,6 +55,11 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
     short: 'Empleados y Listas',
     title: 'Padrón de Empleados y Listas',
     description: 'Consultar qué lista tiene cada empleado, gestionar múltiples empresas y reasignar listas permanentemente',
+  },
+  departamentos: {
+    short: 'Departamentos y Gerencias',
+    title: 'Catálogo de Departamentos y Gerencias',
+    description: 'Administrar departamentos de la empresa y asignar a qué Gerente responde cada departamento',
   },
   semaforo: {
     short: 'Semáforo',
@@ -111,6 +118,19 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
   },
 };
 
+export interface DepartmentRecord {
+  id: string;
+  nombre: string;
+  /** ID del PortalUser marcado como Gerente al que responde este departamento */
+  gerenteUserId?: string;
+  /** Snapshot del nombre del Gerente (por si se consulta sin cruzar ID) */
+  gerenteNombre?: string;
+  /** Nombre de la Gerencia (ej. "Producción", "Seguridad") */
+  gerenciaNombre?: string;
+  descripcion?: string;
+  actualizadoEn?: string;
+}
+
 export interface PortalUser {
   id: string;
   name: string;
@@ -125,6 +145,10 @@ export interface PortalUser {
   supervisorName?: string;
   // Todas las listas de nómina que este usuario tiene asignadas para trabajar
   assignedLists?: string[];
+  // Indica si este usuario es Gerente de Área (alimenta el catálogo oficial de Gerentes)
+  isGerente?: boolean;
+  // Nombre de la Gerencia que encabeza este usuario (ej. "Producción", "Seguridad")
+  gerenciaNombre?: string;
   // Gerencias asignadas para el módulo de Calibración de Incrementos Salariales
   assignedGerencias?: string[];
   // Si este supervisor está supliendo a otro por vacaciones, a quién suple
@@ -153,19 +177,27 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
     ) {
       return ['trabajar_listas', 'incidencias', 'evaluaciones'];
     }
-    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados')
+    const extra: PortalModule[] = [];
+    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados') y Departamentos ('departamentos')
     if (
       (user.role === 'rh' || user.allowedModules.includes('nomina')) &&
       !user.allowedModules.includes('empleados')
     ) {
-      return [...user.allowedModules, 'empleados'];
+      extra.push('empleados');
     }
-    return user.allowedModules;
+    if (
+      (user.role === 'rh' || user.allowedModules.includes('empleados') || user.allowedModules.includes('evaluaciones_admin')) &&
+      !user.allowedModules.includes('departamentos')
+    ) {
+      extra.push('departamentos');
+    }
+    return extra.length > 0 ? [...user.allowedModules, ...extra] : user.allowedModules;
   }
   if (user.role === 'rh') {
     return [
       'nomina',
       'empleados',
+      'departamentos',
       'semaforo',
       'incidencias',
       'evaluaciones_admin',
@@ -188,10 +220,65 @@ export function userHasModuleAccess(user: PortalUser, module: PortalModule): boo
 }
 
 /**
- * Devuelve las Gerencias normalizadas (MAYÚSCULAS) asignadas a un usuario para calibración salarial.
+ * Devuelve la lista oficial de Gerentes activos a partir de los usuarios marcados con `isGerente`.
  */
-export function getUserAllowedGerencias(user: PortalUser): string[] {
-  const list = Array.isArray(user.assignedGerencias) ? user.assignedGerencias : [];
+export function getGerentesFromUsers(users: PortalUser[]): PortalUser[] {
+  return (users || [])
+    .filter(u => u && u.active !== false && u.isGerente)
+    .sort((a, b) => (a.gerenciaNombre || a.name).localeCompare(b.gerenciaNombre || b.name, 'es'));
+}
+
+/**
+ * Construye un mapa Departamento -> Nombre de Gerencia a partir del catálogo oficial de Departamentos
+ * y los usuarios marcados como Gerente.
+ */
+export function buildDepartmentGerenciaMap(
+  departments: DepartmentRecord[],
+  users: PortalUser[],
+): Record<string, string> {
+  const userById = new Map<string, PortalUser>();
+  (users || []).forEach(u => userById.set(u.id, u));
+
+  const map: Record<string, string> = {};
+  (departments || []).forEach(dept => {
+    const deptName = dept?.nombre?.trim();
+    if (!deptName) return;
+    const manager = dept.gerenteUserId ? userById.get(dept.gerenteUserId) : undefined;
+    const gerenciaLabel =
+      manager?.gerenciaNombre?.trim() ||
+      dept.gerenciaNombre?.trim() ||
+      manager?.name?.trim() ||
+      dept.gerenteNombre?.trim() ||
+      '';
+    if (gerenciaLabel) {
+      map[deptName] = gerenciaLabel;
+    }
+  });
+  return map;
+}
+
+/**
+ * Devuelve las Gerencias normalizadas (MAYÚSCULAS) asignadas a un usuario para calibración salarial,
+ * incluyendo automáticamente su propia `gerenciaNombre` si está marcado como Gerente y las gerencias
+ * de los departamentos que le reportan en `departmentsCatalog`.
+ */
+export function getUserAllowedGerencias(
+  user: PortalUser,
+  departments?: DepartmentRecord[],
+): string[] {
+  const list: string[] = Array.isArray(user.assignedGerencias) ? [...user.assignedGerencias] : [];
+  if (user.isGerente) {
+    if (user.gerenciaNombre?.trim()) list.push(user.gerenciaNombre.trim());
+    if (user.name?.trim()) list.push(user.name.trim());
+  }
+  if (Array.isArray(departments)) {
+    departments.forEach(d => {
+      if (d.gerenteUserId === user.id) {
+        if (d.gerenciaNombre?.trim()) list.push(d.gerenciaNombre.trim());
+        if (d.nombre?.trim()) list.push(d.nombre.trim());
+      }
+    });
+  }
   return Array.from(
     new Set(
       list

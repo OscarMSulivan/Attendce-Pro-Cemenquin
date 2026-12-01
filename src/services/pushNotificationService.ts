@@ -55,6 +55,7 @@ export interface RealtimePortalPayload {
     asignaciones?: Record<string, string>;
     evaluationCampaigns?: any[];
     evaluationRecords?: any[];
+    departmentsCatalog?: any[];
   };
   presence?: Record<string, UserLivePresence>;
   activityFeed?: LiveActivityLogEntry[];

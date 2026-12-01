@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ALL_PORTAL_MODULES,
   DEFAULT_EMAIL_TEMPLATES,
+  DepartmentRecord,
   EmailServerConfig,
   PORTAL_MODULE_LABELS,
   PayrollDispersal,
@@ -63,6 +64,8 @@ interface AdminUsersViewProps {
   users: PortalUser[];
   supervisorsInCatalog: string[];
   availableGerencias?: string[];
+  departmentsCatalog?: DepartmentRecord[];
+  onSaveDepartments?: (next: DepartmentRecord[]) => void;
   onSaveUser: (user: PortalUser) => void;
   onDeleteUser: (userId: string) => void;
   horasLimiteLiberacion?: number;
@@ -99,6 +102,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   users,
   supervisorsInCatalog,
   availableGerencias = [],
+  departmentsCatalog = [],
+  onSaveDepartments,
   onSaveUser,
   onDeleteUser,
   horasLimiteLiberacion = 24,
@@ -470,6 +475,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   ]);
   const [assignedLists, setAssignedLists] = useState<string[]>([]);
   const [customListInput, setCustomListInput] = useState('');
+  const [isGerente, setIsGerente] = useState(false);
+  const [gerenciaNombre, setGerenciaNombre] = useState('');
+  const [managerDepartments, setManagerDepartments] = useState<string[]>([]);
+  const [customDeptInput, setCustomDeptInput] = useState('');
   const [assignedGerencias, setAssignedGerencias] = useState<string[]>([]);
   const [customGerenciaInput, setCustomGerenciaInput] = useState('');
   const [delegatedSupervisor, setDelegatedSupervisor] = useState('');
@@ -484,6 +493,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       return [
         'nomina',
         'empleados',
+        'departamentos',
         'semaforo',
         'incidencias',
         'evaluaciones_admin',
@@ -516,6 +526,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       presetRole === 'supervisor' && supervisorsInCatalog[0] ? [supervisorsInCatalog[0]] : [];
     setAssignedLists(initialList);
     setCustomListInput('');
+    setIsGerente(false);
+    setGerenciaNombre('');
+    setManagerDepartments([]);
+    setCustomDeptInput('');
     setAssignedGerencias([]);
     setCustomGerenciaInput('');
     setListSearchTerm('');
@@ -548,6 +562,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     );
     setAssignedLists(currentLists);
     setCustomListInput('');
+    setIsGerente(Boolean(u.isGerente));
+    setGerenciaNombre(u.gerenciaNombre || '');
+    const assignedDeptsForMgr = departmentsCatalog
+      .filter(d => d.gerenteUserId === u.id)
+      .map(d => d.nombre);
+    setManagerDepartments(Array.from(new Set(assignedDeptsForMgr)));
+    setCustomDeptInput('');
     setAssignedGerencias(
       Array.from(new Set((u.assignedGerencias || []).map(g => g.trim()).filter(Boolean)))
     );
@@ -625,6 +646,25 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setCustomGerenciaInput('');
   };
 
+  const handleToggleManagerDepartment = (deptName: string) => {
+    const clean = deptName.trim();
+    if (!clean) return;
+    setManagerDepartments(prev =>
+      prev.some(d => d.toUpperCase() === clean.toUpperCase())
+        ? prev.filter(d => d.toUpperCase() !== clean.toUpperCase())
+        : [...prev, clean]
+    );
+  };
+
+  const handleAddCustomManagerDepartment = () => {
+    const clean = customDeptInput.trim();
+    if (!clean) return;
+    if (!managerDepartments.some(d => d.toUpperCase() === clean.toUpperCase())) {
+      setManagerDepartments(prev => [...prev, clean]);
+    }
+    setCustomDeptInput('');
+  };
+
   const handleSelectRoleInModal = (newRole: UserRole) => {
     setRole(newRole);
     if (newRole === 'admin') {
@@ -651,12 +691,18 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         : employeeId.trim()
       : undefined;
 
-    const finalModules: PortalModule[] =
+    const baseModules: PortalModule[] =
       role === 'admin'
         ? [...ALL_PORTAL_MODULES]
         : allowedModules.length > 0
-        ? allowedModules
+        ? [...allowedModules]
         : getDefaultModulesForRole(role);
+
+    if (isGerente && !baseModules.includes('calibracion')) {
+      baseModules.push('calibracion');
+    }
+
+    const finalModules: PortalModule[] = Array.from(new Set(baseModules));
 
     const hasWorkListsAccess =
       role === 'supervisor' ||
@@ -667,13 +713,22 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       ? assignedLists.map(l => l.trim().toUpperCase()).filter(Boolean)
       : [];
 
+    const cleanGerenciaTitle = isGerente ? gerenciaNombre.trim() || name.trim() : undefined;
+
     const hasCalibrationAccess = finalModules.includes('calibracion');
     const cleanGerencias = hasCalibrationAccess
-      ? assignedGerencias.map(g => g.trim()).filter(Boolean)
+      ? Array.from(
+          new Set([
+            ...assignedGerencias.map(g => g.trim()).filter(Boolean),
+            ...(cleanGerenciaTitle ? [cleanGerenciaTitle] : []),
+          ])
+        )
       : [];
 
+    const userId = editingId || `user_${Date.now()}`;
+
     const newUser: PortalUser = {
-      id: editingId || `user_${Date.now()}`,
+      id: userId,
       name: name.trim(),
       username: username.trim(),
       password: password.trim(),
@@ -683,6 +738,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       allowedModules: finalModules,
       supervisorName: cleanLists.length > 0 ? cleanLists[0] : undefined,
       assignedLists: hasWorkListsAccess ? cleanLists : undefined,
+      isGerente: isGerente || undefined,
+      gerenciaNombre: cleanGerenciaTitle,
       assignedGerencias:
         hasCalibrationAccess && cleanGerencias.length > 0 ? cleanGerencias : undefined,
       delegatedSupervisor:
@@ -692,6 +749,73 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     };
 
     onSaveUser(newUser);
+
+    // Sincronizar departamentos a cargo de este Gerente en el catálogo oficial de Departamentos
+    if (onSaveDepartments) {
+      const nowIso = new Date().toISOString();
+      const selectedDeptKeys = new Set(
+        (isGerente ? managerDepartments : []).map(d => d.trim().toUpperCase()).filter(Boolean)
+      );
+
+      let changed = false;
+      const updatedCatalog: DepartmentRecord[] = departmentsCatalog.map(dept => {
+        const key = dept.nombre.trim().toUpperCase();
+        if (isGerente && selectedDeptKeys.has(key)) {
+          selectedDeptKeys.delete(key);
+          if (
+            dept.gerenteUserId !== userId ||
+            dept.gerenteNombre !== newUser.name ||
+            dept.gerenciaNombre !== cleanGerenciaTitle
+          ) {
+            changed = true;
+            return {
+              ...dept,
+              gerenteUserId: userId,
+              gerenteNombre: newUser.name,
+              gerenciaNombre: cleanGerenciaTitle,
+              actualizadoEn: nowIso,
+            };
+          }
+          return dept;
+        }
+        // Si antes reportaba a este usuario pero ya fue desmarcado o dejó de ser gerente
+        if (dept.gerenteUserId === userId) {
+          changed = true;
+          return {
+            ...dept,
+            gerenteUserId: undefined,
+            gerenteNombre: undefined,
+            gerenciaNombre: undefined,
+            actualizadoEn: nowIso,
+          };
+        }
+        return dept;
+      });
+
+      // Crear los departamentos nuevos escritos directamente desde el modal de usuario
+      if (isGerente && selectedDeptKeys.size > 0) {
+        managerDepartments.forEach((rawName, idx) => {
+          const key = rawName.trim().toUpperCase();
+          if (selectedDeptKeys.has(key)) {
+            selectedDeptKeys.delete(key);
+            changed = true;
+            updatedCatalog.push({
+              id: `dept_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              nombre: rawName.trim(),
+              gerenteUserId: userId,
+              gerenteNombre: newUser.name,
+              gerenciaNombre: cleanGerenciaTitle,
+              actualizadoEn: nowIso,
+            });
+          }
+        });
+      }
+
+      if (changed) {
+        onSaveDepartments(updatedCatalog);
+      }
+    }
+
     setIsModalOpen(false);
   };
 
@@ -2340,6 +2464,134 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           </span>
                         </label>
                       </div>
+                    </div>
+
+                    {/* Perfil de Gerente de Área (alimenta catálogo de Gerentes y Departamentos) */}
+                    <div className="p-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.05] space-y-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isGerente}
+                          onChange={e => {
+                            const next = e.target.checked;
+                            setIsGerente(next);
+                            if (next && !allowedModules.includes('calibracion')) {
+                              setAllowedModules(prev => [...prev, 'calibracion']);
+                            }
+                          }}
+                          className="w-4 h-4 mt-0.5 rounded accent-amber-400"
+                        />
+                        <div>
+                          <span className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                            <Crown className="w-3.5 h-3.5" />
+                            Es Gerente de Área (aparecerá en el catálogo oficial de Gerentes)
+                          </span>
+                          <p className="text-[11px] text-[#87888C] mt-0.5">
+                            Al activarlo se habilita su acceso a Calibración Salarial y podrás asignarle los departamentos que le reportan (ej. Producción, Seguridad e Higiene, Limpieza).
+                          </p>
+                        </div>
+                      </label>
+
+                      {isGerente && (
+                        <div className="space-y-3 pt-2 border-t border-amber-500/20">
+                          <div>
+                            <label className="block text-xs font-bold text-slate-300 mb-1">
+                              Nombre de la Gerencia *
+                            </label>
+                            <input
+                              type="text"
+                              value={gerenciaNombre}
+                              onChange={e => setGerenciaNombre(e.target.value)}
+                              placeholder="Ej: Gerencia de Producción, Gerencia de Seguridad, Operaciones"
+                              className="w-full px-3.5 py-2 bg-[#171821] border border-white/[0.1] rounded-xl text-xs font-semibold text-white focus:border-amber-400 outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-xs font-bold text-slate-300">
+                                Departamentos a su cargo ({managerDepartments.length})
+                              </label>
+                              {managerDepartments.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setManagerDepartments([])}
+                                  className="text-[11px] font-bold text-rose-400 hover:underline cursor-pointer"
+                                >
+                                  Limpiar
+                                </button>
+                              )}
+                            </div>
+
+                            {(() => {
+                              const allDeptNames = Array.from(
+                                new Set([
+                                  ...departmentsCatalog.map(d => d.nombre.trim()),
+                                  ...managerDepartments,
+                                ])
+                              )
+                                .filter(Boolean)
+                                .sort((a, b) => a.localeCompare(b, 'es'));
+
+                              return allDeptNames.length > 0 ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-1">
+                                  {allDeptNames.map(deptName => {
+                                    const isSelected = managerDepartments.some(
+                                      d => d.toUpperCase() === deptName.toUpperCase()
+                                    );
+                                    return (
+                                      <label
+                                        key={deptName}
+                                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer text-xs font-semibold transition-colors ${
+                                          isSelected
+                                            ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
+                                            : 'bg-[#171821] text-slate-300 border-white/[0.08] hover:border-white/20'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={isSelected}
+                                          onChange={() => handleToggleManagerDepartment(deptName)}
+                                          className="w-3.5 h-3.5 rounded accent-amber-400"
+                                        />
+                                        <span className="truncate">{deptName}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-[#87888C]">
+                                  Aún no hay departamentos en el catálogo. Agrega uno abajo (ej. Producción, Seguridad e Higiene, Limpieza).
+                                </p>
+                              );
+                            })()}
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={customDeptInput}
+                                onChange={e => setCustomDeptInput(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddCustomManagerDepartment();
+                                  }
+                                }}
+                                placeholder="Añadir departamento (ej: Seguridad e Higiene, Limpieza)..."
+                                className="flex-1 px-3 py-1.5 bg-[#171821] border border-white/[0.1] rounded-lg text-xs font-semibold text-white focus:border-amber-400 outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddCustomManagerDepartment}
+                                className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#171821] text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Añadir
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div>

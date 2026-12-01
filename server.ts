@@ -86,6 +86,7 @@ interface ServerPortalDatabase {
   liveActivityFeed?: any[];
   evaluationCampaigns?: unknown[];
   evaluationRecords?: unknown[];
+  departmentsCatalog?: unknown[];
   fieldCheckins?: unknown[];
   updatedAt?: string;
 }
@@ -701,6 +702,10 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
     ? partial.evaluationRecords
     : current.evaluationRecords;
 
+  const mergedDepartmentsCatalog: unknown[] | undefined = Array.isArray(partial.departmentsCatalog)
+    ? partial.departmentsCatalog
+    : current.departmentsCatalog;
+
   const updated: ServerPortalDatabase = {
     ...current,
     ...cleanPartial,
@@ -726,6 +731,9 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
       : {}),
     ...(mergedEvaluationRecords !== undefined
       ? { evaluationRecords: mergedEvaluationRecords }
+      : {}),
+    ...(mergedDepartmentsCatalog !== undefined
+      ? { departmentsCatalog: mergedDepartmentsCatalog }
       : {}),
     updatedAt: new Date().toISOString(),
   };
@@ -1255,6 +1263,9 @@ async function startServer() {
         ...(Array.isArray(body.evaluationRecords)
           ? { evaluationRecords: body.evaluationRecords }
           : {}),
+        ...(Array.isArray(body.departmentsCatalog)
+          ? { departmentsCatalog: body.departmentsCatalog }
+          : {}),
       } as Partial<ServerPortalDatabase>);
 
       const hasEmployeeChanges =
@@ -1274,7 +1285,8 @@ async function startServer() {
         Array.isArray(body.users) ||
         hasEmployeeChanges ||
         Array.isArray(body.evaluationCampaigns) ||
-        Array.isArray(body.evaluationRecords);
+        Array.isArray(body.evaluationRecords) ||
+        Array.isArray(body.departmentsCatalog);
 
       if (hasRealtimeRelevantChanges) {
         broadcastRealtimeEvent({
@@ -1291,6 +1303,9 @@ async function startServer() {
               : {}),
             ...(Array.isArray(body.evaluationRecords)
               ? { evaluationRecords: updated.evaluationRecords }
+              : {}),
+            ...(Array.isArray(body.departmentsCatalog)
+              ? { departmentsCatalog: updated.departmentsCatalog }
               : {}),
             ...(hasEmployeeChanges
               ? {

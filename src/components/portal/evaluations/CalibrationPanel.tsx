@@ -23,7 +23,12 @@ import {
   type EvaluationCampaign,
   type SalaryPeriodicity,
 } from '../../../types/evaluations';
-import { getUserAllowedGerencias, type PortalUser } from '../../../types/portal';
+import {
+  buildDepartmentGerenciaMap,
+  getUserAllowedGerencias,
+  type DepartmentRecord,
+  type PortalUser,
+} from '../../../types/portal';
 import {
   calculateAdjustedIncrement,
   calculateSuggestedIncrement,
@@ -37,6 +42,8 @@ interface CalibrationPanelProps {
   records: EmployeeEvaluationRecord[];
   currentUser: PortalUser;
   canAdmin: boolean;
+  departmentsCatalog?: DepartmentRecord[];
+  portalUsers?: PortalUser[];
   onUpdateCampaign: (updated: EvaluationCampaign) => void | Promise<void>;
   onUpdateRecords: (updatedRecords: EmployeeEvaluationRecord[]) => void | Promise<void>;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -61,6 +68,8 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
   records,
   currentUser,
   canAdmin,
+  departmentsCatalog = [],
+  portalUsers = [],
   onUpdateCampaign,
   onUpdateRecords,
   onShowToast,
@@ -79,13 +88,20 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
     [campaign.calibrationConfig],
   );
 
+  // Mapa efectivo: Catálogo global de Departamentos -> Gerente + overrides específicos de la campaña
+  const effectiveDeptMap = useMemo(() => {
+    const globalMap = buildDepartmentGerenciaMap(departmentsCatalog, portalUsers);
+    return {
+      ...globalMap,
+      ...(calConfig.departamentoGerenciaMap || {}),
+    };
+  }, [departmentsCatalog, portalUsers, calConfig.departamentoGerenciaMap]);
+
   // Estado local de configuración RH (para evitar guardar en cada tecla)
   const [topeInput, setTopeInput] = useState<string>(String(calConfig.topePorcentaje));
   const [periodicity, setPeriodicity] = useState<SalaryPeriodicity>(calConfig.periodicidadSueldo);
   const [showDeptMapper, setShowDeptMapper] = useState<boolean>(false);
-  const [deptMapDraft, setDeptMapDraft] = useState<Record<string, string>>(
-    calConfig.departamentoGerenciaMap || {},
-  );
+  const [deptMapDraft, setDeptMapDraft] = useState<Record<string, string>>(effectiveDeptMap);
 
   // Borrador local de ajustes por registro (permite jugar con % en tiempo real sin saturar API)
   const [drafts, setDrafts] = useState<Record<string, DraftEdit>>({});
@@ -97,8 +113,8 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
   useEffect(() => {
     setTopeInput(String(calConfig.topePorcentaje));
     setPeriodicity(calConfig.periodicidadSueldo);
-    setDeptMapDraft(calConfig.departamentoGerenciaMap || {});
-  }, [campaign.id, calConfig.topePorcentaje, calConfig.periodicidadSueldo, calConfig.departamentoGerenciaMap]);
+    setDeptMapDraft(effectiveDeptMap);
+  }, [campaign.id, calConfig.topePorcentaje, calConfig.periodicidadSueldo, effectiveDeptMap]);
 
   // Limpiar borradores al cambiar de campaña
   useEffect(() => {
@@ -135,13 +151,16 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
       computeGerenciaBudgetSummary(
         effectiveRecords,
         effectiveTope,
-        calConfig.departamentoGerenciaMap,
+        effectiveDeptMap,
       ),
-    [effectiveRecords, effectiveTope, calConfig.departamentoGerenciaMap],
+    [effectiveRecords, effectiveTope, effectiveDeptMap],
   );
 
   // Filtrar gerencias permitidas si el usuario no es RH/Admin
-  const allowedGerencias = useMemo(() => getUserAllowedGerencias(currentUser), [currentUser]);
+  const allowedGerencias = useMemo(
+    () => getUserAllowedGerencias(currentUser, departmentsCatalog),
+    [currentUser, departmentsCatalog],
+  );
 
   const visibleSummaries = useMemo(() => {
     if (canAdmin || allowedGerencias === null) return allSummaries;

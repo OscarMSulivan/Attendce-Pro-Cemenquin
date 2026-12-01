@@ -21,6 +21,7 @@ import {
   Sparkles,
   TrendingUp,
   Award,
+  Building2,
 } from 'lucide-react';
 import {
   PortalUser,
@@ -643,6 +644,31 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
                     ? 'Abrir Calibración'
                     : 'Abrir Evaluaciones'}
                 </span>
+                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
+              </div>
+            </div>
+          )}
+
+          {/* Módulo: Catálogo de Departamentos y Gerencias */}
+          {(userHasModuleAccess(currentUser, 'departamentos') ||
+            userHasModuleAccess(currentUser, 'empleados')) && (
+            <div
+              onClick={() => onNavigateTab('departamentos')}
+              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-emerald-400/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
+            >
+              <div>
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 mb-3.5 group-hover:scale-105 transition-transform">
+                  <Building2 className="w-5 h-5" />
+                </div>
+                <h4 className="text-sm font-extrabold text-white group-hover:text-emerald-300 transition-colors">
+                  Departamentos y Gerencias
+                </h4>
+                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
+                  Concentrado de departamentos de la empresa y a qué Gerente de Área responde cada uno.
+                </p>
+              </div>
+              <div className="flex items-center text-xs font-bold text-emerald-300 mt-4 pt-3 border-t border-white/[0.05]">
+                <span>Abrir Catálogo</span>
                 <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
               </div>
             </div>

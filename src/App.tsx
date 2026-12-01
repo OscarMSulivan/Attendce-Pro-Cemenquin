@@ -91,6 +91,9 @@ const AdminUsersView = React.lazy(() =>
 const EmployeesDirectoryView = React.lazy(() =>
   import('./components/portal/EmployeesDirectoryView').then(m => ({ default: m.EmployeesDirectoryView }))
 );
+const DepartmentsCatalogView = React.lazy(() =>
+  import('./components/portal/DepartmentsCatalogView').then(m => ({ default: m.DepartmentsCatalogView }))
+);
 const ContpaqiExportView = React.lazy(() =>
   import('./components/portal/ContpaqiExportView').then(m => ({ default: m.ContpaqiExportView }))
 );
@@ -110,6 +113,7 @@ import type { FieldCheckinRecord } from './types/fieldCheckin';
 import { PortalService } from './services/portalService';
 import { PushNotificationService } from './services/pushNotificationService';
 import {
+  DepartmentRecord,
   PortalUser,
   IncidentRequest,
   PayrollRelease,
@@ -255,6 +259,13 @@ export default function App() {
   const [evaluationRecords, setEvaluationRecords] = useState<EmployeeEvaluationRecord[]>(() =>
     PortalService.getEvaluationRecords()
   );
+  const [departmentsCatalog, setDepartmentsCatalog] = useState<DepartmentRecord[]>(() =>
+    PortalService.getDepartmentsCatalog()
+  );
+  const handleSaveDepartmentsCatalog = useCallback((next: DepartmentRecord[]) => {
+    setDepartmentsCatalog(next);
+    PortalService.saveDepartmentsCatalog(next);
+  }, []);
   const [fieldCheckins, setFieldCheckins] = useState<FieldCheckinRecord[]>([]);
   const mobileCheckinToken = useMemo(() => {
     if (typeof window === 'undefined') return '';
@@ -375,6 +386,9 @@ export default function App() {
           }
           if (Array.isArray(serverData.evaluationRecords)) {
             setEvaluationRecords(serverData.evaluationRecords);
+          }
+          if (Array.isArray(serverData.departmentsCatalog)) {
+            setDepartmentsCatalog(serverData.departmentsCatalog);
           }
           const localHorarios = StorageService.loadHorarios();
           const hydratedHorarios: Record<string, ScheduleConfig> = {
@@ -1384,6 +1398,10 @@ export default function App() {
         PortalService.saveEvaluationRecords(incomingState.evaluationRecords, { skipSync: true });
         setEvaluationRecords(incomingState.evaluationRecords);
       }
+      if (Array.isArray(incomingState.departmentsCatalog)) {
+        PortalService.saveDepartmentsCatalog(incomingState.departmentsCatalog, { skipSync: true });
+        setDepartmentsCatalog(incomingState.departmentsCatalog);
+      }
     });
 
     return () => {
@@ -1492,6 +1510,7 @@ export default function App() {
       nomina: 'En Dispersión y Cálculo de Nómina',
       trabajar_listas: `Trabajando lista ${selectedSupervisor || currentUser.supervisorName || 'asignada'}`,
       empleados: 'Consultando Padrón Multi-Empresa y Listas',
+      departamentos: 'Gestionando Catálogo de Departamentos y Gerencias',
       semaforo: 'Auditando Semáforo de Liberación RH',
       incidencias: 'Revisando Bandeja de Incidencias',
       evaluaciones: 'Gestionando Evaluaciones Anuales',
@@ -5039,12 +5058,16 @@ export default function App() {
       }
     });
     portalUsers.forEach(u => {
+      if (u.isGerente && u.gerenciaNombre?.trim()) set.add(u.gerenciaNombre.trim());
       (u.assignedGerencias || []).forEach(g => {
         if (g?.trim()) set.add(g.trim());
       });
     });
+    departmentsCatalog.forEach(d => {
+      if (d?.gerenciaNombre?.trim()) set.add(d.gerenciaNombre.trim());
+    });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [empleadosDB, evaluationRecords, evaluationCampaigns, portalUsers]);
+  }, [empleadosDB, evaluationRecords, evaluationCampaigns, portalUsers, departmentsCatalog]);
 
   // Supervisores presentes en la lista activa en pantalla para dispersión directa en 1 clic (sin pop-up)
   const activeListSupervisors = useMemo(() => {
@@ -5449,12 +5472,31 @@ export default function App() {
                     empleadosDB={empleadosDB}
                     horarios={horarios}
                     portalUsers={portalUsers}
+                    departmentsCatalog={departmentsCatalog}
                     isLoadingEmployees={isLoadingEmployees}
                     onLoadEmployeesFile={handleLoadEmployees}
                     onUpsertEmployee={handleUpsertEmployee}
                     onBulkUpdateEmployees={handleBulkUpdateEmployees}
                     onDeleteEmployee={handleDeleteEmployee}
                     onRenameSupervisorList={handleRenameSupervisorList}
+                  />
+                )}
+
+              {/* MÓDULO DE CATÁLOGO DE DEPARTAMENTOS Y GERENCIAS */}
+              {portalTab === 'departamentos' &&
+                (userHasModuleAccess(currentUser, 'departamentos') ||
+                  userHasModuleAccess(currentUser, 'empleados')) && (
+                  <DepartmentsCatalogView
+                    departments={departmentsCatalog}
+                    portalUsers={portalUsers}
+                    empleadosDB={empleadosDB}
+                    onSaveDepartments={handleSaveDepartmentsCatalog}
+                    onNavigateToUsers={
+                      userHasAnyAdminPanelAccess(currentUser)
+                        ? () => setPortalTab('usuarios')
+                        : undefined
+                    }
+                    onShowToast={(msg, type = 'info') => showToast(msg, type)}
                   />
                 )}
 
@@ -5678,6 +5720,8 @@ export default function App() {
                   empleadosDB={empleadosDB}
                   campaigns={evaluationCampaigns}
                   records={evaluationRecords}
+                  departmentsCatalog={departmentsCatalog}
+                  portalUsers={portalUsers}
                   onSaveBundle={(nextCampaigns, nextRecords) => {
                     setEvaluationCampaigns(nextCampaigns);
                     setEvaluationRecords(nextRecords);
@@ -5692,6 +5736,8 @@ export default function App() {
                   users={portalUsers}
                   supervisorsInCatalog={supervisorsList}
                   availableGerencias={availableGerencias}
+                  departmentsCatalog={departmentsCatalog}
+                  onSaveDepartments={handleSaveDepartmentsCatalog}
                   onSaveUser={handleSavePortalUser}
                   onDeleteUser={handleDeletePortalUser}
                   horasLimiteLiberacion={config.horasLimiteLiberacion}
