@@ -25,6 +25,11 @@ import {
   buildRecordsFromEmployeesDirectory,
   analyzeEvaluationsExcelBuffer,
   applyExcelMappingToCampaign,
+  parseCurrencyNumber,
+  calculateSuggestedIncrement,
+  calculateAdjustedIncrement,
+  computeGerenciaBudgetSummary,
+  resolveRecordGerencia,
 } from '../src/services/evaluationService.ts';
 
 test('1. Equivalencias de incidencias: rangos por defecto, huecos, negativos y NaN', () => {
@@ -487,5 +492,149 @@ test('8. Incidencias personalizadas para claves/columnas no reconocidas (ej. Act
   assert.equal(html.includes('Actas Administrativas'), true);
   assert.equal(html.includes('Informativo'), true);
 });
+
+test('10. Calibración salarial: bolsa en pesos, rebalanceo sin tope individual % y validación de exceso', () => {
+  assert.equal(parseCurrencyNumber('$15,200.50'), 15200.5);
+  assert.equal(parseCurrencyNumber('MXN 10,000'), 10000);
+  assert.equal(parseCurrencyNumber(12500), 12500);
+  assert.equal(parseCurrencyNumber(0), undefined);
+  assert.equal(parseCurrencyNumber('N/A'), undefined);
+
+  // Tope 7% para calificación 100
+  const sug100 = calculateSuggestedIncrement(100, 10000, 7);
+  assert.equal(sug100.porcentajeSugerido, 7);
+  assert.equal(sug100.incrementoSugeridoPesos, 700);
+
+  const sug80 = calculateSuggestedIncrement(80, 20000, 7);
+  assert.equal(sug80.porcentajeSugerido, 5.6);
+  assert.equal(sug80.incrementoSugeridoPesos, 1120);
+
+  const adj = calculateAdjustedIncrement(10000, 10);
+  assert.equal(adj.incrementoAjustadoPesos, 1000);
+  assert.equal(adj.nuevoSueldo, 11000);
+
+  const baseComp = createEmptyCompetencies();
+  const baseScores = calculateEvaluationScores(
+    { faltas: 0, incapacidades: 0, retardos: 0, permisos: 0 },
+    baseComp,
+    DEFAULT_INCIDENCE_RULES,
+  );
+
+  const makeRec = (overrides: Partial<EmployeeEvaluationRecord>): EmployeeEvaluationRecord => ({
+    id: `rec_${Math.random()}`,
+    campaignId: 'camp_cal',
+    nombre: 'Colaborador',
+    fechaIngreso: '01/01/2020',
+    supervisor: 'JEFE 1',
+    puesto: 'Guardia',
+    area: 'Planta',
+    departamento: 'Vigilancia',
+    justificacion: 'Anual',
+    incidencias: { faltas: 0, incapacidades: 0, retardos: 0, permisos: 0 },
+    puntajesIncidencias: baseScores.puntajesIncidencias,
+    competencias: baseComp,
+    puntajeCompetencias: 10,
+    porcentajeCompetencias: 100,
+    calificacionFinal: 100,
+    status: 'completada',
+    actualizadaEn: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+
+  const deptMap = { Vigilancia: 'Seguridad' };
+
+  // Dos empleados en Seguridad (mapeados vía departamento -> gerencia):
+  // Emp A: sueldo 10,000, calif 100 -> sug 7% ($700)
+  // Emp B: sueldo 20,000, calif 80 -> sug 5.6% ($1,120)
+  // Bolsa total Seguridad = $1,820
+  const empA = makeRec({ id: 'a', nombre: 'Ana', sueldoActual: 10000, calificacionFinal: 100 });
+  const empB = makeRec({ id: 'b', nombre: 'Beto', sueldoActual: 20000, calificacionFinal: 80 });
+
+  assert.equal(resolveRecordGerencia(empA, deptMap), 'Seguridad');
+
+  const initialSummaries = computeGerenciaBudgetSummary([empA, empB], 7, deptMap);
+  assert.equal(initialSummaries.length, 1);
+  assert.equal(initialSummaries[0].gerenciaLabel, 'Seguridad');
+  assert.equal(initialSummaries[0].bolsaAutorizadaPesos, 1820);
+  assert.equal(initialSummaries[0].totalAsignadoPesos, 1820);
+  assert.equal(initialSummaries[0].saldoDisponiblePesos, 0);
+  assert.equal(initialSummaries[0].excedido, false);
+
+  // Gerente sube a Ana a 10% (> 7%, sin tope individual -> $1,000) y baja a Beto a 4.1% ($820)
+  // Total = $1,820 exacto -> permitido (excedido === false)
+  const rebalanced = computeGerenciaBudgetSummary(
+    [
+      { ...empA, porcentajeAjustado: 10 },
+      { ...empB, porcentajeAjustado: 4.1 },
+    ],
+    7,
+    deptMap,
+  );
+  assert.equal(rebalanced[0].totalAsignadoPesos, 1820);
+  assert.equal(rebalanced[0].saldoDisponiblePesos, 0);
+  assert.equal(rebalanced[0].excedido, false);
+
+  // Si sube a Ana a 11% ($1,100) y deja a Beto en 4.1% ($820) -> $1,920 > $1,820 -> excedido === true
+  const overBudget = computeGerenciaBudgetSummary(
+    [
+      { ...empA, porcentajeAjustado: 11 },
+      { ...empB, porcentajeAjustado: 4.1 },
+    ],
+    7,
+    deptMap,
+  );
+  assert.equal(overBudget[0].totalAsignadoPesos, 1920);
+  assert.equal(overBudget[0].saldoDisponiblePesos, -100);
+  assert.equal(overBudget[0].excedido, true);
+});
+
+test('11. Importación Excel detecta e importa Sueldo, Departamento y Gerencia sin sumarlos como incidencias', () => {
+  const seeded = buildRecordsFromEmployeesDirectory(
+    {
+      '00501': {
+        id: '00501',
+        nombre: 'CARLOS MENDEZ',
+        jefe: 'SUPERVISOR SEG',
+        horario: 'ADMO',
+        puesto: 'Guardia',
+        empresa: 'CEMENQUIN',
+      },
+    },
+    'camp_cal_2026',
+    DEFAULT_INCIDENCE_RULES,
+  );
+
+  const rows = [
+    ['No_Emp', 'Nombre', 'Departamento', 'Gerencia', 'Sueldo Mensual', 'FI', 'RE'],
+    ['501', 'CARLOS MENDEZ', 'Vigilancia', 'Seguridad', '$14,500.00', 1, 2],
+  ];
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Padron');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const analysis = analyzeEvaluationsExcelBuffer(buf, undefined, {});
+  assert.equal(analysis.suggestedMapping.departamentoColumn, 'Departamento');
+  assert.equal(analysis.suggestedMapping.gerenciaColumn, 'Gerencia');
+  assert.equal(analysis.suggestedMapping.salaryColumn, 'Sueldo Mensual');
+  assert.equal(analysis.suggestedMapping.columnMetricMap['Sueldo Mensual'], 'ignore');
+
+  const preview = applyExcelMappingToCampaign(
+    analysis,
+    analysis.suggestedMapping,
+    'camp_cal_2026',
+    DEFAULT_INCIDENCE_RULES,
+    seeded.records,
+  );
+
+  assert.equal(preview.matchedCount, 1);
+  const carlos = preview.finalCampaignRecords[0];
+  assert.equal(carlos.sueldoActual, 14500);
+  assert.equal(carlos.departamento, 'Vigilancia');
+  assert.equal(carlos.gerencia, 'Seguridad');
+  assert.equal(carlos.incidencias.faltas, 1);
+  assert.equal(carlos.incidencias.retardos, 2);
+});
+
 
 

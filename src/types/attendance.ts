@@ -23,6 +23,8 @@ export interface Employee {
   horario?: string; // Código de horario asignado (ej: "ADMO")
   tipoHorario?: string;
   puesto?: string;
+  departamento?: string; // Departamento del colaborador (mapeable a Gerencia para calibración salarial)
+  gerencia?: string; // Gerencia a la que pertenece el departamento/colaborador
   turno?: string;
   empresa?: string; // Nombre de la empresa o razón social origen (soporte multi-empresa)
   origenArchivo?: string; // Nombre del archivo desde el que se importó por última vez

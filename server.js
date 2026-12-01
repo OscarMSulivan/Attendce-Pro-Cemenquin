@@ -29,7 +29,21 @@ function buildSupervisorPortalLink(baseUrl, semanaNumero, supervisorName) {
     String(semanaNumero || "")
   )}&supervisor=${encodeURIComponent(String(supervisorName || ""))}`;
 }
+var MAX_UPLOAD_MEMORY_CACHE_ENTRIES = 150;
 var uploadMemoryCache = /* @__PURE__ */ new Map();
+var mirrorBackupQueue = Promise.resolve();
+var isCheckingExpiringReminders = false;
+function setUploadMemoryCache(key, value) {
+  if (uploadMemoryCache.has(key)) {
+    uploadMemoryCache.delete(key);
+  }
+  uploadMemoryCache.set(key, value);
+  while (uploadMemoryCache.size > MAX_UPLOAD_MEMORY_CACHE_ENTRIES) {
+    const oldestKey = uploadMemoryCache.keys().next().value;
+    if (oldestKey === void 0) break;
+    uploadMemoryCache.delete(oldestKey);
+  }
+}
 var BASE64_FIELDS = /* @__PURE__ */ new Set([
   "formatoSubidoBase64",
   "archivoFormatoBase64",
@@ -74,7 +88,7 @@ function offloadBase64String(raw, fieldName) {
       }
     } catch {
     }
-    uploadMemoryCache.set(fileName, raw);
+    setUploadMemoryCache(fileName, raw);
     return `@upload:${fileName}`;
   } catch (err) {
     console.warn("No se pudo externalizar adjunto base64 a disco:", err);
@@ -93,7 +107,7 @@ function hydrateBase64String(ref) {
     const filePath = path.join(UPLOADS_DIR, fileName);
     if (fs.existsSync(filePath)) {
       const content = fs.readFileSync(filePath, "utf-8");
-      uploadMemoryCache.set(fileName, content);
+      setUploadMemoryCache(fileName, content);
       return content;
     }
     const backupFilePath = path.join(PERSISTENT_BACKUP_UPLOADS_DIR, fileName);
@@ -103,7 +117,7 @@ function hydrateBase64String(ref) {
         fs.writeFileSync(filePath, content, "utf-8");
       } catch {
       }
-      uploadMemoryCache.set(fileName, content);
+      setUploadMemoryCache(fileName, content);
       return content;
     }
   } catch (err) {
@@ -173,6 +187,7 @@ function readDatabase() {
     const parsed = JSON.parse(raw);
     cachedMemoryDb = transformBase64FieldsDeep(parsed, "hydrate");
     cachedDiskMtimeMs = stat.mtimeMs;
+    invalidatePortalStateHttpCache();
     return cachedMemoryDb;
   } catch (err) {
     console.warn("Error leyendo base de datos local:", err);
@@ -494,11 +509,14 @@ function writeDatabase(partial) {
   };
   const diskSnapshot = transformBase64FieldsDeep(updated, "offload");
   const serializedJson = JSON.stringify(diskSnapshot);
-  const tmpFile = `${DB_FILE}.tmp.${process.pid}.${Date.now()}`;
+  const uniqueSuffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
+  const tmpFile = `${DB_FILE}.tmp.${uniqueSuffix}`;
   fs.writeFileSync(tmpFile, serializedJson, "utf-8");
   fs.renameSync(tmpFile, DB_FILE);
-  const tmpBackup = `${PERSISTENT_BACKUP_DB_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.promises.writeFile(tmpBackup, serializedJson, "utf-8").then(() => fs.promises.rename(tmpBackup, PERSISTENT_BACKUP_DB_FILE)).catch(() => {
+  const tmpBackup = `${PERSISTENT_BACKUP_DB_FILE}.tmp.${uniqueSuffix}`;
+  mirrorBackupQueue = mirrorBackupQueue.then(() => fs.promises.writeFile(tmpBackup, serializedJson, "utf-8")).then(() => fs.promises.rename(tmpBackup, PERSISTENT_BACKUP_DB_FILE)).catch(() => {
+    fs.promises.unlink(tmpBackup).catch(() => {
+    });
   });
   invalidatePortalStateHttpCache();
   try {
@@ -553,61 +571,66 @@ function createSmtpTransporter(emailConfig, timeoutMs = 8e3) {
   return { transporter, cleanUser, cleanPass, host, port, secure };
 }
 async function checkAndSendExpiringReminders(options) {
-  const db = readDatabase();
-  const emailCfg = resolveEmailConfig(options?.overrideEmailConfig);
-  if (!options?.forceTest && emailCfg.activarAlertaPorVencer === false) {
-    return { checked: false, remindersSent: 0, smtpSent: 0, details: ["Alerta por vencer desactivada"] };
+  if (isCheckingExpiringReminders && !options?.forceTest) {
+    return { checked: false, remindersSent: 0, smtpSent: 0, details: ["Revisi\xF3n ya en curso"] };
   }
-  const horasUmbral = Number(emailCfg.horasAntesVencimiento ?? 2) || 2;
-  const umbralMs = horasUmbral * 36e5;
-  const nowMs = Date.now();
-  const nowISO = (/* @__PURE__ */ new Date()).toISOString();
-  if (options?.forceTest) {
-    if (!emailCfg.smtpUser || !emailCfg.smtpPass) {
-      return {
-        checked: true,
-        remindersSent: 0,
-        smtpSent: 0,
-        details: ["Configura y guarda tus credenciales SMTP primero para enviar el correo de prueba."]
-      };
+  isCheckingExpiringReminders = true;
+  try {
+    const db = readDatabase();
+    const emailCfg = resolveEmailConfig(options?.overrideEmailConfig);
+    if (!options?.forceTest && emailCfg.activarAlertaPorVencer === false) {
+      return { checked: false, remindersSent: 0, smtpSent: 0, details: ["Alerta por vencer desactivada"] };
     }
-    const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8e3);
-    const actionUrl = buildSupervisorPortalLink(emailCfg.portalUrl, "43", "OSCAR VALENZUELA");
-    const buttonLabel = (emailCfg.textoBotonCorreo || "").trim() || "Ir al Sistema a Revisar y Liberar N\xF3mina";
-    const sampleVars = {
-      supervisor: "OSCAR VALENZUELA",
-      nombre: "\xD3scar Valenzuela (Supervisor)",
-      semana: "43",
-      periodo: "2026-10-22 al 2026-10-28",
-      dispersado_por: "Recursos Humanos",
-      fecha_limite: new Date(nowMs + umbralMs).toLocaleString("es-MX", {
-        weekday: "long",
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit"
-      }),
-      horas_limite: "24",
-      tiempo_restante: `${horasUmbral} hora(s)`,
-      url_portal: actionUrl
-    };
-    const subject = renderServerEmailTemplate(
-      emailCfg.asuntoPorVencer || "\u26A0\uFE0F [URGENTE] Tu tiempo para liberar la N\xF3mina Semana {semana} est\xE1 por finalizar \u2014 {supervisor}",
-      sampleVars
-    );
-    const bodyText = renderServerEmailTemplate(
-      emailCfg.mensajePorVencer || "Hola {nombre}, el plazo para liberar la n\xF3mina de la Semana {semana} vence en {tiempo_restante} ({fecha_limite}).",
-      sampleVars
-    );
-    await transporter.sendMail({
-      from: `"${emailCfg.smtpFromName || "CemenQtime N\xF3minas"}" <${cleanUser}>`,
-      to: cleanUser,
-      subject: `[PRUEBA] ${subject}`,
-      text: `${bodyText}
+    const horasUmbral = Number(emailCfg.horasAntesVencimiento ?? 2) || 2;
+    const umbralMs = horasUmbral * 36e5;
+    const nowMs = Date.now();
+    const nowISO = (/* @__PURE__ */ new Date()).toISOString();
+    if (options?.forceTest) {
+      if (!emailCfg.smtpUser || !emailCfg.smtpPass) {
+        return {
+          checked: true,
+          remindersSent: 0,
+          smtpSent: 0,
+          details: ["Configura y guarda tus credenciales SMTP primero para enviar el correo de prueba."]
+        };
+      }
+      const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8e3);
+      const actionUrl = buildSupervisorPortalLink(emailCfg.portalUrl, "43", "OSCAR VALENZUELA");
+      const buttonLabel = (emailCfg.textoBotonCorreo || "").trim() || "Ir al Sistema a Revisar y Liberar N\xF3mina";
+      const sampleVars = {
+        supervisor: "OSCAR VALENZUELA",
+        nombre: "\xD3scar Valenzuela (Supervisor)",
+        semana: "43",
+        periodo: "2026-10-22 al 2026-10-28",
+        dispersado_por: "Recursos Humanos",
+        fecha_limite: new Date(nowMs + umbralMs).toLocaleString("es-MX", {
+          weekday: "long",
+          day: "2-digit",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit"
+        }),
+        horas_limite: "24",
+        tiempo_restante: `${horasUmbral} hora(s)`,
+        url_portal: actionUrl
+      };
+      const subject = renderServerEmailTemplate(
+        emailCfg.asuntoPorVencer || "\u26A0\uFE0F [URGENTE] Tu tiempo para liberar la N\xF3mina Semana {semana} est\xE1 por finalizar \u2014 {supervisor}",
+        sampleVars
+      );
+      const bodyText = renderServerEmailTemplate(
+        emailCfg.mensajePorVencer || "Hola {nombre}, el plazo para liberar la n\xF3mina de la Semana {semana} vence en {tiempo_restante} ({fecha_limite}).",
+        sampleVars
+      );
+      await transporter.sendMail({
+        from: `"${emailCfg.smtpFromName || "CemenQtime N\xF3minas"}" <${cleanUser}>`,
+        to: cleanUser,
+        subject: `[PRUEBA] ${subject}`,
+        text: `${bodyText}
 
 \u{1F449} ${buttonLabel}:
 ${actionUrl}`,
-      html: `
+        html: `
         <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #fecaca; border-radius: 14px; overflow: hidden;">
           <div style="background: #7f1d1d; padding: 18px 24px; color: #ffffff;">
             <div style="color: #fca5a5; font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;">CemenQtime \xB7 Alerta Autom\xE1tica por Vencimiento</div>
@@ -631,105 +654,105 @@ ${actionUrl}`,
           </div>
         </div>
       `
-    });
-    return {
-      checked: true,
-      remindersSent: 1,
-      smtpSent: 1,
-      details: [`Correo de prueba de alerta por vencimiento enviado a ${cleanUser}`]
-    };
-  }
-  const dispersals = Array.isArray(db.dispersals) ? db.dispersals : [];
-  const releases = db.releases && typeof db.releases === "object" ? db.releases : {};
-  const users = Array.isArray(db.users) ? db.users : [];
-  const notifications = Array.isArray(db.notifications) ? db.notifications : [];
-  let remindersSent = 0;
-  let smtpSent = 0;
-  let dbModified = false;
-  const details = [];
-  for (const disp of dispersals) {
-    if (!disp || disp.cancelada || !disp.limiteLiberacion) continue;
-    const deadlineMs = new Date(disp.limiteLiberacion).getTime();
-    if (isNaN(deadlineMs)) continue;
-    const remainingMs = deadlineMs - nowMs;
-    if (remainingMs <= 0 || remainingMs > umbralMs) continue;
-    const alreadyReminded = Array.isArray(disp.recordatoriosVencimientoEnviados) ? disp.recordatoriosVencimientoEnviados.map((s) => String(s).toUpperCase()) : [];
-    const notifiedSups = Array.isArray(disp.supervisoresNotificados) ? disp.supervisoresNotificados.map((s) => String(s).toUpperCase()) : [];
-    const pendingSupsToRemind = notifiedSups.filter((supName) => {
-      if (alreadyReminded.includes(supName)) return false;
-      const relKey = `${disp.semanaNumero}_${supName}`;
-      const rel = releases[relKey];
-      return !rel || rel.status !== "liberado";
-    });
-    if (pendingSupsToRemind.length === 0) continue;
-    const minsLeft = Math.max(1, Math.round(remainingMs / 6e4));
-    const hoursLeft = Math.floor(minsLeft / 60);
-    const remMins = minsLeft % 60;
-    const tiempoRestanteStr = hoursLeft > 0 ? `${hoursLeft}h ${remMins}m` : `${minsLeft} minutos`;
-    const limiteFormatted = new Date(deadlineMs).toLocaleString("es-MX", {
-      weekday: "long",
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-    for (const supName of pendingSupsToRemind) {
-      const matchedUser = users.find((u) => {
-        if (!u || !u.active || u.role !== "supervisor") return false;
-        const supMain = String(u.supervisorName || "").trim().toUpperCase();
-        const assigned = Array.isArray(u.assignedLists) ? u.assignedLists.map((l) => String(l).trim().toUpperCase()) : [];
-        return supMain === supName || assigned.includes(supName);
       });
-      const recipientEmail = matchedUser?.email || `${supName.toLowerCase().replace(/\s+/g, ".")}@empresa.com`;
-      const recipientName = matchedUser?.name || supName;
-      const actionUrl = buildSupervisorPortalLink(emailCfg.portalUrl, disp.semanaNumero, supName);
-      const buttonLabel = (emailCfg.textoBotonCorreo || "").trim() || "Ir al Sistema a Revisar y Liberar N\xF3mina";
-      const vars = {
-        supervisor: supName,
-        nombre: recipientName,
-        semana: String(disp.semanaNumero),
-        periodo: String(disp.semanaPeriodo || "").replace("|", " al "),
-        dispersado_por: String(disp.dispersadoPor || "N\xF3minas / RH"),
-        fecha_limite: limiteFormatted,
-        horas_limite: String(disp.horasLimite || 24),
-        tiempo_restante: tiempoRestanteStr,
-        url_portal: actionUrl
+      return {
+        checked: true,
+        remindersSent: 1,
+        smtpSent: 1,
+        details: [`Correo de prueba de alerta por vencimiento enviado a ${cleanUser}`]
       };
-      const subject = renderServerEmailTemplate(
-        emailCfg.asuntoPorVencer || "\u26A0\uFE0F [URGENTE] Tu tiempo para liberar la N\xF3mina Semana {semana} est\xE1 por finalizar \u2014 {supervisor}",
-        vars
-      );
-      const bodyText = renderServerEmailTemplate(
-        emailCfg.mensajePorVencer || "Hola {nombre},\n\nTe recordamos que tienes la N\xF3mina de la Semana {semana} ({periodo}) pendiente de liberar y el tiempo asignado est\xE1 a punto de finalizar (restan aprox. {tiempo_restante}).\n\nFecha y hora l\xEDmite: {fecha_limite}.\nPor favor ingresa de inmediato al portal para concluir la revisi\xF3n y liberar tu lista.",
-        vars
-      );
-      const newNotif = {
-        id: `notif_exp_${disp.semanaNumero}_${supName.replace(/\s+/g, "_")}_${Date.now()}`,
-        targetSupervisor: supName,
-        targetUserId: matchedUser?.id,
-        recipientEmail,
-        semanaNumero: disp.semanaNumero,
-        semanaPeriodo: disp.semanaPeriodo,
-        titulo: `\u23F3 Tiempo por Vencer (${tiempoRestanteStr}) \u2014 N\xF3mina Semana ${disp.semanaNumero}`,
-        mensaje: bodyText,
-        enviadoPor: "Alerta Autom\xE1tica de Vencimiento",
-        fechaEnvio: nowISO,
-        leida: false,
-        emailEnviado: Boolean(emailCfg.smtpUser && emailCfg.smtpPass)
-      };
-      notifications.unshift(newNotif);
-      if (emailCfg.smtpUser && emailCfg.smtpPass) {
-        try {
-          const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8e3);
-          await transporter.sendMail({
-            from: `"${emailCfg.smtpFromName || "CemenQtime N\xF3minas"}" <${cleanUser}>`,
-            to: recipientEmail,
-            subject,
-            text: `${bodyText}
+    }
+    const dispersals = Array.isArray(db.dispersals) ? db.dispersals : [];
+    const releases = db.releases && typeof db.releases === "object" ? db.releases : {};
+    const users = Array.isArray(db.users) ? db.users : [];
+    const notifications = Array.isArray(db.notifications) ? db.notifications : [];
+    let remindersSent = 0;
+    let smtpSent = 0;
+    let dbModified = false;
+    const details = [];
+    for (const disp of dispersals) {
+      if (!disp || disp.cancelada || !disp.limiteLiberacion) continue;
+      const deadlineMs = new Date(disp.limiteLiberacion).getTime();
+      if (isNaN(deadlineMs)) continue;
+      const remainingMs = deadlineMs - nowMs;
+      if (remainingMs <= 0 || remainingMs > umbralMs) continue;
+      const alreadyReminded = Array.isArray(disp.recordatoriosVencimientoEnviados) ? disp.recordatoriosVencimientoEnviados.map((s) => String(s).toUpperCase()) : [];
+      const notifiedSups = Array.isArray(disp.supervisoresNotificados) ? disp.supervisoresNotificados.map((s) => String(s).toUpperCase()) : [];
+      const pendingSupsToRemind = notifiedSups.filter((supName) => {
+        if (alreadyReminded.includes(supName)) return false;
+        const relKey = `${disp.semanaNumero}_${supName}`;
+        const rel = releases[relKey];
+        return !rel || rel.status !== "liberado";
+      });
+      if (pendingSupsToRemind.length === 0) continue;
+      const minsLeft = Math.max(1, Math.round(remainingMs / 6e4));
+      const hoursLeft = Math.floor(minsLeft / 60);
+      const remMins = minsLeft % 60;
+      const tiempoRestanteStr = hoursLeft > 0 ? `${hoursLeft}h ${remMins}m` : `${minsLeft} minutos`;
+      const limiteFormatted = new Date(deadlineMs).toLocaleString("es-MX", {
+        weekday: "long",
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      for (const supName of pendingSupsToRemind) {
+        const matchedUser = users.find((u) => {
+          if (!u || !u.active || u.role !== "supervisor") return false;
+          const supMain = String(u.supervisorName || "").trim().toUpperCase();
+          const assigned = Array.isArray(u.assignedLists) ? u.assignedLists.map((l) => String(l).trim().toUpperCase()) : [];
+          return supMain === supName || assigned.includes(supName);
+        });
+        const recipientEmail = matchedUser?.email || `${supName.toLowerCase().replace(/\s+/g, ".")}@empresa.com`;
+        const recipientName = matchedUser?.name || supName;
+        const actionUrl = buildSupervisorPortalLink(emailCfg.portalUrl, disp.semanaNumero, supName);
+        const buttonLabel = (emailCfg.textoBotonCorreo || "").trim() || "Ir al Sistema a Revisar y Liberar N\xF3mina";
+        const vars = {
+          supervisor: supName,
+          nombre: recipientName,
+          semana: String(disp.semanaNumero),
+          periodo: String(disp.semanaPeriodo || "").replace("|", " al "),
+          dispersado_por: String(disp.dispersadoPor || "N\xF3minas / RH"),
+          fecha_limite: limiteFormatted,
+          horas_limite: String(disp.horasLimite || 24),
+          tiempo_restante: tiempoRestanteStr,
+          url_portal: actionUrl
+        };
+        const subject = renderServerEmailTemplate(
+          emailCfg.asuntoPorVencer || "\u26A0\uFE0F [URGENTE] Tu tiempo para liberar la N\xF3mina Semana {semana} est\xE1 por finalizar \u2014 {supervisor}",
+          vars
+        );
+        const bodyText = renderServerEmailTemplate(
+          emailCfg.mensajePorVencer || "Hola {nombre},\n\nTe recordamos que tienes la N\xF3mina de la Semana {semana} ({periodo}) pendiente de liberar y el tiempo asignado est\xE1 a punto de finalizar (restan aprox. {tiempo_restante}).\n\nFecha y hora l\xEDmite: {fecha_limite}.\nPor favor ingresa de inmediato al portal para concluir la revisi\xF3n y liberar tu lista.",
+          vars
+        );
+        const newNotif = {
+          id: `notif_exp_${disp.semanaNumero}_${supName.replace(/\s+/g, "_")}_${Date.now()}`,
+          targetSupervisor: supName,
+          targetUserId: matchedUser?.id,
+          recipientEmail,
+          semanaNumero: disp.semanaNumero,
+          semanaPeriodo: disp.semanaPeriodo,
+          titulo: `\u23F3 Tiempo por Vencer (${tiempoRestanteStr}) \u2014 N\xF3mina Semana ${disp.semanaNumero}`,
+          mensaje: bodyText,
+          enviadoPor: "Alerta Autom\xE1tica de Vencimiento",
+          fechaEnvio: nowISO,
+          leida: false,
+          emailEnviado: Boolean(emailCfg.smtpUser && emailCfg.smtpPass)
+        };
+        notifications.unshift(newNotif);
+        if (emailCfg.smtpUser && emailCfg.smtpPass) {
+          try {
+            const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8e3);
+            await transporter.sendMail({
+              from: `"${emailCfg.smtpFromName || "CemenQtime N\xF3minas"}" <${cleanUser}>`,
+              to: recipientEmail,
+              subject,
+              text: `${bodyText}
 
 \u{1F449} ${buttonLabel}:
 ${actionUrl}`,
-            html: `
+              html: `
               <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #fecaca; border-radius: 14px; overflow: hidden;">
                 <div style="background: #7f1d1d; padding: 18px 24px; color: #ffffff;">
                   <div style="color: #fca5a5; font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;">CemenQtime \xB7 Alerta Autom\xE1tica por Vencimiento</div>
@@ -754,30 +777,33 @@ ${actionUrl}`,
                 </div>
               </div>
             `
-          });
-          smtpSent++;
-        } catch {
+            });
+            smtpSent++;
+          } catch {
+          }
         }
+        alreadyReminded.push(supName);
+        remindersSent++;
+        details.push(`${supName} (${recipientEmail}) \u2014 restan ${tiempoRestanteStr}`);
       }
-      alreadyReminded.push(supName);
-      remindersSent++;
-      details.push(`${supName} (${recipientEmail}) \u2014 restan ${tiempoRestanteStr}`);
+      disp.recordatoriosVencimientoEnviados = Array.from(new Set(alreadyReminded));
+      dbModified = true;
     }
-    disp.recordatoriosVencimientoEnviados = Array.from(new Set(alreadyReminded));
-    dbModified = true;
+    if (dbModified) {
+      writeDatabase({
+        dispersals,
+        notifications: notifications.slice(0, 120)
+      });
+    }
+    return {
+      checked: true,
+      remindersSent,
+      smtpSent,
+      details
+    };
+  } finally {
+    isCheckingExpiringReminders = false;
   }
-  if (dbModified) {
-    writeDatabase({
-      dispersals,
-      notifications: notifications.slice(0, 120)
-    });
-  }
-  return {
-    checked: true,
-    remindersSent,
-    smtpSent,
-    details
-  };
 }
 var sseClients = /* @__PURE__ */ new Set();
 function broadcastRealtimeEvent(payload) {
@@ -855,6 +881,7 @@ async function startServer() {
     }
     const acceptEncoding = String(req.headers["accept-encoding"] || "");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
     res.setHeader("Vary", "Accept-Encoding");
     if (acceptEncoding.includes("gzip")) {
       if (cachedStateGzip) {
@@ -968,7 +995,8 @@ async function startServer() {
           error: "Usuario, n\xFAmero de empleado o contrase\xF1a incorrectos."
         });
       }
-      res.json({ ok: true, user: matched });
+      const { password: _omitted, ...safeUser } = matched;
+      res.json({ ok: true, user: safeUser });
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });
     }
@@ -1206,11 +1234,11 @@ async function startServer() {
           error: "Faltan credenciales: se requiere Correo de N\xF3minas y Contrase\xF1a / Clave de aplicaci\xF3n."
         });
       }
+      await transporter.verify();
       writeDatabase({
         emailConfig: activeEmailConfig,
         config: { emailServer: activeEmailConfig }
       });
-      await transporter.verify();
       const info = await transporter.sendMail({
         from: `"${activeEmailConfig.smtpFromName || "CemenQtime N\xF3minas"}" <${cleanUser}>`,
         to: cleanUser,
@@ -1514,54 +1542,6 @@ Recursos Humanos / N\xF3minas`,
     }
   });
   const passwordResetTokens = /* @__PURE__ */ new Map();
-  app.post("/api/auth/login", (req, res) => {
-    try {
-      const { identifier, password } = req.body || {};
-      const cleanId = String(identifier || "").trim().toLowerCase();
-      const rawPassword = String(password || "");
-      if (!cleanId || !rawPassword) {
-        return res.status(200).json({
-          ok: false,
-          error: "Ingresa tus credenciales completas."
-        });
-      }
-      const db = readDatabase();
-      const allUsers = Array.isArray(db.users) ? db.users : [];
-      const cleanIdNumeric = cleanId.replace(/^0+/, "");
-      const matchedUser = allUsers.find((u) => {
-        if (!u || u.active === false) return false;
-        const emailMatch = String(u.email || "").trim().toLowerCase() === cleanId;
-        const usernameMatch = String(u.username || "").trim().toLowerCase() === cleanId;
-        const idMatch = String(u.id || "").trim().toLowerCase() === cleanId;
-        const empIdRaw = String(u.employeeId || "").trim().toLowerCase();
-        const empIdMatch = Boolean(empIdRaw) && (empIdRaw === cleanId || Boolean(cleanIdNumeric) && empIdRaw.replace(/^0+/, "") === cleanIdNumeric);
-        return emailMatch || usernameMatch || idMatch || empIdMatch;
-      });
-      if (!matchedUser) {
-        return res.status(200).json({
-          ok: false,
-          error: "No se encontr\xF3 ning\xFAn usuario activo con ese identificador."
-        });
-      }
-      const expectedPass = matchedUser.password || "1234";
-      if (rawPassword !== expectedPass) {
-        return res.status(200).json({
-          ok: false,
-          error: "Contrase\xF1a incorrecta."
-        });
-      }
-      const { password: _omitted, ...safeUser } = matchedUser;
-      return res.status(200).json({
-        ok: true,
-        user: safeUser
-      });
-    } catch (err) {
-      return res.status(200).json({
-        ok: false,
-        error: err?.message || "Error al autenticar en el servidor."
-      });
-    }
-  });
   app.post("/api/auth/recover-password", async (req, res) => {
     try {
       const { identifier, users: clientUsers } = req.body || {};
@@ -1590,18 +1570,20 @@ Recursos Humanos / N\xF3minas`,
         });
       }
       const targetEmail = String(matchedUser.email || "").trim();
-      const verificationCode = String(Math.floor(1e5 + Math.random() * 9e5));
+      const verificationCode = String(crypto.randomInt(1e5, 1e6));
       const expiresAt = Date.now() + 10 * 60 * 1e3;
       passwordResetTokens.set(String(matchedUser.id), {
         code: verificationCode,
         userId: String(matchedUser.id),
         userEmail: targetEmail,
-        expiresAt
+        expiresAt,
+        attempts: 0
       });
       const emailCfg = resolveEmailConfig();
+      const hasSmtpConfigured = Boolean(emailCfg.smtpUser && emailCfg.smtpPass);
       let emailSent = false;
       let smtpErrorMsg = "";
-      if (emailCfg.smtpUser && emailCfg.smtpPass && targetEmail.includes("@")) {
+      if (hasSmtpConfigured && targetEmail.includes("@")) {
         try {
           const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8e3);
           await transporter.sendMail({
@@ -1628,7 +1610,7 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
                   <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">\u{1F510} Recuperaci\xF3n de Contrase\xF1a</h2>
                 </div>
                 <div style="padding: 24px; color: #334155; font-size: 14px; line-height: 1.6;">
-                  <p style="margin-top: 0;">Hola <strong>${matchedUser.name}</strong>,</p>
+                  <p style="margin-top: 0;">Hola <strong>${String(matchedUser.name || "").replace(/[<>&"]/g, "")}</strong>,</p>
                   <p>Recibimos una solicitud para restablecer tu contrase\xF1a de acceso al sistema <strong>CemenQtime</strong>. Utiliza el siguiente c\xF3digo de verificaci\xF3n de 6 d\xEDgitos (v\xE1lido por 10 minutos):</p>
                   <div style="background: #f8fafc; border: 2px dashed #0f172a; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0;">
                     <div style="font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: bold; letter-spacing: 1px;">C\xF3digo de Verificaci\xF3n</div>
@@ -1636,9 +1618,9 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
                   </div>
                   <div style="background: #f1f5f9; border-radius: 8px; padding: 12px 14px; font-size: 12px; color: #475569;">
                     <strong>Datos de tu cuenta:</strong><br/>
-                    Usuario: <strong>${matchedUser.username || matchedUser.email}</strong><br/>
-                    Correo registrado: <strong>${targetEmail}</strong>
-                    ${matchedUser.employeeId ? `<br/>No. de Empleado: <strong>#${matchedUser.employeeId}</strong>` : ""}
+                    Usuario: <strong>${String(matchedUser.username || matchedUser.email || "").replace(/[<>&"]/g, "")}</strong><br/>
+                    Correo registrado: <strong>${targetEmail.replace(/[<>&"]/g, "")}</strong>
+                    ${matchedUser.employeeId ? `<br/>No. de Empleado: <strong>#${String(matchedUser.employeeId).replace(/[<>&"]/g, "")}</strong>` : ""}
                   </div>
                   <p style="font-size: 12px; color: #64748b; margin-top: 18px; margin-bottom: 0;">
                     Si t\xFA no solicitaste este cambio, puedes ignorar este mensaje.
@@ -1658,8 +1640,8 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
         userId: matchedUser.id,
         userName: matchedUser.name,
         userEmail: targetEmail,
-        // Por seguridad, solo se envía fallbackCode cuando NO hay servidor SMTP activo (modo local/demo)
-        ...emailSent ? {} : { fallbackCode: verificationCode },
+        // Nunca exponer fallbackCode si el servidor SMTP está configurado (evita secuestro si SMTP falla)
+        ...!hasSmtpConfigured && !emailSent ? { fallbackCode: verificationCode } : {},
         smtpErrorMsg: smtpErrorMsg || void 0
       });
     } catch (err) {
@@ -1696,9 +1678,17 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
         });
       }
       if (tokenEntry.code !== cleanCode) {
+        tokenEntry.attempts += 1;
+        if (tokenEntry.attempts >= 5) {
+          passwordResetTokens.delete(cleanUserId);
+          return res.status(200).json({
+            ok: false,
+            error: "Demasiados intentos fallidos. Solicita un nuevo c\xF3digo de verificaci\xF3n."
+          });
+        }
         return res.status(200).json({
           ok: false,
-          error: "El c\xF3digo de verificaci\xF3n ingresado no es v\xE1lido."
+          error: `El c\xF3digo de verificaci\xF3n ingresado no es v\xE1lido (intento ${tokenEntry.attempts}/5).`
         });
       }
       passwordResetTokens.delete(cleanUserId);
@@ -1901,7 +1891,8 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
       const contentType = COMPRESSIBLE_MIME[ext];
       if (!contentType) return next();
       const resolved = path.resolve(distPath, `.${cleanUrl}`);
-      if (!resolved.startsWith(distPath)) return next();
+      const normalizedDistPrefix = distPath.endsWith(path.sep) ? distPath : `${distPath}${path.sep}`;
+      if (!resolved.startsWith(normalizedDistPrefix)) return next();
       const cached = staticGzipCache.get(resolved);
       if (cached) {
         res.setHeader("Content-Type", cached.contentType);
@@ -1913,19 +1904,23 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
         );
         return res.send(cached.buf);
       }
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return next();
-      const rawBuf = fs.readFileSync(resolved);
-      const gzBuf = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
-      const isAsset = cleanUrl.startsWith("/assets/");
-      staticGzipCache.set(resolved, { buf: gzBuf, contentType, isAsset });
-      res.setHeader("Content-Type", contentType);
-      res.setHeader("Content-Encoding", "gzip");
-      res.setHeader("Vary", "Accept-Encoding");
-      res.setHeader(
-        "Cache-Control",
-        isAsset ? "public, max-age=31536000, immutable" : "no-cache"
-      );
-      return res.send(gzBuf);
+      try {
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return next();
+        const rawBuf = fs.readFileSync(resolved);
+        const gzBuf = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
+        const isAsset = cleanUrl.startsWith("/assets/");
+        staticGzipCache.set(resolved, { buf: gzBuf, contentType, isAsset });
+        res.setHeader("Content-Type", contentType);
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader(
+          "Cache-Control",
+          isAsset ? "public, max-age=31536000, immutable" : "no-cache"
+        );
+        return res.send(gzBuf);
+      } catch {
+        return next();
+      }
     });
     app.use(
       "/assets",

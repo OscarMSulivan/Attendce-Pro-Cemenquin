@@ -175,12 +175,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'evaluaciones',
-      label: 'Evaluaciones Anuales',
+      label:
+        !checkAccess('evaluaciones') && !checkAccess('evaluaciones_admin') && checkAccess('calibracion')
+          ? 'Calibración Salarial'
+          : 'Evaluaciones Anuales',
       icon: Award,
       onClick: () => handleAction(() => onTabChange('evaluaciones')),
       isActive: activeTab === 'evaluaciones',
       badge: pendingEvaluationsCount,
-      show: checkAccess('evaluaciones') || checkAccess('evaluaciones_admin'),
+      show:
+        checkAccess('evaluaciones') ||
+        checkAccess('evaluaciones_admin') ||
+        checkAccess('calibracion'),
     },
     {
       id: 'contpaqi',

@@ -7,8 +7,10 @@ import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import saveAs from 'file-saver';
 import {
+  DEFAULT_CALIBRATION_CONFIG,
   EVALUATION_COMPETENCIES,
   INCIDENCE_METRIC_LABELS,
+  SALARY_PERIODICITY_LABELS,
   createEmptyCompetencies,
   type CompetencyScore,
   type EmployeeEvaluationIncidenceScores,
@@ -1006,6 +1008,8 @@ export function buildRecordsFromEmployeesDirectory(
         nombre: emp.nombre?.trim() || existing.nombre,
         supervisor: emp.jefe?.trim() || existing.supervisor || 'SIN SUPERVISOR',
         puesto: emp.puesto?.trim() || existing.puesto,
+        departamento: emp.departamento?.trim() || existing.departamento,
+        gerencia: emp.gerencia?.trim() || existing.gerencia,
         actualizadaEn: nowIso,
       };
       mergedMap.set(existing.id, updated);
@@ -1031,6 +1035,8 @@ export function buildRecordsFromEmployeesDirectory(
       supervisor: emp.jefe?.trim() || 'SIN SUPERVISOR',
       puesto: emp.puesto?.trim() || '',
       area: emp.empresa?.trim() || '',
+      departamento: emp.departamento?.trim() || undefined,
+      gerencia: emp.gerencia?.trim() || undefined,
       justificacion: 'Evaluación Anual.',
       incidencias,
       puntajesIncidencias: scores.puntajesIncidencias,
@@ -1083,6 +1089,12 @@ export interface ExcelImportMapping {
   supervisorColumn: string;
   puestoColumn: string;
   areaColumn: string;
+  /** Columna opcional de Departamento */
+  departamentoColumn?: string;
+  /** Columna opcional de Gerencia */
+  gerenciaColumn?: string;
+  /** Columna opcional de Sueldo base (privada para Calibración Salarial) */
+  salaryColumn?: string;
   /** En modo 'columns': qué rubro suma cada columna del Excel */
   columnMetricMap: Record<string, ExcelMappingTarget>;
   /** En modo 'codes': columna que contiene el código/clave (ej. IFNJ, RET, PCG) */
@@ -1288,6 +1300,9 @@ export function analyzeEvaluationsExcelBuffer(
         supervisorColumn: '',
         puestoColumn: '',
         areaColumn: '',
+        departamentoColumn: '',
+        gerenciaColumn: '',
+        salaryColumn: '',
         columnMetricMap: {},
         codeColumn: '',
         quantityColumn: '',
@@ -1418,7 +1433,23 @@ export function analyzeEvaluationsExcelBuffer(
     'lista',
   ]);
   const puestoColumn = findCol(['puesto', 'cargo', 'posicion', 'position']);
-  const areaColumn = findCol(['departamento', 'area', 'depto', 'department']);
+  const departamentoColumn = findCol(['departamento', 'depto', 'dpto', 'department']);
+  const areaColumn = findCol(['area', 'planta', 'sucursal', 'unidad']);
+  const gerenciaColumn = findCol(['gerencia', 'direccion', 'gerencia_area']);
+  const salaryColumn = findCol([
+    'sueldo',
+    'salario',
+    'sueldo_mensual',
+    'sueldo_diario',
+    'sueldo_semanal',
+    'sueldo_quincenal',
+    'sueldo_base',
+    'salario_base',
+    'salario_mensual',
+    'salario_diario',
+    'sd',
+    'sdi',
+  ]);
 
   const codeColumn = findCol([
     'incidencia',
@@ -1441,7 +1472,17 @@ export function analyzeEvaluationsExcelBuffer(
 
   const dict = savedDict ?? loadSavedIncidenceCodeDictionary();
   const metadataCols = new Set(
-    [employeeIdColumn, nameColumn, hireDateColumn, supervisorColumn, puestoColumn, areaColumn].filter(Boolean),
+    [
+      employeeIdColumn,
+      nameColumn,
+      hireDateColumn,
+      supervisorColumn,
+      puestoColumn,
+      areaColumn,
+      departamentoColumn,
+      gerenciaColumn,
+      salaryColumn,
+    ].filter(Boolean),
   );
 
   // Construir mapa sugerido para modo columnas
@@ -1511,6 +1552,9 @@ export function analyzeEvaluationsExcelBuffer(
       supervisorColumn,
       puestoColumn,
       areaColumn,
+      departamentoColumn,
+      gerenciaColumn,
+      salaryColumn,
       columnMetricMap,
       codeColumn,
       quantityColumn,
@@ -1551,6 +1595,9 @@ export function applyExcelMappingToCampaign(
     supervisor: string;
     puesto: string;
     area: string;
+    departamento: string;
+    gerencia: string;
+    sueldoActual?: number;
     incidencias: EmployeeEvaluationIncidences;
     incidenciasPersonalizadas: Record<string, number>;
   }
@@ -1581,6 +1628,10 @@ export function applyExcelMappingToCampaign(
     const key = normId || (rawName ? `NAME:${normalizeSupervisorName(rawName)}` : '');
     if (!key) return;
 
+    const rowSalary = mapping.salaryColumn ? parseCurrencyNumber(row[mapping.salaryColumn]) : undefined;
+    const rowDepto = mapping.departamentoColumn ? String(row[mapping.departamentoColumn] ?? '').trim() : '';
+    const rowGerencia = mapping.gerenciaColumn ? String(row[mapping.gerenciaColumn] ?? '').trim() : '';
+
     let entry = aggregated.get(key);
     if (!entry) {
       entry = {
@@ -1590,6 +1641,9 @@ export function applyExcelMappingToCampaign(
         supervisor: mapping.supervisorColumn ? String(row[mapping.supervisorColumn] ?? '').trim() : '',
         puesto: mapping.puestoColumn ? String(row[mapping.puestoColumn] ?? '').trim() : '',
         area: mapping.areaColumn ? String(row[mapping.areaColumn] ?? '').trim() : '',
+        departamento: rowDepto,
+        gerencia: rowGerencia,
+        sueldoActual: rowSalary,
         incidencias: { faltas: 0, incapacidades: 0, retardos: 0, permisos: 0 },
         incidenciasPersonalizadas: {},
       };
@@ -1608,6 +1662,15 @@ export function applyExcelMappingToCampaign(
       if (!entry.area && mapping.areaColumn) {
         entry.area = String(row[mapping.areaColumn] ?? '').trim();
       }
+      if (!entry.departamento && rowDepto) {
+        entry.departamento = rowDepto;
+      }
+      if (!entry.gerencia && rowGerencia) {
+        entry.gerencia = rowGerencia;
+      }
+      if (entry.sueldoActual === undefined && rowSalary !== undefined) {
+        entry.sueldoActual = rowSalary;
+      }
     }
 
     const metadataColsSet = new Set(
@@ -1618,6 +1681,9 @@ export function applyExcelMappingToCampaign(
         mapping.supervisorColumn,
         mapping.puestoColumn,
         mapping.areaColumn,
+        mapping.departamentoColumn,
+        mapping.gerenciaColumn,
+        mapping.salaryColumn,
       ].filter((c): c is string => Boolean(c)),
     );
 
@@ -1654,6 +1720,9 @@ export function applyExcelMappingToCampaign(
               mapping.supervisorColumn,
               mapping.puestoColumn,
               mapping.areaColumn,
+              mapping.departamentoColumn,
+              mapping.gerenciaColumn,
+              mapping.salaryColumn,
             ];
             return !metaCols.includes(col);
           })
@@ -1707,7 +1776,10 @@ export function applyExcelMappingToCampaign(
           empleadoId: existing.empleadoId || item.empId || undefined,
           fechaIngreso: item.fechaIngreso || existing.fechaIngreso,
           puesto: existing.puesto || item.puesto,
-          area: item.area || existing.area,
+          area: item.area || item.departamento || existing.area,
+          departamento: item.departamento || existing.departamento,
+          gerencia: item.gerencia || existing.gerencia,
+          sueldoActual: item.sueldoActual !== undefined ? item.sueldoActual : existing.sueldoActual,
           incidencias: mergedIncidencias,
           ...(mergedCustom && Object.keys(mergedCustom).length > 0
             ? { incidenciasPersonalizadas: mergedCustom }
@@ -1730,7 +1802,10 @@ export function applyExcelMappingToCampaign(
         fechaIngreso: item.fechaIngreso,
         supervisor: item.supervisor || 'SIN SUPERVISOR',
         puesto: item.puesto,
-        area: item.area,
+        area: item.area || item.departamento,
+        departamento: item.departamento || undefined,
+        gerencia: item.gerencia || undefined,
+        sueldoActual: item.sueldoActual,
         justificacion: 'Evaluación Anual.',
         incidencias: { ...item.incidencias },
         ...(hasCustom
@@ -1773,4 +1848,330 @@ export function applyExcelMappingToCampaign(
     warnings,
   };
 }
+
+// ============================================================================
+// Calibración Salarial por Gerencia (Bolsa en Pesos)
+// ============================================================================
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function parseCurrencyNumber(val: unknown): number | undefined {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? round2(val) : undefined;
+  }
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val
+    .replace(/MXN|USD|\$|\s/gi, '')
+    .replace(/,/g, '')
+    .trim();
+  if (!cleaned) return undefined;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed > 0 ? round2(parsed) : undefined;
+}
+
+export function normalizeGerenciaKey(name: string | undefined | null): string {
+  return normalizeSupervisorName(name || '');
+}
+
+export function resolveRecordGerencia(
+  rec: Pick<EmployeeEvaluationRecord, 'gerencia' | 'departamento' | 'area'>,
+  deptMap?: Record<string, string>,
+): string {
+  if (rec.gerencia?.trim()) {
+    return rec.gerencia.trim();
+  }
+
+  if (deptMap && Object.keys(deptMap).length > 0) {
+    const normalizedMap = new Map<string, string>();
+    Object.entries(deptMap).forEach(([dept, ger]) => {
+      const nk = normalizeGerenciaKey(dept);
+      if (nk && ger.trim()) normalizedMap.set(nk, ger.trim());
+    });
+
+    if (rec.departamento?.trim()) {
+      const mapped = normalizedMap.get(normalizeGerenciaKey(rec.departamento));
+      if (mapped) return mapped;
+    }
+    if (rec.area?.trim()) {
+      const mapped = normalizedMap.get(normalizeGerenciaKey(rec.area));
+      if (mapped) return mapped;
+    }
+  }
+
+  if (rec.departamento?.trim()) return rec.departamento.trim();
+  if (rec.area?.trim()) return rec.area.trim();
+  return 'SIN GERENCIA';
+}
+
+export function calculateSuggestedIncrement(
+  calificacionFinal: number,
+  sueldoActual: number,
+  topePorcentaje: number,
+): { porcentajeSugerido: number; incrementoSugeridoPesos: number } {
+  const safeScore = Math.max(0, Math.min(100, Number(calificacionFinal) || 0));
+  const safeTope = Math.max(0, Number(topePorcentaje) || 0);
+  const safeSalary = Math.max(0, Number(sueldoActual) || 0);
+  const porcentajeSugerido = round2((safeScore / 100) * safeTope);
+  const incrementoSugeridoPesos = round2(safeSalary * (porcentajeSugerido / 100));
+  return { porcentajeSugerido, incrementoSugeridoPesos };
+}
+
+export function calculateAdjustedIncrement(
+  sueldoActual: number,
+  porcentajeAjustado: number,
+): { incrementoAjustadoPesos: number; nuevoSueldo: number } {
+  const safeSalary = Math.max(0, Number(sueldoActual) || 0);
+  const safePct = Math.max(0, Number(porcentajeAjustado) || 0);
+  const incrementoAjustadoPesos = round2(safeSalary * (safePct / 100));
+  const nuevoSueldo = round2(safeSalary + incrementoAjustadoPesos);
+  return { incrementoAjustadoPesos, nuevoSueldo };
+}
+
+export interface GerenciaBudgetSummary {
+  gerenciaKey: string;
+  gerenciaLabel: string;
+  totalColaboradores: number;
+  conSueldo: number;
+  sinSueldo: number;
+  evaluadosCompletados: number;
+  nominaActualPesos: number;
+  bolsaAutorizadaPesos: number;
+  totalAsignadoPesos: number;
+  saldoDisponiblePesos: number;
+  excedido: boolean;
+  porcentajePromedioSugerido: number;
+  porcentajePromedioAsignado: number;
+  records: EmployeeEvaluationRecord[];
+}
+
+export function computeGerenciaBudgetSummary(
+  records: EmployeeEvaluationRecord[],
+  topePorcentaje: number,
+  deptMap?: Record<string, string>,
+): GerenciaBudgetSummary[] {
+  const groups = new Map<
+    string,
+    {
+      label: string;
+      records: EmployeeEvaluationRecord[];
+    }
+  >();
+
+  records.forEach(rec => {
+    const label = resolveRecordGerencia(rec, deptMap);
+    const key = normalizeGerenciaKey(label) || 'SIN GERENCIA';
+    const existing = groups.get(key);
+    if (existing) {
+      existing.records.push(rec);
+    } else {
+      groups.set(key, { label, records: [rec] });
+    }
+  });
+
+  const summaries: GerenciaBudgetSummary[] = [];
+
+  groups.forEach((group, key) => {
+    let conSueldo = 0;
+    let sinSueldo = 0;
+    let evaluadosCompletados = 0;
+    let nominaActualPesos = 0;
+    let bolsaAutorizadaPesos = 0;
+    let totalAsignadoPesos = 0;
+    let sumPctSugerido = 0;
+    let sumPctAsignado = 0;
+
+    group.records.forEach(rec => {
+      if (rec.status === 'completada') evaluadosCompletados += 1;
+      const salary = typeof rec.sueldoActual === 'number' && rec.sueldoActual > 0 ? rec.sueldoActual : 0;
+      if (salary <= 0) {
+        sinSueldo += 1;
+        return;
+      }
+
+      conSueldo += 1;
+      nominaActualPesos = round2(nominaActualPesos + salary);
+
+      const sug = calculateSuggestedIncrement(rec.calificacionFinal, salary, topePorcentaje);
+      const pctFinal =
+        rec.porcentajeAjustado !== undefined && rec.porcentajeAjustado !== null
+          ? Math.max(0, rec.porcentajeAjustado)
+          : sug.porcentajeSugerido;
+      const adj = calculateAdjustedIncrement(salary, pctFinal);
+
+      bolsaAutorizadaPesos = round2(bolsaAutorizadaPesos + sug.incrementoSugeridoPesos);
+      totalAsignadoPesos = round2(totalAsignadoPesos + adj.incrementoAjustadoPesos);
+      sumPctSugerido += sug.porcentajeSugerido;
+      sumPctAsignado += pctFinal;
+    });
+
+    const saldoDisponiblePesos = round2(bolsaAutorizadaPesos - totalAsignadoPesos);
+
+    summaries.push({
+      gerenciaKey: key,
+      gerenciaLabel: group.label,
+      totalColaboradores: group.records.length,
+      conSueldo,
+      sinSueldo,
+      evaluadosCompletados,
+      nominaActualPesos,
+      bolsaAutorizadaPesos,
+      totalAsignadoPesos,
+      saldoDisponiblePesos,
+      excedido: saldoDisponiblePesos < -0.01,
+      porcentajePromedioSugerido: conSueldo > 0 ? round2(sumPctSugerido / conSueldo) : 0,
+      porcentajePromedioAsignado: conSueldo > 0 ? round2(sumPctAsignado / conSueldo) : 0,
+      records: [...group.records].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')),
+    });
+  });
+
+  return summaries.sort((a, b) => {
+    if (a.gerenciaKey === 'SIN GERENCIA') return 1;
+    if (b.gerenciaKey === 'SIN GERENCIA') return -1;
+    return a.gerenciaLabel.localeCompare(b.gerenciaLabel, 'es');
+  });
+}
+
+export async function exportCalibrationExcel(
+  campaign: EvaluationCampaign,
+  records: EmployeeEvaluationRecord[],
+  gerenciaFilter?: string,
+): Promise<void> {
+  const calCfg = campaign.calibrationConfig ?? DEFAULT_CALIBRATION_CONFIG;
+  const tope = calCfg.topePorcentaje;
+  const deptMap = calCfg.departamentoGerenciaMap;
+  const periodicityLabel = SALARY_PERIODICITY_LABELS[calCfg.periodicidadSueldo] || 'Mensual';
+
+  const allSummaries = computeGerenciaBudgetSummary(records, tope, deptMap);
+  const filteredSummaries = gerenciaFilter
+    ? allSummaries.filter(s => s.gerenciaKey === normalizeGerenciaKey(gerenciaFilter))
+    : allSummaries;
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'CemenQtime';
+  workbook.created = new Date();
+
+  // Hoja 1: Resumen por Gerencia
+  const wsSummary = workbook.addWorksheet('Resumen por Gerencia');
+  wsSummary.columns = [
+    { header: 'Gerencia', key: 'gerencia', width: 28 },
+    { header: 'Colaboradores', key: 'total', width: 15 },
+    { header: 'Con Sueldo', key: 'conSueldo', width: 13 },
+    { header: `Nómina Actual (${periodicityLabel})`, key: 'nomina', width: 22 },
+    { header: `Bolsa Autorizada ($ ${periodicityLabel})`, key: 'bolsa', width: 24 },
+    { header: `Total Asignado ($ ${periodicityLabel})`, key: 'asignado', width: 24 },
+    { header: 'Saldo Disponible ($)', key: 'saldo', width: 20 },
+    { header: '% Prom. Sugerido', key: 'pctSug', width: 18 },
+    { header: '% Prom. Asignado', key: 'pctAsig', width: 18 },
+    { header: 'Estatus', key: 'estatus', width: 20 },
+  ];
+
+  const headerStyle = {
+    font: { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 },
+    fill: { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FF1E293B' } },
+    alignment: { vertical: 'middle' as const, horizontal: 'center' as const, wrapText: true },
+  };
+  wsSummary.getRow(1).eachCell(cell => {
+    cell.font = headerStyle.font;
+    cell.fill = headerStyle.fill;
+    cell.alignment = headerStyle.alignment;
+  });
+  wsSummary.getRow(1).height = 28;
+
+  const confirmedMap = calCfg.gerenciasConfirmadas || {};
+  filteredSummaries.forEach(s => {
+    const isConfirmed = Boolean(confirmedMap[s.gerenciaKey]);
+    const row = wsSummary.addRow({
+      gerencia: s.gerenciaLabel,
+      total: s.totalColaboradores,
+      conSueldo: s.conSueldo,
+      nomina: s.nominaActualPesos,
+      bolsa: s.bolsaAutorizadaPesos,
+      asignado: s.totalAsignadoPesos,
+      saldo: s.saldoDisponiblePesos,
+      pctSug: s.porcentajePromedioSugerido / 100,
+      pctAsig: s.porcentajePromedioAsignado / 100,
+      estatus: s.excedido ? 'EXCEDIDA' : isConfirmed ? 'Confirmada' : 'En Calibración',
+    });
+    ['nomina', 'bolsa', 'asignado', 'saldo'].forEach(k => {
+      row.getCell(k).numFmt = '$#,##0.00';
+    });
+    ['pctSug', 'pctAsig'].forEach(k => {
+      row.getCell(k).numFmt = '0.00%';
+    });
+  });
+
+  // Hoja 2: Detalle por Colaborador
+  const wsDetail = workbook.addWorksheet('Detalle Calibración');
+  wsDetail.columns = [
+    { header: 'ID', key: 'id', width: 12 },
+    { header: 'Colaborador', key: 'nombre', width: 32 },
+    { header: 'Gerencia', key: 'gerencia', width: 22 },
+    { header: 'Departamento', key: 'departamento', width: 22 },
+    { header: 'Puesto', key: 'puesto', width: 24 },
+    { header: 'Supervisor', key: 'supervisor', width: 24 },
+    { header: 'Calificación', key: 'calificacion', width: 14 },
+    { header: `Sueldo Actual (${periodicityLabel})`, key: 'sueldo', width: 20 },
+    { header: '% Sugerido', key: 'pctSug', width: 14 },
+    { header: 'Incremento Sugerido ($)', key: 'incSug', width: 22 },
+    { header: '% Calibrado', key: 'pctCal', width: 14 },
+    { header: 'Incremento Final ($)', key: 'incFin', width: 20 },
+    { header: `Nuevo Sueldo (${periodicityLabel})`, key: 'nuevoSueldo', width: 22 },
+    { header: 'Nota Gerencia', key: 'nota', width: 32 },
+  ];
+
+  wsDetail.getRow(1).eachCell(cell => {
+    cell.font = headerStyle.font;
+    cell.fill = headerStyle.fill;
+    cell.alignment = headerStyle.alignment;
+  });
+  wsDetail.getRow(1).height = 28;
+
+  filteredSummaries.forEach(s => {
+    s.records.forEach(rec => {
+      const salary = typeof rec.sueldoActual === 'number' && rec.sueldoActual > 0 ? rec.sueldoActual : 0;
+      const sug = calculateSuggestedIncrement(rec.calificacionFinal, salary, tope);
+      const pctCal =
+        rec.porcentajeAjustado !== undefined && rec.porcentajeAjustado !== null
+          ? Math.max(0, rec.porcentajeAjustado)
+          : sug.porcentajeSugerido;
+      const adj = calculateAdjustedIncrement(salary, pctCal);
+
+      const row = wsDetail.addRow({
+        id: rec.empleadoId || '',
+        nombre: rec.nombre,
+        gerencia: s.gerenciaLabel,
+        departamento: rec.departamento || rec.area || '',
+        puesto: rec.puesto || '',
+        supervisor: rec.supervisor || '',
+        calificacion: rec.calificacionFinal,
+        sueldo: salary > 0 ? salary : null,
+        pctSug: salary > 0 ? sug.porcentajeSugerido / 100 : null,
+        incSug: salary > 0 ? sug.incrementoSugeridoPesos : null,
+        pctCal: salary > 0 ? pctCal / 100 : null,
+        incFin: salary > 0 ? adj.incrementoAjustadoPesos : null,
+        nuevoSueldo: salary > 0 ? adj.nuevoSueldo : null,
+        nota: rec.notaCalibracion || '',
+      });
+      ['sueldo', 'incSug', 'incFin', 'nuevoSueldo'].forEach(k => {
+        row.getCell(k).numFmt = '$#,##0.00';
+      });
+      ['pctSug', 'pctCal'].forEach(k => {
+        row.getCell(k).numFmt = '0.00%';
+      });
+    });
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const suffix = gerenciaFilter
+    ? `_${gerenciaFilter.replace(/[^a-zA-Z0-9]+/g, '_')}`
+    : '_Todas_Gerencias';
+  const safeName = campaign.nombre.replace(/[^a-zA-Z0-9]+/g, '_');
+  saveAs(blob, `Calibracion_Salarial_${safeName}${suffix}.xlsx`);
+}
+
 

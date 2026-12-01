@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  DollarSign,
   Download,
   Eye,
   FileSpreadsheet,
@@ -56,6 +57,7 @@ import {
 import { IncidenceRulesEditor } from './IncidenceRulesEditor';
 import { EvaluationExcelImportModal } from './EvaluationExcelImportModal';
 import { EvaluationFormModal } from './EvaluationFormModal';
+import { CalibrationPanel } from './CalibrationPanel';
 
 export interface EvaluationsModuleViewProps {
   currentUser: PortalUser;
@@ -69,7 +71,7 @@ export interface EvaluationsModuleViewProps {
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-type InternalTab = 'tablero' | 'reglas';
+type InternalTab = 'tablero' | 'reglas' | 'calibracion';
 type StatusFilter = 'todos' | EvaluationRecordStatus;
 
 interface SupervisorProgressRow {
@@ -170,6 +172,8 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
   onShowToast,
 }) => {
   const isManager = userHasModuleAccess(currentUser, 'evaluaciones_admin');
+  const canEvaluate = isManager || userHasModuleAccess(currentUser, 'evaluaciones');
+  const canCalibrate = isManager || userHasModuleAccess(currentUser, 'calibracion');
   const currentYear = new Date().getFullYear();
 
   const visibleCampaigns = useMemo(() => {
@@ -186,7 +190,9 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(
     () => pickDefaultCampaign(visibleCampaigns)?.id ?? null,
   );
-  const [activeTab, setActiveTab] = useState<InternalTab>('tablero');
+  const [activeTab, setActiveTab] = useState<InternalTab>(() =>
+    !canEvaluate && canCalibrate ? 'calibracion' : 'tablero',
+  );
 
   // Filtros del tablero
   const [searchQuery, setSearchQuery] = useState('');
@@ -226,10 +232,14 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
   }, [visibleCampaigns, selectedCampaignId]);
 
   useEffect(() => {
-    if (!isManager && activeTab !== 'tablero') {
+    if (!isManager && activeTab === 'reglas') {
+      setActiveTab(canEvaluate ? 'tablero' : 'calibracion');
+    } else if (!canCalibrate && activeTab === 'calibracion') {
       setActiveTab('tablero');
+    } else if (!canEvaluate && canCalibrate && activeTab === 'tablero') {
+      setActiveTab('calibracion');
     }
-  }, [isManager, activeTab]);
+  }, [isManager, canEvaluate, canCalibrate, activeTab]);
 
   // Cerrar modales ligeros con Escape
   useEffect(() => {
@@ -920,32 +930,50 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
               )}
             </div>
 
-            {isManager && (
-              <div className="inline-flex items-center bg-[#171821] p-1 rounded-xl border border-white/[0.08] self-start md:self-auto">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('tablero')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'tablero'
-                      ? 'bg-[#21222D] text-[#A9DFD8] shadow-sm border border-[#A9DFD8]/25'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  Tablero y Evaluaciones
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('reglas')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'reglas'
-                      ? 'bg-[#21222D] text-[#A9DFD8] shadow-sm border border-[#A9DFD8]/25'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Sliders className="w-3.5 h-3.5" />
-                  Reglas de Equivalencias (/{rulesMaxTotal})
-                </button>
+            {(isManager || canCalibrate) && (
+              <div className="inline-flex flex-wrap items-center bg-[#171821] p-1 rounded-xl border border-white/[0.08] self-start md:self-auto gap-1">
+                {canEvaluate && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tablero')}
+                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'tablero'
+                        ? 'bg-[#21222D] text-[#A9DFD8] shadow-sm border border-[#A9DFD8]/25'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    Tablero y Evaluaciones
+                  </button>
+                )}
+                {isManager && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reglas')}
+                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'reglas'
+                        ? 'bg-[#21222D] text-[#A9DFD8] shadow-sm border border-[#A9DFD8]/25'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    Reglas de Equivalencias (/{rulesMaxTotal})
+                  </button>
+                )}
+                {canCalibrate && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('calibracion')}
+                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'calibracion'
+                        ? 'bg-[#21222D] text-emerald-300 shadow-sm border border-emerald-500/35'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <DollarSign className="w-3.5 h-3.5" />
+                    Calibración Salarial
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -985,6 +1013,27 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
           rules={activeCampaign.rules}
           onSaveRules={handleSaveRules}
           disabled={activeCampaign.status === 'cerrada'}
+        />
+      ) : canCalibrate && activeTab === 'calibracion' ? (
+        /* Sub-pestaña Calibración Salarial por Gerencia */
+        <CalibrationPanel
+          campaign={activeCampaign}
+          records={records.filter((r) => r.campaignId === activeCampaign.id)}
+          currentUser={currentUser}
+          canAdmin={isManager}
+          onUpdateCampaign={(updatedCamp) => {
+            const nextCampaigns = campaigns.map((c) =>
+              c.id === updatedCamp.id ? updatedCamp : c,
+            );
+            onSaveBundle(nextCampaigns, records);
+          }}
+          onUpdateRecords={(updatedCampRecords) => {
+            const otherCampaignRecords = records.filter(
+              (r) => r.campaignId !== activeCampaign.id,
+            );
+            onSaveBundle(campaigns, [...otherCampaignRecords, ...updatedCampRecords]);
+          }}
+          onShowToast={onShowToast}
         />
       ) : (
         /* Sub-pestaña Tablero y Evaluaciones */

@@ -81,6 +81,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     empresa: string;
     horario: string;
     puesto: string;
+    departamento: string;
+    gerencia: string;
     isEdit: boolean;
   }>({
     id: '',
@@ -90,6 +92,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     empresa: '',
     horario: 'ADMO',
     puesto: '',
+    departamento: '',
+    gerencia: '',
     isEdit: false,
   });
 
@@ -159,7 +163,9 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
         emp.nombre.toLowerCase().includes(q) ||
         empList.toLowerCase().includes(q) ||
         empComp.toLowerCase().includes(q) ||
-        empHor.toLowerCase().includes(q)
+        empHor.toLowerCase().includes(q) ||
+        (emp.departamento || '').toLowerCase().includes(q) ||
+        (emp.gerencia || '').toLowerCase().includes(q)
       );
     });
   }, [allEmployees, searchQuery, filterList, filterCompany, filterSchedule, filterStatus, horarios]);
@@ -211,6 +217,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       empresa: allCompanies[0]?.[0] !== 'SIN ESPECIFICAR' ? allCompanies[0]?.[0] || '' : '',
       horario: scheduleCodes[0] || 'ADMO',
       puesto: '',
+      departamento: '',
+      gerencia: '',
       isEdit: false,
     });
     setIsModalOpen(true);
@@ -225,6 +233,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       empresa: emp.empresa || '',
       horario: emp.horario || 'ADMO',
       puesto: emp.puesto || '',
+      departamento: emp.departamento || '',
+      gerencia: emp.gerencia || '',
       isEdit: true,
     });
     setIsModalOpen(true);
@@ -249,6 +259,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       empresa: editingEmp.empresa.trim().toUpperCase() || undefined,
       horario: editingEmp.horario || 'ADMO',
       puesto: editingEmp.puesto.trim() || undefined,
+      departamento: editingEmp.departamento.trim() || undefined,
+      gerencia: editingEmp.gerencia.trim() || undefined,
       listaPersonalizada: true,
       ...(!editingEmp.isEdit ? { status: 'activo' as const, fechaBaja: undefined } : {}),
       actualizadoEn: new Date().toISOString(),
@@ -304,6 +316,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       Nombre_Colaborador: emp.nombre,
       Status: emp.status === 'inactivo' ? 'INACTIVO' : 'ACTIVO',
       Lista_Asignada_Supervisor: emp.jefe || 'GENERAL',
+      Departamento: emp.departamento || '',
+      Gerencia: emp.gerencia || '',
       Empresa_Origen: emp.empresa || 'SIN ESPECIFICAR',
       Horario_Turno: emp.horario || 'ADMO',
       Lista_Blindada_Manual: emp.listaPersonalizada ? 'SÍ' : 'NO',
@@ -1138,13 +1152,40 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 </div>
                 <div>
                   <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
-                    Puesto / Área (Opcional)
+                    Puesto (Opcional)
                   </label>
                   <input
                     type="text"
                     value={editingEmp.puesto}
                     onChange={e => setEditingEmp(p => ({ ...p, puesto: e.target.value }))}
                     placeholder="Ej. Operador / Mantenimiento"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Departamento (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingEmp.departamento}
+                    onChange={e => setEditingEmp(p => ({ ...p, departamento: e.target.value }))}
+                    placeholder="Ej. Seguridad Patrimonial / Calidad"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Gerencia (Calibración Salarial)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingEmp.gerencia}
+                    onChange={e => setEditingEmp(p => ({ ...p, gerencia: e.target.value }))}
+                    placeholder="Ej. Seguridad / Operaciones"
                     className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
                   />
                 </div>

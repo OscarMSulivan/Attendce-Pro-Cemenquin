@@ -251,6 +251,8 @@ export async function parseEmployeesFile(
       const colSup = headerValues.findIndex(h => h.includes('supervisor') || h.includes('jefe') || h.includes('area') || h.includes('lista'));
       const colHor = headerValues.findIndex(h => h.includes('horario') || h.includes('turno'));
       const colEmp = headerValues.findIndex(h => h.includes('empresa') || h.includes('razon') || h.includes('planta'));
+      const colDepto = headerValues.findIndex(h => h.includes('departamento') || h.includes('depto') || h.includes('dpto'));
+      const colGerencia = headerValues.findIndex(h => h.includes('gerencia') || h.includes('direccion'));
 
       for (let i = headerRowIdx + 1; i < rows.length; i++) {
         const row = rows[i] || [];
@@ -259,6 +261,8 @@ export async function parseEmployeesFile(
         const supervisor = normalizeSupervisorName(String(row[colSup !== -1 ? colSup : 2] || '').trim());
         const horario = colHor !== -1 ? String(row[colHor] || '').trim() : '';
         const rowEmpresa = colEmp !== -1 ? String(row[colEmp] || '').trim().toUpperCase() : '';
+        const rowDepto = colDepto !== -1 ? String(row[colDepto] || '').trim() : '';
+        const rowGerencia = colGerencia !== -1 ? String(row[colGerencia] || '').trim() : '';
         const parsedStatus = colStatus !== -1 ? parseEmployeeStatus(row[colStatus]) : undefined;
         if (parsedStatus) hasStatusColumn = true;
         const isInactive = parsedStatus === 'inactivo';
@@ -270,6 +274,8 @@ export async function parseEmployeesFile(
             jefe: supervisor || 'GENERAL',
             horario,
             empresa: rowEmpresa || detectedCompany,
+            ...(rowDepto ? { departamento: rowDepto } : {}),
+            ...(rowGerencia ? { gerencia: rowGerencia } : {}),
             origenArchivo: file.name,
             actualizadoEn: nowISO,
             ...(parsedStatus ? { status: parsedStatus } : {}),

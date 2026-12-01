@@ -13,6 +13,7 @@ export type PortalModule =
   | 'incidencias'        // Bandeja de Incidencias
   | 'evaluaciones_admin' // Gestor / Distribuidor de Evaluaciones Anuales (RH)
   | 'evaluaciones'       // Evaluador de Desempeño (califica competencias de su equipo asignado)
+  | 'calibracion'        // Calibración de Incrementos Salariales (Gerentes de Área)
   | 'contpaqi'           // Exportador CONTPAQi® Nóminas
   | 'tiempo_extra'       // Configuración de Reglas de Tiempo Extra
   | 'tiempo_limite'      // Configuración de Límite de Tiempo para Trabajar/Liberar Lista
@@ -28,6 +29,7 @@ export const ALL_PORTAL_MODULES: PortalModule[] = [
   'incidencias',
   'evaluaciones_admin',
   'evaluaciones',
+  'calibracion',
   'contpaqi',
   'tiempo_extra',
   'tiempo_limite',
@@ -71,6 +73,11 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
     short: 'Evaluador de Desempeño',
     title: 'Evaluador de Desempeño',
     description: 'Evaluar las 10 competencias de sus colaboradores asignados y descargar formatos oficiales PDF',
+  },
+  calibracion: {
+    short: 'Calibración Salarial (Gerencia)',
+    title: 'Calibración de Incrementos Salariales (Gerencia)',
+    description: 'Ajustar porcentajes de incremento de las Gerencias asignadas respetando la bolsa total en pesos',
   },
   contpaqi: {
     short: 'CONTPAQi',
@@ -118,6 +125,8 @@ export interface PortalUser {
   supervisorName?: string;
   // Todas las listas de nómina que este usuario tiene asignadas para trabajar
   assignedLists?: string[];
+  // Gerencias asignadas para el módulo de Calibración de Incrementos Salariales
+  assignedGerencias?: string[];
   // Si este supervisor está supliendo a otro por vacaciones, a quién suple
   delegatedSupervisor?: string;
   active: boolean;
@@ -161,6 +170,7 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
       'incidencias',
       'evaluaciones_admin',
       'evaluaciones',
+      'calibracion',
       'contpaqi',
       'tiempo_extra',
       'tiempo_limite',
@@ -178,13 +188,28 @@ export function userHasModuleAccess(user: PortalUser, module: PortalModule): boo
 }
 
 /**
+ * Devuelve las Gerencias normalizadas (MAYÚSCULAS) asignadas a un usuario para calibración salarial.
+ */
+export function getUserAllowedGerencias(user: PortalUser): string[] {
+  const list = Array.isArray(user.assignedGerencias) ? user.assignedGerencias : [];
+  return Array.from(
+    new Set(
+      list
+        .map(g => String(g || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  ).sort();
+}
+
+/**
  * Determina si el usuario tiene acceso al módulo de Evaluaciones Anuales
- * ya sea como Gestor/Distribuidor RH ('evaluaciones_admin') o como Evaluador ('evaluaciones').
+ * ya sea como Gestor/Distribuidor RH ('evaluaciones_admin'), Evaluador ('evaluaciones') o Gerente de Calibración ('calibracion').
  */
 export function userHasAnyEvaluationAccess(user: PortalUser): boolean {
   return (
     userHasModuleAccess(user, 'evaluaciones_admin') ||
-    userHasModuleAccess(user, 'evaluaciones')
+    userHasModuleAccess(user, 'evaluaciones') ||
+    userHasModuleAccess(user, 'calibracion')
   );
 }
 

@@ -398,12 +398,18 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
     );
   }, [analysis, mapping, step, campaign.id, campaign.rules, existingRecords, includeUnmatched]);
 
+  const hasCalibrationMetadata = Boolean(
+    mapping &&
+      (mapping.salaryColumn || mapping.departamentoColumn || mapping.gerenciaColumn),
+  );
+
   const canGoToPreview = Boolean(
     analysis &&
       mapping &&
       (mapping.employeeIdColumn || mapping.nameColumn) &&
-      (mapping.mode === 'columns' || Boolean(mapping.codeColumn)) &&
-      activeMappedSummary.count > 0,
+      ((mapping.mode === 'columns' || Boolean(mapping.codeColumn)) &&
+        activeMappedSummary.count > 0 ||
+        hasCalibrationMetadata),
   );
 
   const handleConfirmApply = () => {
@@ -436,7 +442,10 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
         mapping.supervisorColumn,
         mapping.puestoColumn,
         mapping.areaColumn,
-      ].filter(Boolean),
+        mapping.departamentoColumn,
+        mapping.gerenciaColumn,
+        mapping.salaryColumn,
+      ].filter((c): c is string => Boolean(c)),
     );
   }, [mapping]);
 
@@ -1107,6 +1116,87 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
                       style={{
                         backgroundColor: 'var(--ef-input-bg)',
                         borderColor: 'var(--ef-border)',
+                        color: 'var(--ef-text)',
+                      }}
+                    >
+                      <option value="">-- No usar --</option>
+                      {analysis.headers.map(h => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      className="text-[10px] font-extrabold uppercase tracking-wider block mb-1"
+                      style={{ color: 'var(--ef-text-muted)' }}
+                    >
+                      Departamento (Calibración)
+                    </label>
+                    <select
+                      value={mapping.departamentoColumn || ''}
+                      onChange={e =>
+                        setMapping({ ...mapping, departamentoColumn: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium"
+                      style={{
+                        backgroundColor: 'var(--ef-input-bg)',
+                        borderColor: 'var(--ef-border)',
+                        color: 'var(--ef-text)',
+                      }}
+                    >
+                      <option value="">-- No usar --</option>
+                      {analysis.headers.map(h => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      className="text-[10px] font-extrabold uppercase tracking-wider block mb-1"
+                      style={{ color: 'var(--ef-text-muted)' }}
+                    >
+                      Gerencia (Calibración)
+                    </label>
+                    <select
+                      value={mapping.gerenciaColumn || ''}
+                      onChange={e =>
+                        setMapping({ ...mapping, gerenciaColumn: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium"
+                      style={{
+                        backgroundColor: 'var(--ef-input-bg)',
+                        borderColor: 'var(--ef-border)',
+                        color: 'var(--ef-text)',
+                      }}
+                    >
+                      <option value="">-- No usar --</option>
+                      {analysis.headers.map(h => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      className="text-[10px] font-extrabold uppercase tracking-wider block mb-1"
+                      style={{ color: 'var(--ef-accent-ink)' }}
+                    >
+                      Sueldo Base (Privado · Calibración)
+                    </label>
+                    <select
+                      value={mapping.salaryColumn || ''}
+                      onChange={e =>
+                        setMapping({ ...mapping, salaryColumn: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium"
+                      style={{
+                        backgroundColor: 'var(--ef-input-bg)',
+                        borderColor: mapping.salaryColumn ? 'var(--ef-accent-border)' : 'var(--ef-border)',
                         color: 'var(--ef-text)',
                       }}
                     >

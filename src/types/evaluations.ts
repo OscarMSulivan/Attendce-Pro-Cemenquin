@@ -146,6 +146,45 @@ export const DEFAULT_INCIDENCE_RULES: IncidenceScoringRules = {
 
 export type EvaluationCampaignStatus = 'borrador' | 'activa' | 'cerrada';
 
+export type SalaryPeriodicity = 'mensual' | 'quincenal' | 'semanal' | 'diario';
+
+export const SALARY_PERIODICITY_LABELS: Record<SalaryPeriodicity, string> = {
+  mensual: 'Mensual',
+  quincenal: 'Quincenal',
+  semanal: 'Semanal',
+  diario: 'Diario',
+};
+
+export interface GerenciaCalibrationConfirmation {
+  confirmadoPor: string;
+  confirmadoPorId?: string;
+  confirmadoEn: string;
+  bolsaAutorizadaPesos: number;
+  totalAsignadoPesos: number;
+  comentarios?: string;
+}
+
+export interface CalibrationConfig {
+  /** Porcentaje tope para calificación 100 (ej. 7 significa 7%) */
+  topePorcentaje: number;
+  /** Periodicidad en la que vienen expresados los sueldos en el Excel */
+  periodicidadSueldo: SalaryPeriodicity;
+  /** Si es true, los gerentes con permiso `calibracion` pueden ajustar porcentajes */
+  abiertaParaGerentes: boolean;
+  /** Catálogo Departamento -> Gerencia para asignar gerencias automáticamente */
+  departamentoGerenciaMap?: Record<string, string>;
+  /** Registro de gerencias que ya confirmaron y enviaron su calibración a RH */
+  gerenciasConfirmadas?: Record<string, GerenciaCalibrationConfirmation>;
+}
+
+export const DEFAULT_CALIBRATION_CONFIG: CalibrationConfig = {
+  topePorcentaje: 7,
+  periodicidadSueldo: 'mensual',
+  abiertaParaGerentes: false,
+  departamentoGerenciaMap: {},
+  gerenciasConfirmadas: {},
+};
+
 export interface EvaluationCampaign {
   id: string;
   nombre: string;
@@ -154,6 +193,7 @@ export interface EvaluationCampaign {
   status: EvaluationCampaignStatus;
   fechaLimite?: string;
   rules: IncidenceScoringRules;
+  calibrationConfig?: CalibrationConfig;
   creadaPor: string;
   creadaEn: string;
   abiertaEn?: string;
@@ -189,6 +229,18 @@ export interface EmployeeEvaluationRecord {
   supervisor: string;
   puesto: string;
   area: string;
+  /** Departamento del colaborador (puede mapearse a una Gerencia) */
+  departamento?: string;
+  /** Gerencia responsable de calibrar el incremento salarial */
+  gerencia?: string;
+  /** Sueldo base cargado privadamente por RH (nunca visible a supervisores) */
+  sueldoActual?: number;
+  /** Porcentaje ajustado manualmente por Gerencia (si es undefined, usa el % sugerido por evaluación) */
+  porcentajeAjustado?: number;
+  /** Comentario o justificación de Gerencia al ajustar el % */
+  notaCalibracion?: string;
+  calibradoPor?: string;
+  calibradoEn?: string;
   justificacion: string;
   incidencias: EmployeeEvaluationIncidences;
   /** Incidencias personalizadas adicionales detectadas y mapeadas por RH desde Excel */

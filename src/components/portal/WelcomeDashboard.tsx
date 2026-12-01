@@ -607,9 +607,10 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
             </div>
           )}
 
-          {/* Módulo: Evaluaciones Anuales de Desempeño */}
+          {/* Módulo: Evaluaciones Anuales / Calibración Salarial */}
           {(userHasModuleAccess(currentUser, 'evaluaciones') ||
-            userHasModuleAccess(currentUser, 'evaluaciones_admin')) && (
+            userHasModuleAccess(currentUser, 'evaluaciones_admin') ||
+            userHasModuleAccess(currentUser, 'calibracion')) && (
             <div
               onClick={() => onNavigateTab('evaluaciones')}
               className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
@@ -619,16 +620,29 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
                   <Award className="w-5 h-5" />
                 </div>
                 <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Evaluaciones Anuales
+                  {!userHasModuleAccess(currentUser, 'evaluaciones') &&
+                  !userHasModuleAccess(currentUser, 'evaluaciones_admin') &&
+                  userHasModuleAccess(currentUser, 'calibracion')
+                    ? 'Calibración Salarial'
+                    : 'Evaluaciones Anuales'}
                 </h4>
                 <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
                   {userHasModuleAccess(currentUser, 'evaluaciones_admin')
-                    ? 'Gestiona campañas anuales, equivalencias de incidencias (/20), distribuye a evaluadores y exporta PDF/Excel.'
-                    : 'Evalúa las 10 competencias de tu equipo asignado y descarga el formato oficial PDF.'}
+                    ? 'Gestiona campañas anuales, equivalencias de incidencias (/20), calibración salarial por gerencia y exporta PDF/Excel.'
+                    : userHasModuleAccess(currentUser, 'calibracion') &&
+                        !userHasModuleAccess(currentUser, 'evaluaciones')
+                      ? 'Ajusta los porcentajes de incremento salarial de tus gerencias asignadas dentro de la bolsa autorizada.'
+                      : 'Evalúa las 10 competencias de tu equipo asignado y descarga el formato oficial PDF.'}
                 </p>
               </div>
               <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Evaluaciones</span>
+                <span>
+                  {!userHasModuleAccess(currentUser, 'evaluaciones') &&
+                  !userHasModuleAccess(currentUser, 'evaluaciones_admin') &&
+                  userHasModuleAccess(currentUser, 'calibracion')
+                    ? 'Abrir Calibración'
+                    : 'Abrir Evaluaciones'}
+                </span>
                 <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
               </div>
             </div>

@@ -62,6 +62,7 @@ import {
 interface AdminUsersViewProps {
   users: PortalUser[];
   supervisorsInCatalog: string[];
+  availableGerencias?: string[];
   onSaveUser: (user: PortalUser) => void;
   onDeleteUser: (userId: string) => void;
   horasLimiteLiberacion?: number;
@@ -97,6 +98,7 @@ type ModalSectionTab = 'cuenta' | 'nomina_listas' | 'modulos';
 export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   users,
   supervisorsInCatalog,
+  availableGerencias = [],
   onSaveUser,
   onDeleteUser,
   horasLimiteLiberacion = 24,
@@ -468,6 +470,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   ]);
   const [assignedLists, setAssignedLists] = useState<string[]>([]);
   const [customListInput, setCustomListInput] = useState('');
+  const [assignedGerencias, setAssignedGerencias] = useState<string[]>([]);
+  const [customGerenciaInput, setCustomGerenciaInput] = useState('');
   const [delegatedSupervisor, setDelegatedSupervisor] = useState('');
   const [active, setActive] = useState(true);
   const [notes, setNotes] = useState('');
@@ -484,6 +488,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         'incidencias',
         'evaluaciones_admin',
         'evaluaciones',
+        'calibracion',
         'contpaqi',
         'tiempo_extra',
         'tiempo_limite',
@@ -511,6 +516,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       presetRole === 'supervisor' && supervisorsInCatalog[0] ? [supervisorsInCatalog[0]] : [];
     setAssignedLists(initialList);
     setCustomListInput('');
+    setAssignedGerencias([]);
+    setCustomGerenciaInput('');
     setListSearchTerm('');
     setDelegatedSupervisor('');
     setActive(true);
@@ -541,6 +548,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     );
     setAssignedLists(currentLists);
     setCustomListInput('');
+    setAssignedGerencias(
+      Array.from(new Set((u.assignedGerencias || []).map(g => g.trim()).filter(Boolean)))
+    );
+    setCustomGerenciaInput('');
     setListSearchTerm('');
     setDelegatedSupervisor(u.delegatedSupervisor || '');
     setActive(u.active);
@@ -595,6 +606,25 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setCustomListInput('');
   };
 
+  const handleToggleAssignedGerencia = (gerenciaName: string) => {
+    const clean = gerenciaName.trim();
+    if (!clean) return;
+    setAssignedGerencias(prev =>
+      prev.some(g => g.toUpperCase() === clean.toUpperCase())
+        ? prev.filter(g => g.toUpperCase() !== clean.toUpperCase())
+        : [...prev, clean]
+    );
+  };
+
+  const handleAddCustomGerencia = () => {
+    const clean = customGerenciaInput.trim();
+    if (!clean) return;
+    if (!assignedGerencias.some(g => g.toUpperCase() === clean.toUpperCase())) {
+      setAssignedGerencias(prev => [...prev, clean]);
+    }
+    setCustomGerenciaInput('');
+  };
+
   const handleSelectRoleInModal = (newRole: UserRole) => {
     setRole(newRole);
     if (newRole === 'admin') {
@@ -637,6 +667,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       ? assignedLists.map(l => l.trim().toUpperCase()).filter(Boolean)
       : [];
 
+    const hasCalibrationAccess = finalModules.includes('calibracion');
+    const cleanGerencias = hasCalibrationAccess
+      ? assignedGerencias.map(g => g.trim()).filter(Boolean)
+      : [];
+
     const newUser: PortalUser = {
       id: editingId || `user_${Date.now()}`,
       name: name.trim(),
@@ -648,6 +683,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       allowedModules: finalModules,
       supervisorName: cleanLists.length > 0 ? cleanLists[0] : undefined,
       assignedLists: hasWorkListsAccess ? cleanLists : undefined,
+      assignedGerencias:
+        hasCalibrationAccess && cleanGerencias.length > 0 ? cleanGerencias : undefined,
       delegatedSupervisor:
         hasWorkListsAccess && delegatedSupervisor ? delegatedSupervisor : undefined,
       active,
@@ -2650,6 +2687,93 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         );
                       })}
                     </div>
+
+                    {/* Selector de Gerencias para Calibración Salarial */}
+                    {role !== 'admin' && allowedModules.includes('calibracion') && (
+                      <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-extrabold text-emerald-300">
+                              Gerencias Asignadas para Calibración Salarial ({assignedGerencias.length})
+                            </p>
+                            <p className="text-[11px] text-[#87888C]">
+                              Este gerente solo verá los sueldos y podrá calibrar la bolsa de las gerencias marcadas aquí.
+                            </p>
+                          </div>
+                          {assignedGerencias.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setAssignedGerencias([])}
+                              className="text-xs font-bold text-rose-400 hover:underline cursor-pointer shrink-0"
+                            >
+                              Limpiar
+                            </button>
+                          )}
+                        </div>
+
+                        {(() => {
+                          const allGerenciasOptions = Array.from(
+                            new Set([...availableGerencias, ...assignedGerencias])
+                          ).sort((a, b) => a.localeCompare(b, 'es'));
+
+                          return allGerenciasOptions.length > 0 ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto p-1">
+                              {allGerenciasOptions.map(ger => {
+                                const isSelected = assignedGerencias.some(
+                                  g => g.toUpperCase() === ger.toUpperCase()
+                                );
+                                return (
+                                  <label
+                                    key={ger}
+                                    className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border cursor-pointer transition-colors text-xs font-bold ${
+                                      isSelected
+                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                                        : 'bg-[#21222D] text-slate-200 border-white/[0.08] hover:border-white/20'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      onChange={() => handleToggleAssignedGerencia(ger)}
+                                      className="w-3.5 h-3.5 rounded accent-emerald-400"
+                                    />
+                                    <span className="truncate">{ger}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-[#87888C]">
+                              Aún no hay gerencias registradas en el padrón. Escribe el nombre de la gerencia abajo para asignarla.
+                            </p>
+                          );
+                        })()}
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={customGerenciaInput}
+                            onChange={e => setCustomGerenciaInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomGerencia();
+                              }
+                            }}
+                            placeholder="Escribir gerencia manualmente (ej: SEGURIDAD, OPERACIONES)..."
+                            className="flex-1 px-3 py-2 bg-[#21222D] border border-white/[0.1] rounded-lg text-xs font-semibold text-white focus:border-emerald-400 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomGerencia}
+                            className="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#171821] text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Añadir Gerencia
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

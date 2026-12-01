@@ -5022,6 +5022,30 @@ export default function App() {
     }).length;
   }, [evaluationCampaigns, evaluationRecords, currentUser]);
 
+  const availableGerencias = useMemo(() => {
+    const set = new Set<string>();
+    Object.values(empleadosDB || {}).forEach(emp => {
+      if (emp?.gerencia?.trim()) set.add(emp.gerencia.trim());
+    });
+    evaluationRecords.forEach(rec => {
+      if (rec?.gerencia?.trim()) set.add(rec.gerencia.trim());
+    });
+    evaluationCampaigns.forEach(camp => {
+      const map = camp.calibrationConfig?.departamentoGerenciaMap;
+      if (map) {
+        Object.values(map).forEach(g => {
+          if (g?.trim()) set.add(g.trim());
+        });
+      }
+    });
+    portalUsers.forEach(u => {
+      (u.assignedGerencias || []).forEach(g => {
+        if (g?.trim()) set.add(g.trim());
+      });
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [empleadosDB, evaluationRecords, evaluationCampaigns, portalUsers]);
+
   // Supervisores presentes en la lista activa en pantalla para dispersión directa en 1 clic (sin pop-up)
   const activeListSupervisors = useMemo(() => {
     if (selectedSupervisor) return [selectedSupervisor];
@@ -5647,7 +5671,8 @@ export default function App() {
 
               {portalTab === 'evaluaciones' &&
                 (userHasModuleAccess(currentUser, 'evaluaciones') ||
-                  userHasModuleAccess(currentUser, 'evaluaciones_admin')) && (
+                  userHasModuleAccess(currentUser, 'evaluaciones_admin') ||
+                  userHasModuleAccess(currentUser, 'calibracion')) && (
                 <EvaluationsModuleView
                   currentUser={currentUser}
                   empleadosDB={empleadosDB}
@@ -5666,6 +5691,7 @@ export default function App() {
                 <AdminUsersView
                   users={portalUsers}
                   supervisorsInCatalog={supervisorsList}
+                  availableGerencias={availableGerencias}
                   onSaveUser={handleSavePortalUser}
                   onDeleteUser={handleDeletePortalUser}
                   horasLimiteLiberacion={config.horasLimiteLiberacion}
