@@ -31,7 +31,7 @@ import {
   ScheduleConfig,
   formatAntiguedadFromFechaIngreso,
 } from '../../types/attendance';
-import { DepartmentRecord, PortalUser } from '../../types/portal';
+import { DepartmentRecord, PortalUser, getGerentesFromUsers } from '../../types/portal';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../../utils/calendarUtils';
 
 interface EmployeesDirectoryViewProps {
@@ -44,7 +44,14 @@ interface EmployeesDirectoryViewProps {
   onUpsertEmployee: (emp: Employee) => void;
   onBulkUpdateEmployees: (
     empIds: string[],
-    patch: { jefe?: string; empresa?: string; horario?: string; listaPersonalizada?: boolean }
+    patch: {
+      jefe?: string;
+      empresa?: string;
+      horario?: string;
+      departamento?: string;
+      gerencia?: string;
+      listaPersonalizada?: boolean;
+    }
   ) => void;
   onDeleteEmployee: (empId: string) => void;
   onRenameSupervisorList: (oldListName: string, newListName: string) => void;
@@ -66,6 +73,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterList, setFilterList] = useState<string>('');
   const [filterCompany, setFilterCompany] = useState<string>('');
+  const [filterDepartment, setFilterDepartment] = useState<string>('');
   const [filterSchedule, setFilterSchedule] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<'activos' | 'inactivos' | 'todos'>('activos');
   const [empresaUploadTag, setEmpresaUploadTag] = useState<string>('');
@@ -76,6 +84,10 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   const [bulkCustomList, setBulkCustomList] = useState<string>('');
   const [bulkTargetCompany, setBulkTargetCompany] = useState<string>('');
   const [bulkTargetSchedule, setBulkTargetSchedule] = useState<string>('');
+  const [bulkTargetDepartment, setBulkTargetDepartment] = useState<string>('');
+  const [bulkCustomDepartment, setBulkCustomDepartment] = useState<string>('');
+  const [bulkTargetGerencia, setBulkTargetGerencia] = useState<string>('');
+  const [bulkCustomGerencia, setBulkCustomGerencia] = useState<string>('');
 
   // Modal de Alta / Edición Manual de Empleado
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -149,6 +161,42 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [allEmployees]);
 
+  const allDepartments = useMemo(() => {
+    const map = new Map<string, { nombre: string; gerencia?: string }>();
+    departmentsCatalog.forEach(d => {
+      const clean = d.nombre?.trim();
+      if (!clean) return;
+      map.set(clean.toUpperCase(), {
+        nombre: clean,
+        gerencia: d.gerenciaNombre?.trim() || d.gerenteNombre?.trim() || undefined,
+      });
+    });
+    allEmployees.forEach(e => {
+      const clean = e.departamento?.trim();
+      if (!clean) return;
+      const k = clean.toUpperCase();
+      if (!map.has(k)) {
+        map.set(k, { nombre: clean, gerencia: e.gerencia?.trim() || undefined });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  }, [departmentsCatalog, allEmployees]);
+
+  const allGerencias = useMemo(() => {
+    const set = new Set<string>();
+    getGerentesFromUsers(portalUsers).forEach(g => {
+      const label = g.gerenciaNombre?.trim() || g.name?.trim();
+      if (label) set.add(label);
+    });
+    departmentsCatalog.forEach(d => {
+      if (d.gerenciaNombre?.trim()) set.add(d.gerenciaNombre.trim());
+    });
+    allEmployees.forEach(e => {
+      if (e.gerencia?.trim()) set.add(e.gerencia.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [portalUsers, departmentsCatalog, allEmployees]);
+
   const scheduleCodes = useMemo(() => Object.keys(horarios).sort(), [horarios]);
 
   const filteredEmployees = useMemo(() => {
@@ -161,9 +209,16 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       const empList = (emp.jefe || '').trim().toUpperCase();
       const empComp = (emp.empresa || 'SIN ESPECIFICAR').trim().toUpperCase();
       const empHor = (emp.horario || '').trim().toUpperCase();
+      const empDept = (emp.departamento || '').trim().toUpperCase();
 
       if (filterList && empList !== filterList) return false;
       if (filterCompany && empComp !== filterCompany) return false;
+      if (filterDepartment) {
+        if (filterDepartment === '__SIN_DEPTO__' && empDept) return false;
+        if (filterDepartment !== '__SIN_DEPTO__' && empDept !== filterDepartment.toUpperCase()) {
+          return false;
+        }
+      }
       if (filterSchedule) {
         if (filterSchedule === '__SIN_HORARIO__' && empHor && horarios[empHor]) return false;
         if (filterSchedule !== '__SIN_HORARIO__' && empHor !== filterSchedule) return false;
@@ -180,7 +235,16 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
         (emp.gerencia || '').toLowerCase().includes(q)
       );
     });
-  }, [allEmployees, searchQuery, filterList, filterCompany, filterSchedule, filterStatus, horarios]);
+  }, [
+    allEmployees,
+    searchQuery,
+    filterList,
+    filterCompany,
+    filterDepartment,
+    filterSchedule,
+    filterStatus,
+    horarios,
+  ]);
 
   const employeesByList = useMemo(() => {
     const groups: Record<string, Employee[]> = {};
@@ -338,6 +402,49 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       horario: bulkTargetSchedule,
     });
     setSelectedIds(new Set());
+  };
+
+  const handleApplyBulkDepartment = () => {
+    const visibleIds = getVisibleSelectedIds();
+    if (visibleIds.length === 0) return;
+    const rawTarget =
+      bulkTargetDepartment === '__NUEVO__' ? bulkCustomDepartment : bulkTargetDepartment;
+    const target = rawTarget.trim();
+    if (!target) {
+      alert('Selecciona o escribe el departamento destino.');
+      return;
+    }
+    // Si el departamento ya está vinculado a una Gerencia en el catálogo, asignarla automáticamente
+    const matchedCatalog = departmentsCatalog.find(
+      d => d.nombre.trim().toUpperCase() === target.toUpperCase()
+    );
+    const autoGerencia = matchedCatalog?.gerenciaNombre?.trim();
+
+    onBulkUpdateEmployees(visibleIds, {
+      departamento: target,
+      ...(autoGerencia ? { gerencia: autoGerencia } : {}),
+    });
+    setSelectedIds(new Set());
+    setBulkTargetDepartment('');
+    setBulkCustomDepartment('');
+  };
+
+  const handleApplyBulkGerencia = () => {
+    const visibleIds = getVisibleSelectedIds();
+    if (visibleIds.length === 0) return;
+    const rawTarget =
+      bulkTargetGerencia === '__NUEVA__' ? bulkCustomGerencia : bulkTargetGerencia;
+    const target = rawTarget.trim();
+    if (!target) {
+      alert('Selecciona o escribe la gerencia destino.');
+      return;
+    }
+    onBulkUpdateEmployees(visibleIds, {
+      gerencia: target,
+    });
+    setSelectedIds(new Set());
+    setBulkTargetGerencia('');
+    setBulkCustomGerencia('');
   };
 
   const handleExportDirectoryExcel = () => {
@@ -615,6 +722,20 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
             </select>
 
             <select
+              value={filterDepartment}
+              onChange={e => setFilterDepartment(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-[#171821] border border-white/[0.08] text-xs text-white focus:outline-none focus:border-[#A9DFD8]"
+            >
+              <option value="">Todos los Deptos ({allDepartments.length})</option>
+              <option value="__SIN_DEPTO__">Sin departamento asignado</option>
+              {allDepartments.map(d => (
+                <option key={d.nombre} value={d.nombre}>
+                  Depto: {d.nombre}
+                </option>
+              ))}
+            </select>
+
+            <select
               value={filterSchedule}
               onChange={e => setFilterSchedule(e.target.value)}
               className="px-3 py-2 rounded-xl bg-[#171821] border border-white/[0.08] text-xs text-white focus:outline-none focus:border-[#A9DFD8]"
@@ -677,6 +798,81 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                   className="px-3 py-1.5 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-extrabold text-xs cursor-pointer disabled:opacity-40"
                 >
                   Asignar Lista
+                </button>
+              </div>
+
+              {/* Asignar Departamento (y Gerencia automática si el Depto tiene Gerente) */}
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={bulkTargetDepartment}
+                  onChange={e => setBulkTargetDepartment(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-sky-500/30 text-xs text-white"
+                >
+                  <option value="">Asignar Departamento...</option>
+                  {allDepartments.map(d => (
+                    <option key={d.nombre} value={d.nombre}>
+                      {d.nombre}
+                      {d.gerencia ? ` (${d.gerencia})` : ''}
+                    </option>
+                  ))}
+                  <option value="__NUEVO__">+ Escribir Departamento...</option>
+                </select>
+                {bulkTargetDepartment === '__NUEVO__' && (
+                  <input
+                    type="text"
+                    value={bulkCustomDepartment}
+                    onChange={e => setBulkCustomDepartment(e.target.value)}
+                    placeholder="Nombre del departamento"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-sky-500/30 text-xs text-white w-44"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={handleApplyBulkDepartment}
+                  disabled={
+                    !bulkTargetDepartment ||
+                    (bulkTargetDepartment === '__NUEVO__' && !bulkCustomDepartment.trim())
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-[#171821] font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                >
+                  Asignar Depto
+                </button>
+              </div>
+
+              {/* Asignar Gerencia */}
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={bulkTargetGerencia}
+                  onChange={e => setBulkTargetGerencia(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-emerald-500/30 text-xs text-white"
+                >
+                  <option value="">Asignar Gerencia...</option>
+                  {allGerencias.map(g => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                  <option value="__NUEVA__">+ Escribir Gerencia...</option>
+                </select>
+                {bulkTargetGerencia === '__NUEVA__' && (
+                  <input
+                    type="text"
+                    value={bulkCustomGerencia}
+                    onChange={e => setBulkCustomGerencia(e.target.value)}
+                    placeholder="Nombre de la gerencia"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-emerald-500/30 text-xs text-white w-44"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={handleApplyBulkGerencia}
+                  disabled={
+                    !bulkTargetGerencia ||
+                    (bulkTargetGerencia === '__NUEVA__' && !bulkCustomGerencia.trim())
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#171821] font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                >
+                  Asignar Gerencia
                 </button>
               </div>
 
@@ -813,13 +1009,19 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                             )}
                           </div>
                           {(emp.departamento ||
+                            emp.gerencia ||
                             typeof emp.sueldoDiario === 'number' ||
                             emp.fechaIngreso ||
                             emp.antiguedad) && (
                             <div className="flex flex-wrap items-center gap-1.5 mt-1">
                               {emp.departamento && (
                                 <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[10px] font-semibold">
-                                  {emp.departamento}
+                                  Depto: {emp.departamento}
+                                </span>
+                              )}
+                              {emp.gerencia && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[10px] font-semibold">
+                                  Gerencia: {emp.gerencia}
                                 </span>
                               )}
                               {typeof emp.sueldoDiario === 'number' && emp.sueldoDiario > 0 && (

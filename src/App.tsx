@@ -2077,7 +2077,14 @@ export default function App() {
   const handleBulkUpdateEmployees = useCallback(
     (
       empIds: string[],
-      patch: { jefe?: string; empresa?: string; horario?: string; listaPersonalizada?: boolean }
+      patch: {
+        jefe?: string;
+        empresa?: string;
+        horario?: string;
+        departamento?: string;
+        gerencia?: string;
+        listaPersonalizada?: boolean;
+      }
     ) => {
       if (empIds.length === 0) return;
       const nowISO = new Date().toISOString();
@@ -2096,6 +2103,12 @@ export default function App() {
           ...current,
           ...(patch.jefe ? { jefe: normalizeSupervisorName(patch.jefe) } : {}),
           ...(patch.empresa !== undefined ? { empresa: patch.empresa } : {}),
+          ...(patch.departamento !== undefined
+            ? { departamento: patch.departamento.trim() || undefined }
+            : {}),
+          ...(patch.gerencia !== undefined
+            ? { gerencia: patch.gerencia.trim() || undefined }
+            : {}),
           ...(nextHor ? { horario: nextHor } : {}),
           ...(patch.listaPersonalizada !== undefined
             ? { listaPersonalizada: patch.listaPersonalizada }
