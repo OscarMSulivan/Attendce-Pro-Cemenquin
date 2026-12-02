@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { Employee } from '../../../types/attendance';
 import type { FieldCheckinRecord, FieldCheckinType } from '../../../types/fieldCheckin';
+import { WhatsAppBotConfigPanel } from './WhatsAppBotConfigPanel';
 
 export interface WhatsAppCheckinPilotViewProps {
   empleadosDB: Record<string, Employee>;
@@ -73,6 +74,7 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
     return arr.length > 0 ? arr : [DEMO_FALLBACK_PROMOTER];
   }, [empleadosDB]);
 
+  const [activeSubTab, setActiveSubTab] = useState<'simulador' | 'bot_config'>('simulador');
   const [selectedEmpId, setSelectedEmpId] = useState<string>(employeesList[0]?.id || '00999');
   const [empSearch, setEmpSearch] = useState('');
   const [creatingToken, setCreatingToken] = useState(false);
@@ -290,8 +292,32 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {records.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex items-center bg-[#171821] p-1 rounded-xl border border-white/[0.08] gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('simulador')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeSubTab === 'simulador'
+                  ? 'bg-[#21222D] text-[#A9DFD8] border border-[#A9DFD8]/25'
+                  : 'text-[#87888C] hover:text-white'
+              }`}
+            >
+              Simulador y Checadas
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('bot_config')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeSubTab === 'bot_config'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                  : 'text-[#87888C] hover:text-white'
+              }`}
+            >
+              Bot Real (Meta API)
+            </button>
+          </div>
+          {activeSubTab === 'simulador' && records.length > 0 && (
             <button
               type="button"
               onClick={handleClearAll}
@@ -304,7 +330,11 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
         </div>
       </div>
 
-      {/* KPIs */}
+      {activeSubTab === 'bot_config' ? (
+        <WhatsAppBotConfigPanel onShowToast={onShowToast} />
+      ) : (
+        <>
+          {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: 'Checadas Recibidas', value: stats.total, color: 'text-[#A9DFD8]' },
@@ -679,6 +709,8 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
             />
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

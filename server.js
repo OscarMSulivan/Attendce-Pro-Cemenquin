@@ -719,10 +719,12 @@ var DATA_DIR = process.env.CEMENQTIME_DATA_DIR ? path.resolve(process.env.CEMENQ
 var UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 var DB_FILE = path.join(DATA_DIR, "portal_db.json");
 var BIOMETRIC_HUB_FILE = path.join(DATA_DIR, "biometric_hub.json");
+var WHATSAPP_BOT_FILE = path.join(DATA_DIR, "whatsapp_bot_config.json");
 var PERSISTENT_BACKUP_DIR = path.join(os.homedir(), ".cemenqtime_data");
 var PERSISTENT_BACKUP_UPLOADS_DIR = path.join(PERSISTENT_BACKUP_DIR, "uploads");
 var PERSISTENT_BACKUP_DB_FILE = path.join(PERSISTENT_BACKUP_DIR, "portal_db.json");
 var PERSISTENT_BACKUP_BIOMETRIC_FILE = path.join(PERSISTENT_BACKUP_DIR, "biometric_hub.json");
+var PERSISTENT_BACKUP_WHATSAPP_FILE = path.join(PERSISTENT_BACKUP_DIR, "whatsapp_bot_config.json");
 function renderServerEmailTemplate(template, vars) {
   let out = template || "";
   Object.entries(vars).forEach(([k, v]) => {
@@ -2968,6 +2970,411 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="cemenqtime-zk-agent.mjs"');
     return res.send(script);
+  });
+  function normalizeWaPhoneKey(rawPhone) {
+    const digits = String(rawPhone || "").replace(/\D/g, "");
+    return digits.length > 10 ? digits.slice(-10) : digits;
+  }
+  function maskSecretToken(token) {
+    if (!token) return "";
+    if (token.length <= 12) return "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+    return `${token.slice(0, 6)}\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022${token.slice(-6)}`;
+  }
+  function readWhatsAppBotConfig() {
+    ensureDataDir();
+    const candidates = [WHATSAPP_BOT_FILE, PERSISTENT_BACKUP_WHATSAPP_FILE];
+    for (const fp of candidates) {
+      try {
+        if (fs.existsSync(fp)) {
+          const parsed = JSON.parse(fs.readFileSync(fp, "utf-8"));
+          if (parsed && typeof parsed === "object") {
+            return {
+              enabled: Boolean(parsed.enabled),
+              phoneNumberId: String(parsed.phoneNumberId || "").trim(),
+              accessToken: String(parsed.accessToken || "").trim(),
+              verifyToken: String(parsed.verifyToken || "").trim() || `cemenqtime_wa_${crypto.randomBytes(6).toString("hex")}`,
+              portalUrl: String(parsed.portalUrl || "").trim(),
+              phoneBindings: parsed.phoneBindings && typeof parsed.phoneBindings === "object" ? parsed.phoneBindings : {},
+              recentLogs: Array.isArray(parsed.recentLogs) ? parsed.recentLogs.slice(0, 40) : [],
+              updatedAt: parsed.updatedAt || (/* @__PURE__ */ new Date()).toISOString()
+            };
+          }
+        }
+      } catch (err) {
+        console.warn(`[WhatsAppBot] No se pudo leer ${fp}:`, err);
+      }
+    }
+    const fresh = {
+      enabled: false,
+      phoneNumberId: "",
+      accessToken: "",
+      verifyToken: `cemenqtime_wa_${crypto.randomBytes(6).toString("hex")}`,
+      portalUrl: "",
+      phoneBindings: {},
+      recentLogs: [],
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    writeWhatsAppBotConfig(fresh);
+    return fresh;
+  }
+  function writeWhatsAppBotConfig(cfg) {
+    ensureDataDir();
+    cfg.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    cfg.recentLogs = (cfg.recentLogs || []).slice(0, 40);
+    const payload = JSON.stringify(cfg);
+    const tmp = `${WHATSAPP_BOT_FILE}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, payload, "utf-8");
+    fs.renameSync(tmp, WHATSAPP_BOT_FILE);
+    try {
+      fs.mkdirSync(PERSISTENT_BACKUP_DIR, { recursive: true });
+      const bakTmp = `${PERSISTENT_BACKUP_WHATSAPP_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(bakTmp, payload, "utf-8");
+      fs.renameSync(bakTmp, PERSISTENT_BACKUP_WHATSAPP_FILE);
+    } catch {
+    }
+  }
+  function appendWhatsAppLog(cfg, direction, phone, text, status) {
+    cfg.recentLogs.unshift({
+      id: `walog_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+      time: (/* @__PURE__ */ new Date()).toISOString(),
+      direction,
+      phone,
+      text: text.slice(0, 260),
+      status
+    });
+    if (cfg.recentLogs.length > 40) {
+      cfg.recentLogs = cfg.recentLogs.slice(0, 40);
+    }
+  }
+  async function sendWhatsAppGraphMessage(cfg, to, messageBody, logPreview) {
+    if (!cfg.phoneNumberId || !cfg.accessToken) {
+      return { ok: false, error: "Falta configurar Phone Number ID o Access Token." };
+    }
+    try {
+      const url = `https://graph.facebook.com/v22.0/${encodeURIComponent(cfg.phoneNumberId)}/messages`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to,
+          ...messageBody
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = json?.error?.message || `HTTP ${res.status}`;
+        appendWhatsAppLog(cfg, "out", to, logPreview, `Error: ${errMsg}`);
+        writeWhatsAppBotConfig(cfg);
+        return { ok: false, error: errMsg, data: json };
+      }
+      appendWhatsAppLog(cfg, "out", to, logPreview, "Enviado");
+      writeWhatsAppBotConfig(cfg);
+      return { ok: true, data: json };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Error de red con Meta Graph API";
+      appendWhatsAppLog(cfg, "out", to, logPreview, `Error: ${msg}`);
+      writeWhatsAppBotConfig(cfg);
+      return { ok: false, error: msg };
+    }
+  }
+  function sendCheckinInteractiveButtons(cfg, to, greetingText) {
+    return sendWhatsAppGraphMessage(
+      cfg,
+      to,
+      {
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: greetingText },
+          action: {
+            buttons: [
+              { type: "reply", reply: { id: "btn_entrada", title: "Registrar Entrada" } },
+              { type: "reply", reply: { id: "btn_salida", title: "Registrar Salida" } }
+            ]
+          }
+        }
+      },
+      `[Botones Entrada/Salida] ${greetingText}`
+    );
+  }
+  app.get("/api/whatsapp/config", (req, res) => {
+    const cfg = readWhatsAppBotConfig();
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https");
+    const host = String(req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000");
+    const suggestedOrigin = `${proto}://${host}`;
+    return res.json({
+      ok: true,
+      enabled: cfg.enabled,
+      phoneNumberId: cfg.phoneNumberId,
+      hasAccessToken: Boolean(cfg.accessToken),
+      maskedAccessToken: maskSecretToken(cfg.accessToken),
+      verifyToken: cfg.verifyToken,
+      portalUrl: cfg.portalUrl || suggestedOrigin,
+      webhookUrl: `${(cfg.portalUrl || suggestedOrigin).replace(/\/+$/, "")}/api/whatsapp/webhook`,
+      phoneBindings: cfg.phoneBindings,
+      recentLogs: cfg.recentLogs,
+      updatedAt: cfg.updatedAt
+    });
+  });
+  app.post("/api/whatsapp/config", (req, res) => {
+    const body = req.body || {};
+    const cfg = readWhatsAppBotConfig();
+    if (typeof body.enabled === "boolean") cfg.enabled = body.enabled;
+    if (typeof body.phoneNumberId === "string") cfg.phoneNumberId = body.phoneNumberId.trim();
+    if (typeof body.accessToken === "string" && body.accessToken.trim()) {
+      cfg.accessToken = body.accessToken.trim();
+    }
+    if (typeof body.verifyToken === "string" && body.verifyToken.trim()) {
+      cfg.verifyToken = body.verifyToken.trim();
+    }
+    if (typeof body.portalUrl === "string") {
+      cfg.portalUrl = body.portalUrl.trim().replace(/\/+$/, "");
+    }
+    writeWhatsAppBotConfig(cfg);
+    return res.json({
+      ok: true,
+      enabled: cfg.enabled,
+      phoneNumberId: cfg.phoneNumberId,
+      hasAccessToken: Boolean(cfg.accessToken),
+      maskedAccessToken: maskSecretToken(cfg.accessToken),
+      verifyToken: cfg.verifyToken,
+      portalUrl: cfg.portalUrl
+    });
+  });
+  app.post("/api/whatsapp/test", async (req, res) => {
+    const body = req.body || {};
+    const cfg = readWhatsAppBotConfig();
+    const phoneNumberId = String(body.phoneNumberId || cfg.phoneNumberId || "").trim();
+    const accessToken = String(body.accessToken || cfg.accessToken || "").trim();
+    if (!phoneNumberId || !accessToken) {
+      return res.status(400).json({
+        ok: false,
+        error: "Ingresa el Phone Number ID y el Access Token para probar la conexi\xF3n."
+      });
+    }
+    try {
+      const url = `https://graph.facebook.com/v22.0/${encodeURIComponent(
+        phoneNumberId
+      )}?fields=display_phone_number,verified_name,quality_rating`;
+      const metaRes = await fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      const data = await metaRes.json().catch(() => ({}));
+      if (!metaRes.ok) {
+        return res.status(400).json({
+          ok: false,
+          error: data?.error?.message || `Meta respondi\xF3 con c\xF3digo ${metaRes.status}. Revisa el Phone Number ID y el Token.`
+        });
+      }
+      return res.json({
+        ok: true,
+        displayPhoneNumber: data.display_phone_number || "",
+        verifiedName: data.verified_name || "",
+        qualityRating: data.quality_rating || "",
+        message: `Conexi\xF3n exitosa con Meta: ${data.verified_name || "WhatsApp Business"} (${data.display_phone_number || phoneNumberId})`
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Error de red contactando a Meta."
+      });
+    }
+  });
+  app.post("/api/whatsapp/send-test", async (req, res) => {
+    const body = req.body || {};
+    const to = String(body.to || "").replace(/\D/g, "");
+    if (!to || to.length < 10) {
+      return res.status(400).json({
+        ok: false,
+        error: "Ingresa un n\xFAmero de WhatsApp destino con c\xF3digo de pa\xEDs (ej. 523312345678)."
+      });
+    }
+    const cfg = readWhatsAppBotConfig();
+    const text = String(body.message || "").trim() || "\u2705 Prueba exitosa: tu Bot de Asistencia CemenQtime ya est\xE1 conectado a Meta WhatsApp Cloud API.";
+    const result = await sendWhatsAppGraphMessage(
+      cfg,
+      to,
+      { type: "text", text: { body: text } },
+      text
+    );
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, error: result.error });
+    }
+    return res.json({ ok: true, message: `Mensaje enviado a +${to}.` });
+  });
+  app.delete("/api/whatsapp/bindings/:phoneKey", (req, res) => {
+    const cfg = readWhatsAppBotConfig();
+    delete cfg.phoneBindings[req.params.phoneKey];
+    writeWhatsAppBotConfig(cfg);
+    return res.json({ ok: true, phoneBindings: cfg.phoneBindings });
+  });
+  app.get("/api/whatsapp/webhook", (req, res) => {
+    const mode = String(req.query["hub.mode"] || "");
+    const token = String(req.query["hub.verify_token"] || "");
+    const challenge = String(req.query["hub.challenge"] || "");
+    const cfg = readWhatsAppBotConfig();
+    if (mode === "subscribe" && token && token === cfg.verifyToken) {
+      console.log("[WhatsAppBot] Webhook verificado exitosamente por Meta.");
+      return res.status(200).send(challenge);
+    }
+    return res.sendStatus(403);
+  });
+  app.post("/api/whatsapp/webhook", async (req, res) => {
+    res.sendStatus(200);
+    try {
+      const cfg = readWhatsAppBotConfig();
+      if (!cfg.enabled || !cfg.phoneNumberId || !cfg.accessToken) return;
+      const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+      for (const entry of entries) {
+        const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+        for (const change of changes) {
+          const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
+          for (const msg of messages) {
+            const from = String(msg?.from || "").trim();
+            if (!from) continue;
+            const phoneKey = normalizeWaPhoneKey(from);
+            let incomingText = "";
+            let buttonId = "";
+            if (msg.type === "text") {
+              incomingText = String(msg.text?.body || "").trim();
+            } else if (msg.type === "interactive" && msg.interactive?.button_reply) {
+              buttonId = String(msg.interactive.button_reply.id || "").trim();
+              incomingText = String(msg.interactive.button_reply.title || buttonId).trim();
+            } else {
+              incomingText = `[${msg.type || "mensaje"}]`;
+            }
+            appendWhatsAppLog(cfg, "in", from, incomingText, "Recibido");
+            writeWhatsAppBotConfig(cfg);
+            const lower = incomingText.toLowerCase();
+            const binding = cfg.phoneBindings[phoneKey];
+            if (binding && (lower === "cambiar" || lower === "desvincular")) {
+              delete cfg.phoneBindings[phoneKey];
+              writeWhatsAppBotConfig(cfg);
+              await sendWhatsAppGraphMessage(
+                cfg,
+                from,
+                {
+                  type: "text",
+                  text: {
+                    body: "\u{1F504} Tu WhatsApp fue desvinculado.\n\nResponde ahora \xFAnicamente con tu *N\xFAmero de Empleado* (ejemplo: 00615) para vincularlo nuevamente."
+                  }
+                },
+                "Desvinculado por solicitud del usuario"
+              );
+              continue;
+            }
+            if (!binding) {
+              const onlyDigits = incomingText.replace(/^#/, "").trim();
+              if (/^\d{1,6}$/.test(onlyDigits)) {
+                const padded = onlyDigits.padStart(5, "0");
+                const db = readDatabase();
+                const empMap = db.empleadosDB || {};
+                const foundEmp = empMap[padded] || empMap[onlyDigits] || Object.values(empMap).find(
+                  (e) => e && String(e.id || "").replace(/^0+/, "") === onlyDigits.replace(/^0+/, "")
+                );
+                if (foundEmp && (foundEmp.status || "activo") !== "inactivo") {
+                  cfg.phoneBindings[phoneKey] = {
+                    empleadoId: String(foundEmp.id || padded),
+                    nombre: String(foundEmp.nombre || `Empleado ${padded}`),
+                    supervisor: String(foundEmp.jefe || "PROMOTORES CAMPO"),
+                    puesto: foundEmp.puesto ? String(foundEmp.puesto) : void 0,
+                    linkedAt: (/* @__PURE__ */ new Date()).toISOString()
+                  };
+                  writeWhatsAppBotConfig(cfg);
+                  await sendCheckinInteractiveButtons(
+                    cfg,
+                    from,
+                    `\u2705 \xA1Hola ${foundEmp.nombre}! Tu WhatsApp qued\xF3 vinculado al ID #${foundEmp.id || padded}.
+
+\xBFQu\xE9 deseas registrar ahora?`
+                  );
+                  continue;
+                }
+                await sendWhatsAppGraphMessage(
+                  cfg,
+                  from,
+                  {
+                    type: "text",
+                    text: {
+                      body: `\u26A0\uFE0F No encontr\xE9 un colaborador activo con el n\xFAmero *${padded}* en el padr\xF3n de CemenQtime.
+
+Verifica tu n\xFAmero de empleado e int\xE9ntalo de nuevo o avisa a RH.`
+                    }
+                  },
+                  `ID ${padded} no encontrado`
+                );
+                continue;
+              }
+              await sendWhatsAppGraphMessage(
+                cfg,
+                from,
+                {
+                  type: "text",
+                  text: {
+                    body: "\u{1F44B} \xA1Hola! Soy el asistente de checador *CemenQtime*.\n\nPara vincular tu WhatsApp por primera vez, responde \xFAnicamente con tu *N\xFAmero de Empleado* (ejemplo: 00615)."
+                  }
+                },
+                "Solicitud de N\xFAmero de Empleado"
+              );
+              continue;
+            }
+            const wantsEntrada = buttonId === "btn_entrada" || lower === "entrada" || lower.includes("registrar entrada");
+            const wantsSalida = buttonId === "btn_salida" || lower === "salida" || lower.includes("registrar salida");
+            if (wantsEntrada || wantsSalida) {
+              cleanupExpiredFieldTokens();
+              const tipo = wantsSalida ? "salida" : "entrada";
+              const token = crypto.randomBytes(12).toString("hex");
+              const now = Date.now();
+              fieldCheckinTokens.set(token, {
+                token,
+                employeeId: binding.empleadoId,
+                employeeName: binding.nombre,
+                supervisor: binding.supervisor,
+                puesto: binding.puesto,
+                tipo,
+                createdAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 20 * 60 * 1e3).toISOString(),
+                used: false
+              });
+              const baseUrl = (cfg.portalUrl || "").replace(/\/+$/, "");
+              const link = baseUrl ? `${baseUrl}/?checkin=${token}` : `/?checkin=${token}`;
+              const label = tipo === "entrada" ? "ENTRADA" : "SALIDA";
+              await sendWhatsAppGraphMessage(
+                cfg,
+                from,
+                {
+                  type: "text",
+                  text: {
+                    preview_url: true,
+                    body: `\u{1F4CD} *${binding.nombre}* (#${binding.empleadoId})
+
+Toca este enlace para registrar tu *${label}* con selfie y ubicaci\xF3n GPS (v\xE1lido 20 min):
+
+${link}`
+                  }
+                },
+                `Enlace ${label} enviado (?checkin=${token.slice(0, 6)}...)`
+              );
+              continue;
+            }
+            await sendCheckinInteractiveButtons(
+              cfg,
+              from,
+              `\u{1F44B} \xA1Hola *${binding.nombre}*!
+
+Selecciona qu\xE9 movimiento deseas registrar:`
+            );
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[WhatsAppBot] Error procesando webhook:", err);
+    }
   });
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
