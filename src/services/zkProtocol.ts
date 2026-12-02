@@ -680,11 +680,13 @@ export function generateLocalSyncAgentScript(config: {
 }): string {
   const cleanUrl = config.serverUrl.replace(/\/+$/, '');
   const intervalMin = config.intervalMinutes || 10;
-  const devicesJson = JSON.stringify(config.devices, null, 2);
+  const fallbackDevicesJson = JSON.stringify(config.devices, null, 2);
 
   return `#!/usr/bin/env node
 /**
- * CemenQtime Sync Agent — Puente ligero para checadores ZKTeco en red local (K40 / MB360ID / UA860)
+ * CemenQtime Sync Agent v2 — Puente automático multi-reloj para ZKTeco en red local (K40 / MB360ID / UA860)
+ * - Consulta automáticamente en CemenQtime TODOS los relojes "Agente Red Local" activos en cada ciclo.
+ * - Ya NO necesitas volver a descargar ni editar este archivo cuando agregues o cambies checadores en el sistema.
  * Requisitos: Node.js 18+ (sin instalar paquetes externos).
  * Uso: node cemenqtime-zk-agent.mjs
  */
@@ -694,7 +696,7 @@ import net from 'node:net';
 const SERVER_URL = ${JSON.stringify(cleanUrl)};
 const AGENT_TOKEN = ${JSON.stringify(config.agentToken)};
 const INTERVAL_MINUTES = ${intervalMin};
-const DEVICES = ${devicesJson};
+const FALLBACK_DEVICES = ${fallbackDevicesJson};
 
 const CMD_CONNECT = 1000;
 const CMD_EXIT = 1001;
@@ -708,6 +710,10 @@ const CMD_FREE_DATA = 1502;
 const CMD_ACK_OK = 2000;
 const CMD_ACK_UNAUTH = 2005;
 const TCP_MAGIC = Buffer.from([0x50, 0x50, 0x82, 0x7d]);
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
 
 function computeChecksum(buf) {
   let c = 0;
@@ -766,14 +772,38 @@ function readLogsFromDevice(dev) {
     let rx = Buffer.alloc(0);
     let sessionId = 0;
     let replyId = 0xffff;
+    let settled = false;
     const waiters = [];
 
+    const finishError = err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      while (waiters.length > 0) {
+        const w = waiters.shift();
+        w?.rej(err);
+      }
+      try { socket.destroy(); } catch {}
+      reject(err);
+    };
+
+    const finishOk = punches => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolve(punches);
+    };
+
     const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error('Timeout conectando a ' + dev.ip));
+      finishError(new Error('Tiempo agotado (15s) conectando a ' + dev.ip + ':' + (dev.port || 4370)));
     }, 15000);
 
-    const nextPkt = () => new Promise((res, rej) => waiters.push({ res, rej }));
+    const nextPkt = () => new Promise((res, rej) => {
+      if (settled) return rej(new Error('Socket cerrado'));
+      waiters.push({ res, rej });
+    });
+
     const sendCmd = async (cmd, data = Buffer.alloc(0)) => {
       replyId = (replyId + 1) & 0xffff;
       const p = nextPkt();
@@ -798,7 +828,10 @@ function readLogsFromDevice(dev) {
       }
     });
 
-    socket.on('error', err => { clearTimeout(timer); reject(err); });
+    socket.on('error', err => finishError(new Error('Error TCP hacia ' + dev.ip + ': ' + err.message)));
+    socket.on('close', () => {
+      if (!settled) finishError(new Error('El reloj ' + dev.ip + ' cerró la conexión inesperadamente'));
+    });
 
     socket.connect(dev.port || 4370, dev.ip, async () => {
       try {
@@ -826,8 +859,6 @@ function readLogsFromDevice(dev) {
         }
         await sendCmd(CMD_ENABLEDEVICE).catch(() => {});
         await sendCmd(CMD_EXIT).catch(() => {});
-        clearTimeout(timer);
-        socket.destroy();
 
         const data = raw.length >= 4 ? raw.subarray(4) : Buffer.alloc(0);
         const punches = [];
@@ -848,44 +879,76 @@ function readLogsFromDevice(dev) {
             });
           }
         }
-        resolve(punches);
+        finishOk(punches);
       } catch (err) {
-        clearTimeout(timer);
-        socket.destroy();
-        reject(err);
+        finishError(err);
       }
     });
   });
 }
 
-async function runSyncCycle() {
-  console.log(\`[\${new Date().toLocaleString()}] Iniciando sincronización de \${DEVICES.length} reloj(es)...\`);
-  for (const dev of DEVICES) {
-    try {
-      const punches = await readLogsFromDevice(dev);
-      const res = await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-agent-token': AGENT_TOKEN,
-        },
-        body: JSON.stringify({
-          deviceId: dev.id,
-          deviceName: dev.name,
-          ip: dev.ip,
-          punches,
-        }),
-      });
+async function fetchActiveLanDevices() {
+  try {
+    const res = await fetch(\`\${SERVER_URL}/api/biometric/agent-devices\`, {
+      headers: { 'x-agent-token': AGENT_TOKEN },
+    });
+    if (res.ok) {
       const json = await res.json();
-      console.log(\`  ✓ \${dev.name} (\${dev.ip}): \${punches.length} leídas, \${json.added ?? 0} nuevas enviadas.\`);
-    } catch (err) {
-      console.error(\`  ✗ \${dev.name} (\${dev.ip}): \${err.message}\`);
-      await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-agent-token': AGENT_TOKEN },
-        body: JSON.stringify({ deviceId: dev.id, deviceName: dev.name, ip: dev.ip, error: err.message, punches: [] }),
-      }).catch(() => {});
+      if (json.ok && Array.isArray(json.devices)) {
+        return json.devices;
+      }
     }
+  } catch (err) {
+    console.warn(\`  ! No se pudo refrescar la lista desde CemenQtime (\${err.message}); usando lista local de respaldo.\`);
+  }
+  return FALLBACK_DEVICES;
+}
+
+let isCycleRunning = false;
+
+async function runSyncCycle() {
+  if (isCycleRunning) return;
+  isCycleRunning = true;
+  try {
+    const devices = await fetchActiveLanDevices();
+    console.log(\`[\${new Date().toLocaleString()}] Sincronizando \${devices.length} reloj(es) LAN registrados en CemenQtime...\`);
+    if (devices.length === 0) {
+      console.log('  (No hay relojes en modo "Agente Red Local" registrados en CemenQtime todavía)');
+      return;
+    }
+
+    for (let i = 0; i < devices.length; i++) {
+      const dev = devices[i];
+      const tag = \`[\${i + 1}/\${devices.length}] \${dev.name} (\${dev.ip}:\${dev.port || 4370})\`;
+      try {
+        const punches = await readLogsFromDevice(dev);
+        const res = await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-agent-token': AGENT_TOKEN,
+          },
+          body: JSON.stringify({
+            deviceId: dev.id,
+            deviceName: dev.name,
+            ip: dev.ip,
+            punches,
+          }),
+        });
+        const json = await res.json();
+        console.log(\`  ✓ \${tag}: \${punches.length} leídas, \${json.added ?? 0} nuevas enviadas.\`);
+      } catch (err) {
+        console.error(\`  ✗ \${tag}: \${err.message}\`);
+        await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-agent-token': AGENT_TOKEN },
+          body: JSON.stringify({ deviceId: dev.id, deviceName: dev.name, ip: dev.ip, error: err.message, punches: [] }),
+        }).catch(() => {});
+      }
+      if (i + 1 < devices.length) await sleep(350);
+    }
+  } finally {
+    isCycleRunning = false;
   }
 }
 

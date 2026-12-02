@@ -2919,6 +2919,25 @@ async function startServer() {
     });
   });
 
+  // Lista dinámica de todos los relojes LAN registrados en CemenQtime (el agente la consulta en cada ciclo)
+  app.get('/api/biometric/agent-devices', (req, res) => {
+    const store = readBiometricHub();
+    const incomingToken = String(req.headers['x-agent-token'] || req.query.token || '').trim();
+    if (!incomingToken || incomingToken !== store.agentToken) {
+      return res.status(401).json({ ok: false, error: 'Token de agente inválido.' });
+    }
+    const devices = store.devices
+      .filter(d => d.connectionMode === 'local_agent' && d.active !== false && d.ip)
+      .map(d => ({
+        id: d.id,
+        name: d.name,
+        ip: String(d.ip || '').trim(),
+        port: Number(d.port) > 0 ? Number(d.port) : 4370,
+        commKey: Number.isFinite(Number(d.commKey)) ? Number(d.commKey) : 0,
+      }));
+    return res.json({ ok: true, devices });
+  });
+
   app.get('/api/biometric/agent-download', (req, res) => {
     const store = readBiometricHub();
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
