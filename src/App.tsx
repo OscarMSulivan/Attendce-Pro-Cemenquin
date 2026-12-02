@@ -97,6 +97,9 @@ const DepartmentsCatalogView = React.lazy(() =>
 const BiometricDevicesView = React.lazy(() =>
   import('./components/portal/BiometricDevicesView').then(m => ({ default: m.BiometricDevicesView }))
 );
+const AttendanceLookupView = React.lazy(() =>
+  import('./components/portal/AttendanceLookupView').then(m => ({ default: m.AttendanceLookupView }))
+);
 const ContpaqiExportView = React.lazy(() =>
   import('./components/portal/ContpaqiExportView').then(m => ({ default: m.ContpaqiExportView }))
 );
@@ -1515,6 +1518,7 @@ export default function App() {
       empleados: 'Consultando Padrón Multi-Empresa y Listas',
       departamentos: 'Gestionando Catálogo de Departamentos y Gerencias',
       checadores: 'Administrando Relojes Checadores ZKTeco',
+      consulta_asistencias: 'Consultando Asistencias y Checadas por Empleado',
       semaforo: 'Auditando Semáforo de Liberación RH',
       incidencias: 'Revisando Bandeja de Incidencias',
       evaluaciones: 'Gestionando Evaluaciones Anuales',
@@ -5586,6 +5590,25 @@ export default function App() {
                         setPortalTab('nomina');
                       }
                     }}
+                    onShowToast={(msg, type = 'info') => showToast(msg, type)}
+                  />
+                )}
+
+              {/* MÓDULO DE CONSULTA DE ASISTENCIAS (ZKTeco + WhatsApp + Horario Programado) */}
+              {portalTab === 'consulta_asistencias' &&
+                (userHasModuleAccess(currentUser, 'consulta_asistencias') ||
+                  userHasModuleAccess(currentUser, 'nomina') ||
+                  userHasModuleAccess(currentUser, 'empleados')) && (
+                  <AttendanceLookupView
+                    empleadosDB={empleadosDB}
+                    eventosDB={eventosDB}
+                    horarios={horarios}
+                    asignaciones={asignaciones}
+                    fieldCheckins={fieldCheckins}
+                    selectedWeek={selectedWeek}
+                    currentWeekNumber={currentWeekNumber}
+                    toleranciaMin={10}
+                    onRefreshFieldCheckins={fetchFieldCheckins}
                     onShowToast={(msg, type = 'info') => showToast(msg, type)}
                   />
                 )}

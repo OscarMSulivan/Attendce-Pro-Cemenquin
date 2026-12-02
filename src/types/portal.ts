@@ -11,6 +11,7 @@ export type PortalModule =
   | 'empleados'          // Padrón Permanente de Empleados y Asignación de Listas (Multi-Empresa)
   | 'departamentos'      // Catálogo de Departamentos y Gerencias (Estructura Organizacional)
   | 'checadores'         // Centro de Relojes Checadores Biométricos (ZKTeco ADMS / TCP / LAN)
+  | 'consulta_asistencias' // Consulta Individual y Auditoría de Asistencias (ZKTeco + WhatsApp + Horario)
   | 'semaforo'           // Semáforo de Nóminas y Monitoreo
   | 'incidencias'        // Bandeja de Incidencias
   | 'evaluaciones_admin' // Gestor / Distribuidor de Evaluaciones Anuales (RH)
@@ -29,6 +30,7 @@ export const ALL_PORTAL_MODULES: PortalModule[] = [
   'empleados',
   'departamentos',
   'checadores',
+  'consulta_asistencias',
   'semaforo',
   'incidencias',
   'evaluaciones_admin',
@@ -67,6 +69,11 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
     short: 'Relojes Checadores',
     title: 'Centro de Relojes Checadores (ZKTeco)',
     description: 'Conectar checadores ZKTeco por ADMS, IP pública o agente local e importar checadas directo a nómina',
+  },
+  consulta_asistencias: {
+    short: 'Consulta de Asistencias',
+    title: 'Consulta de Asistencias y Checadas',
+    description: 'Buscar cualquier empleado, ver sus checadas día por día (ZKTeco, WhatsApp y archivo) y validar contra su horario programado',
   },
   semaforo: {
     short: 'Semáforo',
@@ -185,7 +192,7 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
       return ['trabajar_listas', 'incidencias', 'evaluaciones'];
     }
     const extra: PortalModule[] = [];
-    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados'), Departamentos ('departamentos') y Checadores ('checadores')
+    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados'), Departamentos ('departamentos'), Checadores ('checadores') y Consulta de Asistencias
     if (
       (user.role === 'rh' || user.allowedModules.includes('nomina')) &&
       !user.allowedModules.includes('empleados')
@@ -204,6 +211,12 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
     ) {
       extra.push('checadores');
     }
+    if (
+      (user.role === 'rh' || user.allowedModules.includes('nomina') || user.allowedModules.includes('empleados')) &&
+      !user.allowedModules.includes('consulta_asistencias')
+    ) {
+      extra.push('consulta_asistencias');
+    }
     return extra.length > 0 ? [...user.allowedModules, ...extra] : user.allowedModules;
   }
   if (user.role === 'rh') {
@@ -212,6 +225,7 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
       'empleados',
       'departamentos',
       'checadores',
+      'consulta_asistencias',
       'semaforo',
       'incidencias',
       'evaluaciones_admin',

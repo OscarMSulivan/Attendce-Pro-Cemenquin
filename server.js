@@ -2941,6 +2941,25 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
       totalStoredPunches: store.punches.length
     });
   });
+  app.get("/api/biometric/punches", (req, res) => {
+    const startDate = String(req.query.startDate || "").trim();
+    const endDate = String(req.query.endDate || "").trim();
+    const rawEmp = String(req.query.employeeId || "").trim();
+    const normEmp = rawEmp ? normalizeBiometricEmpId(rawEmp) : "";
+    const store = readBiometricHub();
+    const filtered = store.punches.filter((p) => {
+      if (startDate && p.date < startDate) return false;
+      if (endDate && p.date > endDate) return false;
+      if (normEmp && p.employeeId !== normEmp) return false;
+      return true;
+    });
+    return res.json({
+      ok: true,
+      punches: filtered.slice(0, 5e3),
+      totalMatched: filtered.length,
+      totalStored: store.punches.length
+    });
+  });
   app.get("/api/biometric/agent-download", (req, res) => {
     const store = readBiometricHub();
     const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https");

@@ -700,6 +700,32 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
             </div>
           )}
 
+          {/* Módulo: Consulta de Asistencias (ZKTeco + WhatsApp + Horario) */}
+          {(userHasModuleAccess(currentUser, 'consulta_asistencias') ||
+            userHasModuleAccess(currentUser, 'nomina') ||
+            userHasModuleAccess(currentUser, 'empleados')) && (
+            <div
+              onClick={() => onNavigateTab('consulta_asistencias')}
+              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
+            >
+              <div>
+                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
+                  Consulta de Asistencias
+                </h4>
+                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
+                  Busca cualquier colaborador, revisa sus checadas día por día (ZKTeco y WhatsApp) y valida contra su horario programado.
+                </p>
+              </div>
+              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
+                <span>Consultar Asistencias</span>
+                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
+              </div>
+            </div>
+          )}
+
           {/* Módulo 4: Exportación Layout */}
           {userHasModuleAccess(currentUser, 'contpaqi') && (
             <div

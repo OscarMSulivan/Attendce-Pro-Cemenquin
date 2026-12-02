@@ -176,6 +176,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       show: checkAccess('checadores') || checkAccess('nomina'),
     },
     {
+      id: 'consulta_asistencias',
+      label: 'Consulta de Asistencias',
+      icon: Clock,
+      onClick: () => handleAction(() => onTabChange('consulta_asistencias')),
+      isActive: activeTab === 'consulta_asistencias',
+      badge: 0,
+      show:
+        checkAccess('consulta_asistencias') ||
+        checkAccess('nomina') ||
+        checkAccess('empleados'),
+    },
+    {
       id: 'semaforo',
       label: 'Semáforo de Nóminas',
       icon: Activity,

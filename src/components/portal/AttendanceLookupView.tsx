@@ -1,0 +1,1098 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  AlertTriangle,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Download,
+  FileSpreadsheet,
+  Filter,
+  MapPin,
+  MessageCircle,
+  RefreshCw,
+  Search,
+  UserCheck,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { Employee, EventsDB, ScheduleConfig } from '../../types/attendance';
+import type { BiometricPunchRecord } from '../../types/biometric';
+import type { FieldCheckinRecord } from '../../types/fieldCheckin';
+import { getScheduleForDay } from '../../core/attendanceEngine';
+import { normalizeEmployeeId } from '../../utils/calendarUtils';
+
+interface AttendanceLookupViewProps {
+  empleadosDB: Record<string, Employee>;
+  eventosDB: EventsDB;
+  horarios: Record<string, ScheduleConfig>;
+  asignaciones: Record<string, string>;
+  fieldCheckins: FieldCheckinRecord[];
+  selectedWeek: string;
+  currentWeekNumber: number;
+  toleranciaMin?: number;
+  onRefreshFieldCheckins?: () => void;
+  onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+type PunchSource = 'zkteco' | 'whatsapp' | 'archivo';
+type ComplianceStatus =
+  | 'cumple'
+  | 'retardo'
+  | 'salida_anticipada'
+  | 'tiempo_extra'
+  | 'incompleta'
+  | 'sin_checada'
+  | 'descanso'
+  | 'descanso_laborado';
+
+interface UnifiedPunch {
+  id: string;
+  hora: string; // HH:MM
+  source: PunchSource;
+  label: string; // ej. "ZKTeco · MB360ID", "WhatsApp Campo", "Archivo Nómina"
+  tipo?: 'entrada' | 'salida';
+  photoBase64?: string;
+  storeName?: string;
+  coords?: { lat: number; lng: number; accuracy?: number };
+}
+
+interface DayAuditRow {
+  isoDate: string;
+  dayName: string;
+  dayOfWeek: number;
+  scheduledEntry: string | null;
+  scheduledExit: string | null;
+  isRestDay: boolean;
+  punches: UnifiedPunch[];
+  firstPunch: string | null;
+  lastPunch: string | null;
+  status: ComplianceStatus;
+  statusText: string;
+  lateMinutes: number;
+  earlyExitMinutes: number;
+  extraMinutes: number;
+}
+
+const DAY_NAMES_ES = [
+  'Domingo',
+  'Lunes',
+  'Martes',
+  'Miércoles',
+  'Jueves',
+  'Viernes',
+  'Sábado',
+];
+
+function timeToMinutes(hhmm: string | null | undefined): number | null {
+  if (!hhmm) return null;
+  const m = hhmm.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function buildDateList(startIso: string, endIso: string): string[] {
+  if (!startIso || !endIso || startIso > endIso) return [];
+  const list: string[] = [];
+  const start = new Date(`${startIso}T12:00:00`);
+  const end = new Date(`${endIso}T12:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
+  let cursor = new Date(start);
+  let guard = 0;
+  while (cursor <= end && guard < 62) {
+    const y = cursor.getFullYear();
+    const m = String(cursor.getMonth() + 1).padStart(2, '0');
+    const d = String(cursor.getDate()).padStart(2, '0');
+    list.push(`${y}-${m}-${d}`);
+    cursor.setDate(cursor.getDate() + 1);
+    guard += 1;
+  }
+  return list;
+}
+
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
+  empleadosDB,
+  eventosDB,
+  horarios,
+  asignaciones,
+  fieldCheckins,
+  selectedWeek,
+  currentWeekNumber,
+  toleranciaMin = 10,
+  onRefreshFieldCheckins,
+  onShowToast,
+}) => {
+  const [weekStart, weekEnd] = useMemo(() => {
+    const parts = (selectedWeek || '').split('|');
+    if (parts[0] && parts[1]) return [parts[0], parts[1]];
+    const today = new Date();
+    const prev = new Date(today);
+    prev.setDate(today.getDate() - 6);
+    return [toIsoDate(prev), toIsoDate(today)];
+  }, [selectedWeek]);
+
+  const [startDate, setStartDate] = useState<string>(weekStart);
+  const [endDate, setEndDate] = useState<string>(weekEnd);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sourceFilter, setSourceFilter] = useState<'todas' | PunchSource>('todas');
+  const [supervisorFilter, setSupervisorFilter] = useState<string>('');
+  const [deptFilter, setDeptFilter] = useState<string>('');
+  const [complianceFilter, setComplianceFilter] = useState<
+    'todos' | 'cumple' | 'con_incidencia' | 'incompleta' | 'sin_checada'
+  >('todos');
+  const [selectedEmpId, setSelectedEmpId] = useState<string>('');
+  const [biometricPunches, setBiometricPunches] = useState<BiometricPunchRecord[]>([]);
+  const [isLoadingBio, setIsLoadingBio] = useState<boolean>(false);
+  const [previewWhatsappPunch, setPreviewWhatsappPunch] = useState<UnifiedPunch | null>(null);
+
+  const fetchBiometricPunches = useCallback(async () => {
+    setIsLoadingBio(true);
+    try {
+      const qs = new URLSearchParams();
+      if (startDate) qs.set('startDate', startDate);
+      if (endDate) qs.set('endDate', endDate);
+      const res = await fetch(`/api/biometric/punches?${qs.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.punches)) {
+        setBiometricPunches(data.punches);
+      }
+    } catch {
+      // fallback silencioso si el servidor está offline
+    } finally {
+      setIsLoadingBio(false);
+    }
+  }, [startDate, endDate]);
+
+  useEffect(() => {
+    fetchBiometricPunches();
+  }, [fetchBiometricPunches]);
+
+  const dateList = useMemo(() => buildDateList(startDate, endDate), [startDate, endDate]);
+
+  // Índice unificado de checadas por empId -> isoDate -> UnifiedPunch[]
+  const unifiedIndex = useMemo(() => {
+    const map = new Map<string, Map<string, UnifiedPunch[]>>();
+
+    const addPunch = (rawEmpId: string, isoDate: string, punch: UnifiedPunch) => {
+      const normId = normalizeEmployeeId(rawEmpId);
+      if (!normId || !isoDate) return;
+      if (startDate && isoDate < startDate) return;
+      if (endDate && isoDate > endDate) return;
+
+      let empMap = map.get(normId);
+      if (!empMap) {
+        empMap = new Map<string, UnifiedPunch[]>();
+        map.set(normId, empMap);
+      }
+      let list = empMap.get(isoDate);
+      if (!list) {
+        list = [];
+        empMap.set(isoDate, list);
+      }
+      // Deduplicar misma hora y misma fuente
+      if (list.some(p => p.hora === punch.hora && p.source === punch.source)) return;
+      list.push(punch);
+    };
+
+    // 1. Checadas desde WhatsApp / Campo (con foto + GPS)
+    (fieldCheckins || []).forEach(rec => {
+      if (!rec.employeeId || !rec.isoDate || !rec.hora) return;
+      addPunch(rec.employeeId, rec.isoDate, {
+        id: `wa_${rec.id}`,
+        hora: rec.hora.slice(0, 5),
+        source: 'whatsapp',
+        label: rec.puntoVenta ? `WhatsApp · ${rec.puntoVenta}` : 'WhatsApp Bot',
+        tipo: rec.tipo,
+        photoBase64: rec.photoBase64,
+        storeName: rec.puntoVenta,
+        coords:
+          typeof rec.latitude === 'number' && typeof rec.longitude === 'number'
+            ? {
+                lat: rec.latitude,
+                lng: rec.longitude,
+                accuracy: rec.accuracyMeters ?? undefined,
+              }
+            : undefined,
+      });
+    });
+
+    // 2. Checadas desde Relojes ZKTeco (ADMS / TCP / Agente LAN)
+    biometricPunches.forEach(p => {
+      addPunch(p.employeeId, p.date, {
+        id: `zk_${p.id}`,
+        hora: p.time.slice(0, 5),
+        source: 'zkteco',
+        label: p.deviceName ? `ZKTeco · ${p.deviceName}` : 'Reloj ZKTeco',
+        tipo: p.punchState === '1' || p.punchState === '5' ? 'salida' : 'entrada',
+      });
+    });
+
+    // 3. Checadas en eventosDB (Nómina / Archivo cargado)
+    Object.entries(eventosDB || {}).forEach(([empId, datesMap]) => {
+      Object.entries(datesMap || {}).forEach(([isoDate, dayStore]) => {
+        const crudos = dayStore?.registrosCrudos || [];
+        if (crudos.length > 0) {
+          crudos.forEach((r, idx) => {
+            const desc = (r.descripcion || '').toLowerCase();
+            // Evitar duplicar en la vista si ya fue inyectado desde WhatsApp o ZKTeco con la misma hora
+            const normId = normalizeEmployeeId(empId);
+            const existing = map.get(normId)?.get(isoDate) || [];
+            const cleanHora = r.hora.slice(0, 5);
+            if (existing.some(p => p.hora === cleanHora)) return;
+
+            const inferredSource: PunchSource = desc.includes('whatsapp')
+              ? 'whatsapp'
+              : desc.includes('zkteco')
+                ? 'zkteco'
+                : 'archivo';
+
+            addPunch(empId, isoDate, {
+              id: `ev_${empId}_${isoDate}_${cleanHora}_${idx}`,
+              hora: cleanHora,
+              source: inferredSource,
+              label: r.descripcion || 'Archivo / Nómina',
+              tipo: r.codigo === 'SNT' || r.codigo === 'RST' ? 'salida' : 'entrada',
+            });
+          });
+        } else {
+          (dayStore?.todas || []).forEach((h, idx) => {
+            const cleanHora = h.slice(0, 5);
+            const normId = normalizeEmployeeId(empId);
+            const existing = map.get(normId)?.get(isoDate) || [];
+            if (existing.some(p => p.hora === cleanHora)) return;
+            addPunch(empId, isoDate, {
+              id: `ev_t_${empId}_${isoDate}_${cleanHora}_${idx}`,
+              hora: cleanHora,
+              source: 'archivo',
+              label: 'Archivo / Nómina',
+            });
+          });
+        }
+      });
+    });
+
+    // Ordenar checadas por hora en cada día
+    map.forEach(empMap => {
+      empMap.forEach(list => {
+        list.sort((a, b) => a.hora.localeCompare(b.hora));
+      });
+    });
+
+    return map;
+  }, [fieldCheckins, biometricPunches, eventosDB, startDate, endDate]);
+
+  // Lista completa de colaboradores (padrón + cualquier ID con checadas en el rango)
+  const allEmployees = useMemo(() => {
+    const byId = new Map<string, Employee>();
+    Object.values(empleadosDB || {}).forEach(emp => {
+      if (!emp || (emp.status || 'activo') === 'inactivo') return;
+      const norm = normalizeEmployeeId(emp.id);
+      if (norm) byId.set(norm, { ...emp, id: norm });
+    });
+    // Si algún ID tiene checadas aunque no esté en el padrón, también mostrarlo para auditoría
+    unifiedIndex.forEach((_dates, empId) => {
+      if (!byId.has(empId)) {
+        const waMatch = fieldCheckins.find(f => normalizeEmployeeId(f.employeeId) === empId);
+        byId.set(empId, {
+          id: empId,
+          nombre: waMatch?.employeeName || `Colaborador #${empId}`,
+          jefe: waMatch?.supervisor || 'SIN PADRÓN',
+          horario: 'ADMO',
+        });
+      }
+    });
+    return Array.from(byId.values()).sort(
+      (a, b) => a.id.localeCompare(b.id) || a.nombre.localeCompare(b.nombre, 'es')
+    );
+  }, [empleadosDB, unifiedIndex, fieldCheckins]);
+
+  const allSupervisors = useMemo(() => {
+    const set = new Set<string>();
+    allEmployees.forEach(e => {
+      if (e.jefe?.trim()) set.add(e.jefe.trim().toUpperCase());
+    });
+    return Array.from(set).sort();
+  }, [allEmployees]);
+
+  const allDepartments = useMemo(() => {
+    const set = new Set<string>();
+    allEmployees.forEach(e => {
+      if (e.departamento?.trim()) set.add(e.departamento.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [allEmployees]);
+
+  // Evaluar cada día de un colaborador contra su horario programado
+  const buildEmployeeAuditRows = useCallback(
+    (emp: Employee): DayAuditRow[] => {
+      const scheduleCode = asignaciones[emp.id] || emp.horario || 'ADMO';
+      const empDatesMap = unifiedIndex.get(emp.id);
+
+      return dateList.map(isoDate => {
+        const dObj = new Date(`${isoDate}T12:00:00`);
+        const dow = dObj.getDay();
+        const daySched = getScheduleForDay(horarios, scheduleCode, dow);
+        const isRestDay = !daySched;
+        const scheduledEntry = daySched?.entrada || null;
+        const scheduledExit = daySched?.salida || null;
+
+        const rawDayPunches = empDatesMap?.get(isoDate) || [];
+        const dayPunches =
+          sourceFilter === 'todas'
+            ? rawDayPunches
+            : rawDayPunches.filter(p => p.source === sourceFilter);
+
+        const firstPunch = dayPunches.length > 0 ? dayPunches[0].hora : null;
+        const lastPunch = dayPunches.length >= 2 ? dayPunches[dayPunches.length - 1].hora : null;
+
+        let status: ComplianceStatus = 'cumple';
+        let statusText = 'Coincide con horario';
+        let lateMinutes = 0;
+        let earlyExitMinutes = 0;
+        let extraMinutes = 0;
+
+        if (isRestDay) {
+          if (dayPunches.length === 0) {
+            status = 'descanso';
+            statusText = 'Descanso programado';
+          } else {
+            status = 'descanso_laborado';
+            statusText =
+              dayPunches.length === 1
+                ? 'Descanso laborado (1 checada)'
+                : 'Descanso laborado (Tiempo Extra)';
+          }
+        } else {
+          if (dayPunches.length === 0) {
+            status = 'sin_checada';
+            statusText = 'Sin checadas registradas';
+          } else if (dayPunches.length === 1) {
+            status = 'incompleta';
+            statusText = 'Checada incompleta (falta entrada o salida)';
+          } else {
+            const schedInMin = timeToMinutes(scheduledEntry);
+            const schedOutMin = timeToMinutes(scheduledExit);
+            const actualInMin = timeToMinutes(firstPunch);
+            const actualOutMin = timeToMinutes(lastPunch);
+
+            if (schedInMin !== null && actualInMin !== null) {
+              const diffIn = actualInMin - schedInMin;
+              if (diffIn > toleranciaMin) {
+                lateMinutes = diffIn;
+              }
+            }
+
+            if (schedOutMin !== null && actualOutMin !== null) {
+              const diffOut = actualOutMin - schedOutMin;
+              if (diffOut < -5) {
+                earlyExitMinutes = Math.abs(diffOut);
+              } else if (diffOut >= 30) {
+                extraMinutes = diffOut;
+              }
+            }
+
+            if (lateMinutes > 0 && earlyExitMinutes > 0) {
+              status = 'retardo';
+              statusText = `Retardo (+${lateMinutes}m) y salida anticipada (-${earlyExitMinutes}m)`;
+            } else if (lateMinutes > 0) {
+              status = 'retardo';
+              statusText = `Retardo (+${lateMinutes} min)`;
+            } else if (earlyExitMinutes > 0) {
+              status = 'salida_anticipada';
+              statusText = `Salida anticipada (-${earlyExitMinutes} min)`;
+            } else if (extraMinutes > 0) {
+              status = 'tiempo_extra';
+              statusText = `Cumple horario + Extra (+${extraMinutes} min)`;
+            } else {
+              status = 'cumple';
+              statusText = 'Coincide con horario';
+            }
+          }
+        }
+
+        return {
+          isoDate,
+          dayName: DAY_NAMES_ES[dow] || '',
+          dayOfWeek: dow,
+          scheduledEntry,
+          scheduledExit,
+          isRestDay,
+          punches: dayPunches,
+          firstPunch,
+          lastPunch,
+          status,
+          statusText,
+          lateMinutes,
+          earlyExitMinutes,
+          extraMinutes,
+        };
+      });
+    },
+    [asignaciones, horarios, unifiedIndex, dateList, sourceFilter, toleranciaMin]
+  );
+
+  // Lista filtrada de empleados con conteo rápido de checadas por fuente
+  const filteredEmployees = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allEmployees
+      .map(emp => {
+        const empDates = unifiedIndex.get(emp.id);
+        let zkCount = 0;
+        let waCount = 0;
+        let fileCount = 0;
+        empDates?.forEach(list => {
+          list.forEach(p => {
+            if (p.source === 'zkteco') zkCount += 1;
+            else if (p.source === 'whatsapp') waCount += 1;
+            else fileCount += 1;
+          });
+        });
+        const totalForSource =
+          sourceFilter === 'todas'
+            ? zkCount + waCount + fileCount
+            : sourceFilter === 'zkteco'
+              ? zkCount
+              : sourceFilter === 'whatsapp'
+                ? waCount
+                : fileCount;
+
+        return { emp, zkCount, waCount, fileCount, totalForSource };
+      })
+      .filter(({ emp, totalForSource }) => {
+        if (supervisorFilter && (emp.jefe || '').trim().toUpperCase() !== supervisorFilter) {
+          return false;
+        }
+        if (deptFilter && (emp.departamento || '').trim() !== deptFilter) {
+          return false;
+        }
+        if (sourceFilter !== 'todas' && totalForSource === 0) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          emp.id.toLowerCase().includes(q) ||
+          emp.id.replace(/^0+/, '').includes(q.replace(/^0+/, '')) ||
+          emp.nombre.toLowerCase().includes(q) ||
+          (emp.jefe || '').toLowerCase().includes(q) ||
+          (emp.departamento || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.totalForSource - a.totalForSource || a.emp.id.localeCompare(b.emp.id));
+  }, [allEmployees, unifiedIndex, searchQuery, supervisorFilter, deptFilter, sourceFilter]);
+
+  useEffect(() => {
+    if (filteredEmployees.length === 0) {
+      setSelectedEmpId('');
+      return;
+    }
+    if (!filteredEmployees.some(item => item.emp.id === selectedEmpId)) {
+      setSelectedEmpId(filteredEmployees[0].emp.id);
+    }
+  }, [filteredEmployees, selectedEmpId]);
+
+  const selectedEmployee = useMemo(
+    () => filteredEmployees.find(item => item.emp.id === selectedEmpId)?.emp || null,
+    [filteredEmployees, selectedEmpId]
+  );
+
+  const selectedAuditRows = useMemo(() => {
+    if (!selectedEmployee) return [];
+    const rows = buildEmployeeAuditRows(selectedEmployee);
+    if (complianceFilter === 'todos') return rows;
+    if (complianceFilter === 'cumple') {
+      return rows.filter(r => r.status === 'cumple' || r.status === 'tiempo_extra');
+    }
+    if (complianceFilter === 'con_incidencia') {
+      return rows.filter(r => r.status === 'retardo' || r.status === 'salida_anticipada');
+    }
+    if (complianceFilter === 'incompleta') {
+      return rows.filter(r => r.status === 'incompleta');
+    }
+    return rows.filter(r => r.status === 'sin_checada');
+  }, [selectedEmployee, buildEmployeeAuditRows, complianceFilter]);
+
+  const selectedStats = useMemo(() => {
+    if (!selectedEmployee) {
+      return { cumple: 0, retardos: 0, incompletas: 0, sinChecada: 0, zk: 0, wa: 0, archivo: 0 };
+    }
+    const allRows = buildEmployeeAuditRows(selectedEmployee);
+    let cumple = 0;
+    let retardos = 0;
+    let incompletas = 0;
+    let sinChecada = 0;
+    let zk = 0;
+    let wa = 0;
+    let archivo = 0;
+    allRows.forEach(r => {
+      if (r.status === 'cumple' || r.status === 'tiempo_extra') cumple += 1;
+      if (r.status === 'retardo' || r.status === 'salida_anticipada') retardos += 1;
+      if (r.status === 'incompleta') incompletas += 1;
+      if (r.status === 'sin_checada') sinChecada += 1;
+      r.punches.forEach(p => {
+        if (p.source === 'zkteco') zk += 1;
+        else if (p.source === 'whatsapp') wa += 1;
+        else archivo += 1;
+      });
+    });
+    return { cumple, retardos, incompletas, sinChecada, zk, wa, archivo };
+  }, [selectedEmployee, buildEmployeeAuditRows]);
+
+  const handleQuickRange = (preset: 'semana' | '7d' | '15d') => {
+    if (preset === 'semana') {
+      setStartDate(weekStart);
+      setEndDate(weekEnd);
+      return;
+    }
+    const today = new Date();
+    const start = new Date(today);
+    start.setDate(today.getDate() - (preset === '7d' ? 6 : 14));
+    setStartDate(toIsoDate(start));
+    setEndDate(toIsoDate(today));
+  };
+
+  const handleExportSelectedExcel = () => {
+    if (!selectedEmployee) return;
+    const rows = buildEmployeeAuditRows(selectedEmployee).map(r => ({
+      ID_Empleado: selectedEmployee.id,
+      Colaborador: selectedEmployee.nombre,
+      Supervisor: selectedEmployee.jefe || '',
+      Departamento: selectedEmployee.departamento || '',
+      Fecha: r.isoDate,
+      Dia: r.dayName,
+      Horario_Programado: r.isRestDay
+        ? 'DESCANSO'
+        : `${r.scheduledEntry || ''} - ${r.scheduledExit || ''}`,
+      Checadas_Registradas: r.punches.map(p => `${p.hora} (${p.label})`).join(' | '),
+      Primera_Checada: r.firstPunch || '',
+      Ultima_Checada: r.lastPunch || '',
+      Validacion_vs_Horario: r.statusText,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Consulta_Asistencias');
+    XLSX.writeFile(
+      wb,
+      `Asistencias_${selectedEmployee.id}_${startDate}_a_${endDate}.xlsx`
+    );
+    onShowToast?.(`Excel descargado para #${selectedEmployee.id}.`, 'success');
+  };
+
+  const renderStatusBadge = (row: DayAuditRow) => {
+    const styles: Record<ComplianceStatus, string> = {
+      cumple: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+      tiempo_extra: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+      retardo: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+      salida_anticipada: 'bg-orange-500/15 text-orange-300 border-orange-500/35',
+      incompleta: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+      sin_checada: 'bg-rose-500/10 text-rose-300/90 border-rose-500/25',
+      descanso: 'bg-slate-700/40 text-slate-400 border-slate-600/40',
+      descanso_laborado: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35',
+    };
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${styles[row.status]}`}
+      >
+        {row.status === 'cumple' && <CheckCircle2 className="w-3 h-3" />}
+        {(row.status === 'retardo' || row.status === 'incompleta' || row.status === 'sin_checada') && (
+          <AlertTriangle className="w-3 h-3" />
+        )}
+        {(row.status === 'tiempo_extra' || row.status === 'descanso_laborado') && (
+          <Zap className="w-3 h-3" />
+        )}
+        {row.statusText}
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="ground-inverse rounded-3xl p-6 bg-gradient-to-br from-[#0B0F17] via-[#111827] to-[#0D131F] border border-slate-800/80 shadow-xl text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-3 py-1 rounded-lg bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/30 font-bold text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              Auditoría Unificada de Checadas
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] font-mono text-slate-300">
+              ZKTeco + WhatsApp Bot + Nómina
+            </span>
+          </div>
+          <h1 className="text-2xl font-extrabold tracking-tight">
+            Consulta de Asistencias por Colaborador
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-300/85 max-w-2xl">
+            Busca cualquier número de empleado (ej. <strong>00615</strong>), revisa sus checadas día por día desde relojes ZKTeco o el Bot de WhatsApp y verifica al instante si coinciden con su horario programado.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              fetchBiometricPunches();
+              onRefreshFieldCheckins?.();
+              onShowToast?.('Checadas actualizadas.', 'info');
+            }}
+            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBio ? 'animate-spin' : ''}`} />
+            Refrescar Datos
+          </button>
+          {selectedEmployee && (
+            <button
+              type="button"
+              onClick={handleExportSelectedExcel}
+              className="px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Exportar Kárdex Excel
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Barra de Filtros */}
+      <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-white">
+            <Filter className="w-4 h-4 text-[#A9DFD8]" />
+            Filtros de Consulta
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleQuickRange('semana')}
+              className="px-2.5 py-1 rounded-lg bg-[#171821] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-[#A9DFD8] cursor-pointer"
+            >
+              Semana {currentWeekNumber}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickRange('7d')}
+              className="px-2.5 py-1 rounded-lg bg-[#171821] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-300 cursor-pointer"
+            >
+              Últimos 7 días
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickRange('15d')}
+              className="px-2.5 py-1 rounded-lg bg-[#171821] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-300 cursor-pointer"
+            >
+              Últimos 15 días
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div className="relative lg:col-span-2">
+            <Search className="w-4 h-4 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Buscar ID (ej. 00615) o nombre..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white placeholder-[#87888C] focus:outline-none focus:border-[#A9DFD8]"
+            />
+          </div>
+
+          <input
+            type="date"
+            value={startDate}
+            onChange={e => setStartDate(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white font-mono"
+            title="Fecha inicial"
+          />
+
+          <input
+            type="date"
+            value={endDate}
+            onChange={e => setEndDate(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white font-mono"
+            title="Fecha final"
+          />
+
+          <select
+            value={sourceFilter}
+            onChange={e => setSourceFilter(e.target.value as 'todas' | PunchSource)}
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+          >
+            <option value="todas">Todas las Fuentes</option>
+            <option value="whatsapp">Solo Bot WhatsApp</option>
+            <option value="zkteco">Solo Relojes ZKTeco</option>
+            <option value="archivo">Solo Archivo / Nómina</option>
+          </select>
+
+          <select
+            value={complianceFilter}
+            onChange={e => setComplianceFilter(e.target.value as any)}
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+          >
+            <option value="todos">Todos los Estatus</option>
+            <option value="cumple">Cumple Horario</option>
+            <option value="con_incidencia">Retardo / Salida Ant.</option>
+            <option value="incompleta">Checada Incompleta</option>
+            <option value="sin_checada">Sin Checadas</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <select
+            value={supervisorFilter}
+            onChange={e => setSupervisorFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-xl bg-[#171821] border border-white/10 text-xs text-slate-200"
+          >
+            <option value="">Todos los Supervisores / Listas ({allSupervisors.length})</option>
+            {allSupervisors.map(s => (
+              <option key={s} value={s}>
+                Lista: {s}
+              </option>
+            ))}
+          </select>
+          <select
+            value={deptFilter}
+            onChange={e => setDeptFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-xl bg-[#171821] border border-white/10 text-xs text-slate-200"
+          >
+            <option value="">Todos los Departamentos ({allDepartments.length})</option>
+            {allDepartments.map(d => (
+              <option key={d} value={d}>
+                Depto: {d}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Layout Principal: Lista de Empleados (izq) + Kárdex Día por Día (der) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Lista de Colaboradores */}
+        <div className="lg:col-span-4 bg-[#21222D] border border-white/[0.08] rounded-2xl p-4 flex flex-col max-h-[680px]">
+          <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-white">
+              Colaboradores ({filteredEmployees.length})
+            </h2>
+            <span className="text-[11px] text-[#87888C]">Ordenados por actividad</span>
+          </div>
+
+          <div className="overflow-y-auto divide-y divide-white/[0.05] mt-2 space-y-1 flex-1 pr-1">
+            {filteredEmployees.length === 0 ? (
+              <p className="text-xs text-[#87888C] py-8 text-center">
+                No se encontraron colaboradores con estos filtros.
+              </p>
+            ) : (
+              filteredEmployees.slice(0, 120).map(({ emp, zkCount, waCount, fileCount }) => {
+                const isSelected = emp.id === selectedEmpId;
+                return (
+                  <button
+                    key={emp.id}
+                    type="button"
+                    onClick={() => setSelectedEmpId(emp.id)}
+                    className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer border ${
+                      isSelected
+                        ? 'bg-[#A9DFD8]/12 border-[#A9DFD8]/45'
+                        : 'bg-transparent border-transparent hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-extrabold text-xs text-[#A9DFD8]">
+                        #{emp.id}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {asignaciones[emp.id] || emp.horario || 'ADMO'}
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold text-white truncate mt-0.5">
+                      {emp.nombre}
+                    </div>
+                    <div className="text-[10px] text-[#87888C] truncate">
+                      {emp.jefe}
+                      {emp.departamento ? ` · ${emp.departamento}` : ''}
+                    </div>
+                    {(zkCount > 0 || waCount > 0 || fileCount > 0) && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                        {waCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
+                            WA: {waCount}
+                          </span>
+                        )}
+                        {zkCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-bold">
+                            ZK: {zkCount}
+                          </span>
+                        )}
+                        {fileCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300 text-[10px] font-bold">
+                            Nóm: {fileCount}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Detalle Día por Día del Colaborador Seleccionado */}
+        <div className="lg:col-span-8 bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          {!selectedEmployee ? (
+            <div className="py-16 text-center space-y-2">
+              <UserCheck className="w-10 h-10 text-slate-500 mx-auto" />
+              <p className="text-sm font-bold text-slate-300">
+                Selecciona un colaborador de la lista para consultar sus checadas
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Cabecera del Colaborador */}
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-white/[0.08]">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2.5 py-0.5 rounded-lg bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 font-mono font-extrabold text-xs text-[#A9DFD8]">
+                      #{selectedEmployee.id}
+                    </span>
+                    <h2 className="text-lg font-extrabold text-white">
+                      {selectedEmployee.nombre}
+                    </h2>
+                  </div>
+                  <div className="text-xs text-[#87888C] mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>
+                      Supervisor: <strong className="text-slate-200">{selectedEmployee.jefe}</strong>
+                    </span>
+                    {selectedEmployee.departamento && (
+                      <span>
+                        Depto:{' '}
+                        <strong className="text-sky-300">{selectedEmployee.departamento}</strong>
+                      </span>
+                    )}
+                    <span>
+                      Horario:{' '}
+                      <strong className="text-amber-300 font-mono">
+                        {asignaciones[selectedEmployee.id] || selectedEmployee.horario || 'ADMO'}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Mini resumen de fuentes */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp: {selectedStats.wa}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 font-bold flex items-center gap-1">
+                    <Cpu className="w-3.5 h-3.5" />
+                    ZKTeco: {selectedStats.zk}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-700/50 border border-white/10 text-slate-300 font-bold flex items-center gap-1">
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Archivo: {selectedStats.archivo}
+                  </span>
+                </div>
+              </div>
+
+              {/* KPIs de cumplimiento del colaborador */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-[#171821] border border-white/[0.06] rounded-xl p-3">
+                  <span className="block text-[10px] font-bold uppercase text-[#87888C]">
+                    Cumple Horario
+                  </span>
+                  <span className="text-xl font-extrabold text-emerald-400 tabular-nums">
+                    {selectedStats.cumple}
+                  </span>
+                </div>
+                <div className="bg-[#171821] border border-white/[0.06] rounded-xl p-3">
+                  <span className="block text-[10px] font-bold uppercase text-[#87888C]">
+                    Retardo / Desfase
+                  </span>
+                  <span className="text-xl font-extrabold text-amber-400 tabular-nums">
+                    {selectedStats.retardos}
+                  </span>
+                </div>
+                <div className="bg-[#171821] border border-white/[0.06] rounded-xl p-3">
+                  <span className="block text-[10px] font-bold uppercase text-[#87888C]">
+                    Incompletas
+                  </span>
+                  <span className="text-xl font-extrabold text-rose-400 tabular-nums">
+                    {selectedStats.incompletas}
+                  </span>
+                </div>
+                <div className="bg-[#171821] border border-white/[0.06] rounded-xl p-3">
+                  <span className="block text-[10px] font-bold uppercase text-[#87888C]">
+                    Sin Checada
+                  </span>
+                  <span className="text-xl font-extrabold text-slate-300 tabular-nums">
+                    {selectedStats.sinChecada}
+                  </span>
+                </div>
+              </div>
+
+              {/* Tabla Día por Día */}
+              <div className="overflow-x-auto rounded-xl border border-white/[0.07]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#171821] border-b border-white/[0.07] text-[11px] uppercase tracking-wider text-[#87888C]">
+                      <th className="py-3 px-3 font-bold">Día / Fecha</th>
+                      <th className="py-3 px-3 font-bold">Horario Programado</th>
+                      <th className="py-3 px-3 font-bold">Checadas Registradas (y Origen)</th>
+                      <th className="py-3 px-3 font-bold">Validación vs Horario</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {selectedAuditRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-8 text-center text-[#87888C]">
+                          No hay días que coincidan con el filtro seleccionado.
+                        </td>
+                      </tr>
+                    ) : (
+                      selectedAuditRows.map(row => (
+                        <tr key={row.isoDate} className="hover:bg-white/[0.02] transition-colors">
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="font-bold text-white flex items-center gap-1.5">
+                              <Calendar className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                              {row.dayName}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#87888C] mt-0.5">
+                              {row.isoDate}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {row.isRestDay ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-700/40 text-slate-400 text-[11px] font-semibold">
+                                Descanso
+                              </span>
+                            ) : (
+                              <span className="font-mono font-bold text-slate-200 tabular-nums">
+                                {row.scheduledEntry} – {row.scheduledExit}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3">
+                            {row.punches.length === 0 ? (
+                              <span className="text-slate-500 italic">Sin registros</span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {row.punches.map(p => (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => {
+                                      if (p.source === 'whatsapp' && (p.photoBase64 || p.coords)) {
+                                        setPreviewWhatsappPunch(p);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold transition-colors ${
+                                      p.source === 'whatsapp'
+                                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer'
+                                        : p.source === 'zkteco'
+                                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-200'
+                                          : 'bg-slate-700/40 border-white/10 text-slate-200'
+                                    }`}
+                                    title={p.label}
+                                  >
+                                    {p.source === 'whatsapp' && (
+                                      <MessageCircle className="w-3 h-3 text-emerald-400" />
+                                    )}
+                                    {p.source === 'zkteco' && (
+                                      <Cpu className="w-3 h-3 text-sky-400" />
+                                    )}
+                                    <span>{p.hora}</span>
+                                    <span className="text-[10px] font-sans font-normal opacity-80">
+                                      {p.source === 'whatsapp'
+                                        ? 'WA'
+                                        : p.source === 'zkteco'
+                                          ? 'ZK'
+                                          : 'Nóm'}
+                                    </span>
+                                    {p.photoBase64 && <Camera className="w-3 h-3 text-emerald-300" />}
+                                    {p.coords && <MapPin className="w-3 h-3 text-sky-300" />}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3">{renderStatusBadge(row)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Modal de Evidencia WhatsApp (Selfie + GPS) */}
+      {previewWhatsappPunch && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewWhatsappPunch(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-[#21222D] border border-white/15 p-5 shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  Evidencia de Checada · WhatsApp ({previewWhatsappPunch.hora})
+                </h3>
+                <p className="text-xs text-emerald-300">{previewWhatsappPunch.label}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewWhatsappPunch(null)}
+                className="p-1.5 text-[#87888C] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {previewWhatsappPunch.photoBase64 && (
+              <img
+                src={previewWhatsappPunch.photoBase64}
+                alt="Selfie de checada"
+                className="w-full max-h-80 object-cover rounded-2xl border border-white/10"
+              />
+            )}
+
+            {previewWhatsappPunch.coords && (
+              <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#171821] border border-white/10 text-xs">
+                <div className="font-mono text-slate-300">
+                  GPS: {previewWhatsappPunch.coords.lat.toFixed(5)},{' '}
+                  {previewWhatsappPunch.coords.lng.toFixed(5)}
+                </div>
+                <a
+                  href={`https://maps.google.com/?q=${previewWhatsappPunch.coords.lat},${previewWhatsappPunch.coords.lng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-400 hover:underline font-bold flex items-center gap-1"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Ver Mapa
+                </a>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
