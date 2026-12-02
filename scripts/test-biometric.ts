@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildZkTcpPacket,
+  computeZkChecksum,
+  convertBiometricPunchesToEventsDB,
+  decodeZkTime,
+  encodeZkTime,
+  generateLocalSyncAgentScript,
+  parseAdmsAttlogBody,
+  parseZkAttendanceBuffer,
+} from '../src/services/zkProtocol.ts';
+
+test('1. ADMS ATTLOG parser: parsea líneas tabuladas ZKTeco, normaliza ID a 5 dígitos y deduplica', () => {
+  const sampleAdmsBody = [
+    '615\t2026-12-01 07:58:14\t0\t1\t0\t0',
+    '615\t2026-12-01 07:58:14\t0\t1\t0\t0', // duplicado exacto
+    '615\t2026-12-01 17:04:33\t1\t15\t0\t0',
+    '00042\t2026-12-01 08:01:05\t0\t4\t0\t0',
+    'OPLOG 3\t0\t2026-12-01 09:00:00\t0\t0\t0\t0', // debe ignorarse
+    '',
+  ].join('\n');
+
+  const punches = parseAdmsAttlogBody(sampleAdmsBody, {
+    deviceSn: 'CN987654321',
+    deviceId: 'zk_adms_CN987654321',
+    deviceName: 'MB360ID Caseta',
+  });
+
+  assert.equal(punches.length, 3);
+  assert.equal(punches[0].employeeId, '00615');
+  assert.equal(punches[0].date, '2026-12-01');
+  assert.equal(punches[0].time, '07:58');
+  assert.equal(punches[0].punchState, '0');
+  assert.equal(punches[0].source, 'adms');
+
+  assert.equal(punches[1].employeeId, '00615');
+  assert.equal(punches[1].time, '17:04');
+  assert.equal(punches[1].punchState, '1');
+  assert.equal(punches[1].verifyMode, '15');
+
+  assert.equal(punches[2].employeeId, '00042');
+  assert.equal(punches[2].time, '08:01');
+});
+
+test('2. Protocolo binario TCP ZKTeco: framing, checksum y decodificación de registros de 40 bytes (K40/MB360ID/UA860)', () => {
+  const encoded = encodeZkTime(2026, 12, 2, 8, 15, 30);
+  const decoded = decodeZkTime(encoded);
+  assert.deepEqual(decoded, {
+    date: '2026-12-02',
+    time: '08:15',
+    timestamp: '2026-12-02 08:15:30',
+  });
+
+  const pkt = buildZkTcpPacket(1000, 0, 0);
+  assert.equal(pkt.length, 16);
+  assert.deepEqual(pkt.subarray(0, 4), Buffer.from([0x50, 0x50, 0x82, 0x7d]));
+  assert.equal(pkt.readUInt32LE(4), 8);
+  const zkPart = pkt.subarray(8);
+  assert.equal(zkPart.readUInt16LE(2), computeZkChecksum(zkPart));
+
+  // Construir buffer binario con 4 bytes de tamaño + 2 registros de 40 bytes
+  const header = Buffer.alloc(4);
+  header.writeUInt32LE(80, 0);
+
+  const rec1 = Buffer.alloc(40);
+  rec1.writeUInt16LE(1, 0);
+  rec1.write('1025', 2, 'ascii');
+  rec1[26] = 1; // huella
+  rec1.writeUInt32LE(encodeZkTime(2026, 12, 2, 6, 55, 0), 27);
+  rec1[31] = 0; // entrada
+
+  const rec2 = Buffer.alloc(40);
+  rec2.writeUInt16LE(1, 0);
+  rec2.write('1025', 2, 'ascii');
+  rec2[26] = 1;
+  rec2.writeUInt32LE(encodeZkTime(2026, 12, 2, 16, 10, 0), 27);
+  rec2[31] = 1; // salida
+
+  const rawBuf = Buffer.concat([header, rec1, rec2]);
+  const parsed = parseZkAttendanceBuffer(rawBuf, {
+    deviceId: 'zk_k40_1',
+    deviceName: 'K40 Planta',
+    source: 'tcp_direct',
+  });
+
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].employeeId, '01025');
+  assert.equal(parsed[0].date, '2026-12-02');
+  assert.equal(parsed[0].time, '06:55');
+  assert.equal(parsed[0].punchState, '0');
+  assert.equal(parsed[1].time, '16:10');
+  assert.equal(parsed[1].punchState, '1');
+});
+
+test('3. Conversión a EventsDB (DayEventStore) con filtro de semana y generación de Agente LAN', () => {
+  const punches = parseAdmsAttlogBody(
+    [
+      '615\t2026-11-30 17:02:00\t1\t1',
+      '615\t2026-11-30 07:55:00\t0\t1',
+      '615\t2026-11-20 08:00:00\t0\t1', // fuera de rango
+    ].join('\n'),
+    { deviceName: 'UA860' }
+  );
+
+  const { eventsDB, matchedCount, employeesCount } = convertBiometricPunchesToEventsDB(punches, {
+    startDate: '2026-11-30',
+    endDate: '2026-12-06',
+  });
+
+  assert.equal(matchedCount, 2);
+  assert.equal(employeesCount, 1);
+  const dayStore = eventsDB['00615']['2026-11-30'];
+  assert.ok(dayStore);
+  assert.deepEqual(dayStore.todas, ['07:55', '17:02']);
+  assert.equal(dayStore.registrosCrudos[0].codigo, 'ENT');
+  assert.equal(dayStore.registrosCrudos[1].codigo, 'SNT');
+  assert.equal(eventsDB['00615']['2026-11-20'], undefined);
+
+  const script = generateLocalSyncAgentScript({
+    serverUrl: 'https://nomina.cemenquin.com',
+    agentToken: 'tok_test_1234567890',
+    devices: [{ id: 'd1', name: 'K40 Almacén', ip: '192.168.1.201', port: 4370, commKey: 0 }],
+  });
+  assert.equal(script.includes('https://nomina.cemenquin.com'), true);
+  assert.equal(script.includes('tok_test_1234567890'), true);
+  assert.equal(script.includes('192.168.1.201'), true);
+});

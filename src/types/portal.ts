@@ -10,6 +10,7 @@ export type PortalModule =
   | 'trabajar_listas'    // Módulo para Trabajar y Liberar Listas de Nómina Asignadas
   | 'empleados'          // Padrón Permanente de Empleados y Asignación de Listas (Multi-Empresa)
   | 'departamentos'      // Catálogo de Departamentos y Gerencias (Estructura Organizacional)
+  | 'checadores'         // Centro de Relojes Checadores Biométricos (ZKTeco ADMS / TCP / LAN)
   | 'semaforo'           // Semáforo de Nóminas y Monitoreo
   | 'incidencias'        // Bandeja de Incidencias
   | 'evaluaciones_admin' // Gestor / Distribuidor de Evaluaciones Anuales (RH)
@@ -27,6 +28,7 @@ export const ALL_PORTAL_MODULES: PortalModule[] = [
   'trabajar_listas',
   'empleados',
   'departamentos',
+  'checadores',
   'semaforo',
   'incidencias',
   'evaluaciones_admin',
@@ -60,6 +62,11 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
     short: 'Departamentos y Gerencias',
     title: 'Catálogo de Departamentos y Gerencias',
     description: 'Administrar departamentos de la empresa y asignar a qué Gerente responde cada departamento',
+  },
+  checadores: {
+    short: 'Relojes Checadores',
+    title: 'Centro de Relojes Checadores (ZKTeco)',
+    description: 'Conectar checadores ZKTeco por ADMS, IP pública o agente local e importar checadas directo a nómina',
   },
   semaforo: {
     short: 'Semáforo',
@@ -103,7 +110,7 @@ export const PORTAL_MODULE_LABELS: Record<PortalModule, { short: string; title: 
   },
   plantillas_correo: {
     short: 'Mensajes y Alertas',
-    title: 'Mensajes de Correo y Alerta por Vencer',
+    title: 'Mensajes de Correo y Alerta por Vencimiento',
     description: 'Personalizar el mensaje al dispersar nómina y la alerta automática antes de vencer el plazo',
   },
   smtp_correo: {
@@ -178,7 +185,7 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
       return ['trabajar_listas', 'incidencias', 'evaluaciones'];
     }
     const extra: PortalModule[] = [];
-    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados') y Departamentos ('departamentos')
+    // Migración transparente: usuarios RH o con permiso de Dispersión ('nomina') obtienen acceso al Padrón ('empleados'), Departamentos ('departamentos') y Checadores ('checadores')
     if (
       (user.role === 'rh' || user.allowedModules.includes('nomina')) &&
       !user.allowedModules.includes('empleados')
@@ -191,6 +198,12 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
     ) {
       extra.push('departamentos');
     }
+    if (
+      (user.role === 'rh' || user.allowedModules.includes('nomina')) &&
+      !user.allowedModules.includes('checadores')
+    ) {
+      extra.push('checadores');
+    }
     return extra.length > 0 ? [...user.allowedModules, ...extra] : user.allowedModules;
   }
   if (user.role === 'rh') {
@@ -198,6 +211,7 @@ export function getUserAllowedModules(user: PortalUser): PortalModule[] {
       'nomina',
       'empleados',
       'departamentos',
+      'checadores',
       'semaforo',
       'incidencias',
       'evaluaciones_admin',

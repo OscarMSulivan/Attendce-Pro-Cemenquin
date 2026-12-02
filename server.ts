@@ -11,6 +11,16 @@ import crypto from 'crypto';
 import zlib from 'zlib';
 import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
+import type { BiometricDevice, BiometricPunchRecord } from './src/types/biometric';
+import {
+  convertBiometricPunchesToEventsDB,
+  fetchZKTecoAttendanceLogs,
+  generateLocalSyncAgentScript,
+  makeBiometricPunchId,
+  normalizeBiometricEmpId,
+  parseAdmsAttlogBody,
+  testZKTecoTcpConnection,
+} from './src/services/zkProtocol';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.CEMENQTIME_DATA_DIR
@@ -18,11 +28,13 @@ const DATA_DIR = process.env.CEMENQTIME_DATA_DIR
   : path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'portal_db.json');
+const BIOMETRIC_HUB_FILE = path.join(DATA_DIR, 'biometric_hub.json');
 
 // Espejo persistente fuera de la carpeta del repositorio git para que ningún git pull / rebuild borre usuarios ni datos
 const PERSISTENT_BACKUP_DIR = path.join(os.homedir(), '.cemenqtime_data');
 const PERSISTENT_BACKUP_UPLOADS_DIR = path.join(PERSISTENT_BACKUP_DIR, 'uploads');
 const PERSISTENT_BACKUP_DB_FILE = path.join(PERSISTENT_BACKUP_DIR, 'portal_db.json');
+const PERSISTENT_BACKUP_BIOMETRIC_FILE = path.join(PERSISTENT_BACKUP_DIR, 'biometric_hub.json');
 
 interface ServerEmailConfig {
   smtpHost?: string;
@@ -2467,6 +2479,458 @@ async function startServer() {
     writeDatabase({ fieldCheckins: [] });
     broadcastRealtimeEvent({ type: 'field_checkin_update', records: [] });
     return res.json({ ok: true, records: [] });
+  });
+
+  // ============================================================================
+  // CENTRO DE RELOJES CHECADORES BIOMÉTRICOS (ZKTeco ADMS + TCP + Agente Local)
+  // ============================================================================
+
+  interface BiometricHubStore {
+    devices: BiometricDevice[];
+    punches: BiometricPunchRecord[];
+    agentToken: string;
+    updatedAt: string;
+  }
+
+  const MAX_STORED_BIOMETRIC_PUNCHES = 50000;
+
+  function readBiometricHub(): BiometricHubStore {
+    ensureDataDir();
+    const candidates = [BIOMETRIC_HUB_FILE, PERSISTENT_BACKUP_BIOMETRIC_FILE];
+    for (const filePath of candidates) {
+      try {
+        if (fs.existsSync(filePath)) {
+          const raw = fs.readFileSync(filePath, 'utf-8');
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return {
+              devices: Array.isArray(parsed.devices) ? parsed.devices : [],
+              punches: Array.isArray(parsed.punches) ? parsed.punches : [],
+              agentToken:
+                typeof parsed.agentToken === 'string' && parsed.agentToken.length >= 16
+                  ? parsed.agentToken
+                  : crypto.randomBytes(24).toString('hex'),
+              updatedAt: parsed.updatedAt || new Date().toISOString(),
+            };
+          }
+        }
+      } catch (err) {
+        console.warn(`[BiometricHub] No se pudo leer ${filePath}:`, err);
+      }
+    }
+    const fresh: BiometricHubStore = {
+      devices: [],
+      punches: [],
+      agentToken: crypto.randomBytes(24).toString('hex'),
+      updatedAt: new Date().toISOString(),
+    };
+    writeBiometricHub(fresh);
+    return fresh;
+  }
+
+  function writeBiometricHub(store: BiometricHubStore): void {
+    ensureDataDir();
+    store.updatedAt = new Date().toISOString();
+    const payload = JSON.stringify(store);
+    const tmp = `${BIOMETRIC_HUB_FILE}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, payload, 'utf-8');
+    fs.renameSync(tmp, BIOMETRIC_HUB_FILE);
+
+    // Espejo asíncrono en respaldo persistente fuera del repo
+    try {
+      fs.mkdirSync(PERSISTENT_BACKUP_DIR, { recursive: true });
+      const bakTmp = `${PERSISTENT_BACKUP_BIOMETRIC_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(bakTmp, payload, 'utf-8');
+      fs.renameSync(bakTmp, PERSISTENT_BACKUP_BIOMETRIC_FILE);
+    } catch {
+      // ignore backup error
+    }
+  }
+
+  function upsertBiometricPunches(
+    store: BiometricHubStore,
+    incoming: BiometricPunchRecord[]
+  ): number {
+    if (!incoming.length) return 0;
+    const existingIds = new Set(store.punches.map(p => p.id));
+    let added = 0;
+    for (const p of incoming) {
+      if (!p.id || existingIds.has(p.id)) continue;
+      existingIds.add(p.id);
+      store.punches.push(p);
+      added += 1;
+    }
+    if (added > 0) {
+      store.punches.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      if (store.punches.length > MAX_STORED_BIOMETRIC_PUNCHES) {
+        store.punches = store.punches.slice(0, MAX_STORED_BIOMETRIC_PUNCHES);
+      }
+    }
+    return added;
+  }
+
+  function touchOrRegisterAdmsDevice(
+    store: BiometricHubStore,
+    sn: string,
+    addedPunches = 0
+  ): BiometricDevice {
+    const cleanSn = sn.trim().toUpperCase();
+    const nowIso = new Date().toISOString();
+    let dev = store.devices.find(
+      d => d.serialNumber && d.serialNumber.trim().toUpperCase() === cleanSn
+    );
+    if (!dev) {
+      dev = {
+        id: `zk_adms_${cleanSn}`,
+        name: `ZKTeco ADMS (${cleanSn})`,
+        location: 'Detectado automáticamente',
+        model: 'MB360ID',
+        connectionMode: 'adms',
+        serialNumber: cleanSn,
+        active: true,
+        lastSeenAt: nowIso,
+        lastSyncAt: addedPunches > 0 ? nowIso : undefined,
+        lastSyncCount: addedPunches > 0 ? addedPunches : 0,
+        totalPunchesReceived: addedPunches,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      store.devices.push(dev);
+    } else {
+      dev.lastSeenAt = nowIso;
+      dev.lastError = undefined;
+      if (addedPunches > 0) {
+        dev.lastSyncAt = nowIso;
+        dev.lastSyncCount = addedPunches;
+        dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + addedPunches;
+      }
+      dev.updatedAt = nowIso;
+    }
+    return dev;
+  }
+
+  // --- PROTOCOLO ZKTECO ADMS / ICLOCK (HTTP directo desde el reloj) ---
+  app.get('/iclock/cdata', (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || '').trim();
+    if (sn) {
+      const store = readBiometricHub();
+      touchOrRegisterAdmsDevice(store, sn, 0);
+      writeBiometricHub(store);
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    // Respuesta estándar ADMS para inicializar el reloj en modo tiempo real
+    return res.send(
+      [
+        `GET OPTION FROM: ${sn}`,
+        'ATTLOGStamp=0',
+        'OPERLOGStamp=9999',
+        'ATTPHOTOStamp=None',
+        'ErrorDelay=30',
+        'Delay=10',
+        'TransTimes=00:00;14:05',
+        'TransInterval=1',
+        'TransFlag=1111000000',
+        'TimeZone=-6',
+        'Realtime=1',
+        'Encrypt=0',
+        '',
+      ].join('\n')
+    );
+  });
+
+  app.post(
+    '/iclock/cdata',
+    express.text({ type: '*/*', limit: '10mb' }),
+    (req, res) => {
+      const sn = String(req.query.SN || req.query.sn || '').trim();
+      const table = String(req.query.table || '').trim().toUpperCase();
+      const rawBody = typeof req.body === 'string' ? req.body : '';
+
+      const store = readBiometricHub();
+      let added = 0;
+
+      if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
+        const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
+        const parsed = parseAdmsAttlogBody(rawBody, {
+          deviceSn: sn || undefined,
+          deviceId: dev?.id,
+          deviceName: dev?.name || (sn ? `ZKTeco ${sn}` : 'ZKTeco ADMS'),
+        });
+        added = upsertBiometricPunches(store, parsed);
+        if (sn) {
+          touchOrRegisterAdmsDevice(store, sn, added);
+        }
+        writeBiometricHub(store);
+        console.log(
+          `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} leídas=${parsed.length} nuevas=${added}`
+        );
+      } else if (sn) {
+        touchOrRegisterAdmsDevice(store, sn, 0);
+        writeBiometricHub(store);
+      }
+
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.send(`OK: ${added}\n`);
+    }
+  );
+
+  app.get('/iclock/getrequest', (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || '').trim();
+    if (sn) {
+      const store = readBiometricHub();
+      touchOrRegisterAdmsDevice(store, sn, 0);
+      writeBiometricHub(store);
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.send('OK\n');
+  });
+
+  app.post('/iclock/devicecmd', express.text({ type: '*/*', limit: '2mb' }), (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.send('OK\n');
+  });
+
+  // --- API REST DEL PORTAL PARA GESTIÓN DE CHECADORES ---
+  app.get('/api/biometric/status', (_req, res) => {
+    const store = readBiometricHub();
+    const totalPunches = store.punches.length;
+    const minDate = totalPunches > 0 ? store.punches[totalPunches - 1].date : '';
+    const maxDate = totalPunches > 0 ? store.punches[0].date : '';
+    return res.json({
+      ok: true,
+      devices: store.devices,
+      agentToken: store.agentToken,
+      totalPunches,
+      lastPunchAt: totalPunches > 0 ? store.punches[0].timestamp : undefined,
+      dateRange: totalPunches > 0 ? { minDate, maxDate } : null,
+      recentPunches: store.punches.slice(0, 60),
+    });
+  });
+
+  app.post('/api/biometric/devices', (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    if (!name) {
+      return res.status(400).json({ ok: false, error: 'El nombre del checador es obligatorio.' });
+    }
+    const store = readBiometricHub();
+    const nowIso = new Date().toISOString();
+    const id = String(body.id || '').trim() || `zk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const idx = store.devices.findIndex(d => d.id === id);
+
+    const device: BiometricDevice = {
+      ...(idx !== -1 ? store.devices[idx] : {}),
+      id,
+      name,
+      location: String(body.location || '').trim() || 'Planta Principal',
+      model: body.model || 'K40',
+      connectionMode: body.connectionMode || 'adms',
+      serialNumber: String(body.serialNumber || '').trim().toUpperCase() || undefined,
+      ip: String(body.ip || '').trim() || undefined,
+      port: Number(body.port) > 0 ? Number(body.port) : 4370,
+      commKey: Number.isFinite(Number(body.commKey)) ? Number(body.commKey) : 0,
+      active: body.active !== false,
+      createdAt: idx !== -1 ? store.devices[idx].createdAt : nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (idx !== -1) {
+      store.devices[idx] = device;
+    } else {
+      store.devices.push(device);
+    }
+    writeBiometricHub(store);
+    return res.json({ ok: true, device, devices: store.devices });
+  });
+
+  app.delete('/api/biometric/devices/:id', (req, res) => {
+    const store = readBiometricHub();
+    store.devices = store.devices.filter(d => d.id !== req.params.id);
+    writeBiometricHub(store);
+    return res.json({ ok: true, devices: store.devices });
+  });
+
+  app.post('/api/biometric/devices/:id/test', async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find(d => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
+    }
+    if (!dev.ip) {
+      return res.status(400).json({ ok: false, error: 'Este checador no tiene IP configurada.' });
+    }
+    const result = await testZKTecoTcpConnection({
+      ip: dev.ip,
+      port: dev.port || 4370,
+      commKey: dev.commKey || 0,
+      timeoutMs: 8000,
+    });
+    const nowIso = new Date().toISOString();
+    if (result.ok) {
+      dev.lastSeenAt = nowIso;
+      dev.lastError = undefined;
+    } else {
+      dev.lastError = result.message;
+    }
+    dev.updatedAt = nowIso;
+    writeBiometricHub(store);
+    return res.json({ ...result, device: dev });
+  });
+
+  app.post('/api/biometric/devices/:id/sync', async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find(d => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
+    }
+    if (!dev.ip) {
+      return res.status(400).json({ ok: false, error: 'Configura la IP y puerto del checador.' });
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      const logs = await fetchZKTecoAttendanceLogs({
+        ip: dev.ip,
+        port: dev.port || 4370,
+        commKey: dev.commKey || 0,
+        timeoutMs: 15000,
+        deviceId: dev.id,
+        deviceName: dev.name,
+        deviceSn: dev.serialNumber,
+        source: 'tcp_direct',
+      });
+      const added = upsertBiometricPunches(store, logs);
+      dev.lastSeenAt = nowIso;
+      dev.lastSyncAt = nowIso;
+      dev.lastSyncCount = added;
+      dev.lastError = undefined;
+      dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + added;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: true,
+        readCount: logs.length,
+        addedCount: added,
+        device: dev,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error descargando checadas por TCP.';
+      dev.lastError = msg;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.status(502).json({ ok: false, error: msg, device: dev });
+    }
+  });
+
+  // Endpoint seguro para que el Agente Local (LAN K40) empuje checadas a Hostinger
+  app.post('/api/biometric/push', (req, res) => {
+    const store = readBiometricHub();
+    const incomingToken = String(req.headers['x-agent-token'] || req.body?.token || '').trim();
+    if (!incomingToken || incomingToken !== store.agentToken) {
+      return res.status(401).json({ ok: false, error: 'Token de agente inválido.' });
+    }
+
+    const body = req.body || {};
+    const nowIso = new Date().toISOString();
+    const devId = String(body.deviceId || '').trim();
+    const devIp = String(body.ip || '').trim();
+    const devName = String(body.deviceName || '').trim() || `Reloj LAN (${devIp || 'local'})`;
+
+    let dev = store.devices.find(
+      d => (devId && d.id === devId) || (devIp && d.ip === devIp && d.connectionMode === 'local_agent')
+    );
+
+    if (body.error) {
+      if (dev) {
+        dev.lastError = String(body.error);
+        dev.updatedAt = nowIso;
+        writeBiometricHub(store);
+      }
+      return res.json({ ok: true, added: 0 });
+    }
+
+    const rawList = Array.isArray(body.punches) ? body.punches : [];
+    const normalized: BiometricPunchRecord[] = [];
+    for (const item of rawList) {
+      const empId = normalizeBiometricEmpId(item?.employeeId);
+      const date = String(item?.date || '').trim();
+      const time = String(item?.time || '').trim();
+      if (!empId || !date || !time) continue;
+      normalized.push({
+        id: makeBiometricPunchId(empId, date, time),
+        employeeId: empId,
+        date,
+        time,
+        timestamp: String(item?.timestamp || `${date} ${time}:00`),
+        punchState: String(item?.punchState ?? '0'),
+        verifyMode: item?.verifyMode ? String(item.verifyMode) : undefined,
+        deviceId: dev?.id || devId || undefined,
+        deviceName: dev?.name || devName,
+        source: 'local_agent',
+        receivedAt: nowIso,
+      });
+    }
+
+    const added = upsertBiometricPunches(store, normalized);
+    if (dev) {
+      dev.lastSeenAt = nowIso;
+      dev.lastSyncAt = nowIso;
+      dev.lastSyncCount = added;
+      dev.lastError = undefined;
+      dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + added;
+      dev.updatedAt = nowIso;
+    }
+    writeBiometricHub(store);
+    return res.json({ ok: true, received: normalized.length, added });
+  });
+
+  app.get('/api/biometric/events', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim() || undefined;
+    const endDate = String(req.query.endDate || '').trim() || undefined;
+    const store = readBiometricHub();
+    const converted = convertBiometricPunchesToEventsDB(store.punches, { startDate, endDate });
+    return res.json({
+      ok: true,
+      ...converted,
+      totalStoredPunches: store.punches.length,
+    });
+  });
+
+  app.get('/api/biometric/agent-download', (req, res) => {
+    const store = readBiometricHub();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000');
+    const serverUrl = `${proto}://${host}`;
+    const lanDevices = store.devices
+      .filter(d => d.connectionMode === 'local_agent' && d.active && d.ip)
+      .map(d => ({
+        id: d.id,
+        name: d.name,
+        ip: d.ip || '',
+        port: d.port || 4370,
+        commKey: d.commKey || 0,
+      }));
+
+    const script = generateLocalSyncAgentScript({
+      serverUrl,
+      agentToken: store.agentToken,
+      devices:
+        lanDevices.length > 0
+          ? lanDevices
+          : [
+              {
+                id: 'zk_lan_ejemplo',
+                name: 'Ejemplo K40 Red Local (Edita esta IP)',
+                ip: '192.168.1.201',
+                port: 4370,
+                commKey: 0,
+              },
+            ],
+      intervalMinutes: 10,
+    });
+
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="cemenqtime-zk-agent.mjs"');
+    return res.send(script);
   });
 
   if (process.env.NODE_ENV !== 'production') {

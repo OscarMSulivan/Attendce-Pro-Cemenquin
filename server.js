@@ -7,13 +7,722 @@ import crypto from "crypto";
 import zlib from "zlib";
 import nodemailer from "nodemailer";
 import { createServer as createViteServer } from "vite";
+
+// src/services/zkProtocol.ts
+import net from "node:net";
+var CMD_CONNECT = 1e3;
+var CMD_EXIT = 1001;
+var CMD_ENABLEDEVICE = 1002;
+var CMD_DISABLEDEVICE = 1003;
+var CMD_AUTH = 1102;
+var CMD_ATTLOG_RRQ = 13;
+var CMD_PREPARE_DATA = 1500;
+var CMD_DATA = 1501;
+var CMD_FREE_DATA = 1502;
+var CMD_ACK_OK = 2e3;
+var CMD_ACK_UNAUTH = 2005;
+var TCP_MAGIC = Buffer.from([80, 80, 130, 125]);
+function normalizeBiometricEmpId(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (/^\d+$/.test(s)) {
+    return s.padStart(5, "0");
+  }
+  return s.toUpperCase();
+}
+function makeBiometricPunchId(employeeId, date, time) {
+  return `${employeeId}|${date}|${time}`;
+}
+function computeZkChecksum(buf) {
+  let chksum = 0;
+  let i = 0;
+  const len = buf.length;
+  while (i + 1 < len) {
+    if (i !== 2) {
+      chksum += buf.readUInt16LE(i);
+    }
+    i += 2;
+  }
+  if (len % 2 === 1) {
+    chksum += buf[len - 1];
+  }
+  while (chksum > 65535) {
+    chksum = (chksum & 65535) + (chksum >> 16);
+  }
+  return ~chksum & 65535;
+}
+function buildZkTcpPacket(command, sessionId, replyId, data = Buffer.alloc(0)) {
+  const zkPayload = Buffer.alloc(8 + data.length);
+  zkPayload.writeUInt16LE(command, 0);
+  zkPayload.writeUInt16LE(0, 2);
+  zkPayload.writeUInt16LE(sessionId & 65535, 4);
+  zkPayload.writeUInt16LE(replyId & 65535, 6);
+  if (data.length > 0) {
+    data.copy(zkPayload, 8);
+  }
+  const checksum = computeZkChecksum(zkPayload);
+  zkPayload.writeUInt16LE(checksum, 2);
+  const tcpHeader = Buffer.alloc(8);
+  TCP_MAGIC.copy(tcpHeader, 0);
+  tcpHeader.writeUInt32LE(zkPayload.length, 4);
+  return Buffer.concat([tcpHeader, zkPayload]);
+}
+function makeZkCommKey(key, sessionId, ticks = 50) {
+  let k = 0;
+  for (let i = 0; i < 32; i++) {
+    if (key & 1 << i) {
+      k = (k << 1 | 1) >>> 0;
+    } else {
+      k = k << 1 >>> 0;
+    }
+  }
+  k = k + sessionId >>> 0;
+  const buf = Buffer.alloc(4);
+  buf.writeUInt32LE(k, 0);
+  buf[0] ^= 90;
+  buf[1] ^= 75;
+  buf[2] ^= 83;
+  buf[3] ^= 79;
+  const h0 = buf.readUInt16LE(0);
+  const h1 = buf.readUInt16LE(2);
+  buf.writeUInt16LE(h1, 0);
+  buf.writeUInt16LE(h0, 2);
+  const B = ticks & 255;
+  buf[0] ^= B;
+  buf[1] ^= B;
+  buf[2] = B;
+  buf[3] ^= B;
+  return buf;
+}
+function decodeZkTime(t) {
+  if (!Number.isFinite(t) || t <= 0) return null;
+  let v = t >>> 0;
+  const second = v % 60;
+  v = Math.floor(v / 60);
+  const minute = v % 60;
+  v = Math.floor(v / 60);
+  const hour = v % 24;
+  v = Math.floor(v / 24);
+  const day = v % 31 + 1;
+  v = Math.floor(v / 31);
+  const month = v % 12 + 1;
+  v = Math.floor(v / 12);
+  const year = v + 2e3;
+  if (year < 2e3 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  const date = `${year}-${pad(month)}-${pad(day)}`;
+  const time = `${pad(hour)}:${pad(minute)}`;
+  const timestamp = `${date} ${time}:${pad(second)}`;
+  return { date, time, timestamp };
+}
+function parseZkAttendanceBuffer(rawBuffer, meta) {
+  if (!rawBuffer || rawBuffer.length < 12) return [];
+  const data = rawBuffer.subarray(4);
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (data.length >= 40 && data.length % 40 === 0) {
+    for (let offset = 0; offset + 40 <= data.length; offset += 40) {
+      const uid = data.readUInt16LE(offset);
+      const userIdRaw = data.subarray(offset + 2, offset + 26).toString("ascii").replace(/\0.*$/g, "").trim();
+      const verifyMode = String(data[offset + 26] ?? 1);
+      const encodedTime = data.readUInt32LE(offset + 27);
+      const punchState = String(data[offset + 31] ?? 0);
+      const empId = normalizeBiometricEmpId(userIdRaw || String(uid));
+      const dt = decodeZkTime(encodedTime);
+      if (!empId || !dt) continue;
+      const id = makeBiometricPunchId(empId, dt.date, dt.time);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      results.push({
+        id,
+        employeeId: empId,
+        date: dt.date,
+        time: dt.time,
+        timestamp: dt.timestamp,
+        punchState,
+        verifyMode,
+        deviceId: meta.deviceId,
+        deviceName: meta.deviceName,
+        deviceSn: meta.deviceSn,
+        source: meta.source,
+        receivedAt: nowIso
+      });
+    }
+    return results;
+  }
+  const recordSize = data.length % 16 === 0 ? 16 : data.length % 8 === 0 ? 8 : 0;
+  if (recordSize > 0) {
+    for (let offset = 0; offset + recordSize <= data.length; offset += recordSize) {
+      const uid = data.readUInt16LE(offset);
+      const encodedTime = recordSize === 16 ? data.readUInt32LE(offset + 8) : data.readUInt32LE(offset + 4);
+      const empId = normalizeBiometricEmpId(String(uid));
+      const dt = decodeZkTime(encodedTime);
+      if (!empId || !dt) continue;
+      const id = makeBiometricPunchId(empId, dt.date, dt.time);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      results.push({
+        id,
+        employeeId: empId,
+        date: dt.date,
+        time: dt.time,
+        timestamp: dt.timestamp,
+        punchState: "0",
+        deviceId: meta.deviceId,
+        deviceName: meta.deviceName,
+        deviceSn: meta.deviceSn,
+        source: meta.source,
+        receivedAt: nowIso
+      });
+    }
+  }
+  return results;
+}
+function parseAdmsAttlogBody(bodyText, meta) {
+  if (!bodyText || typeof bodyText !== "string") return [];
+  const lines = bodyText.split(/\r?\n/);
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("OPLOG") || line.startsWith("USER")) continue;
+    const parts = line.includes("	") ? line.split("	") : line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const empId = normalizeBiometricEmpId(parts[0]);
+    if (!empId) continue;
+    let datePart = "";
+    let timePart = "";
+    let secPart = "00";
+    let nextIdx = 2;
+    const combinedMatch = parts[1].match(
+      /^(\d{4}-\d{2}-\d{2})[\sT](\d{2}):(\d{2})(?::(\d{2}))?/
+    );
+    if (combinedMatch) {
+      datePart = combinedMatch[1];
+      timePart = `${combinedMatch[2]}:${combinedMatch[3]}`;
+      secPart = combinedMatch[4] || "00";
+      nextIdx = 2;
+    } else if (parts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) && /^\d{2}:\d{2}/.test(parts[2])) {
+      datePart = parts[1];
+      const tm = parts[2].match(/^(\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (tm) {
+        timePart = `${tm[1]}:${tm[2]}`;
+        secPart = tm[3] || "00";
+      }
+      nextIdx = 3;
+    }
+    if (!datePart || !timePart) continue;
+    const punchState = (parts[nextIdx] ?? "0").trim() || "0";
+    const verifyMode = (parts[nextIdx + 1] ?? "").trim() || void 0;
+    const id = makeBiometricPunchId(empId, datePart, timePart);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    results.push({
+      id,
+      employeeId: empId,
+      date: datePart,
+      time: timePart,
+      timestamp: `${datePart} ${timePart}:${secPart}`,
+      punchState,
+      verifyMode,
+      deviceSn: meta.deviceSn,
+      deviceId: meta.deviceId,
+      deviceName: meta.deviceName,
+      source: "adms",
+      receivedAt: nowIso
+    });
+  }
+  return results;
+}
+function convertBiometricPunchesToEventsDB(punches, options) {
+  const eventsDB = {};
+  let matchedCount = 0;
+  const startDate = options?.startDate?.trim() || "";
+  const endDate = options?.endDate?.trim() || "";
+  for (const p of punches) {
+    if (!p.employeeId || !p.date || !p.time) continue;
+    if (startDate && p.date < startDate) continue;
+    if (endDate && p.date > endDate) continue;
+    if (!eventsDB[p.employeeId]) {
+      eventsDB[p.employeeId] = {};
+    }
+    if (!eventsDB[p.employeeId][p.date]) {
+      eventsDB[p.employeeId][p.date] = {
+        entradas: {},
+        salidas: {},
+        rstHoras: [],
+        registrosCrudos: [],
+        isRST: false,
+        ret: false,
+        todas: []
+      };
+    }
+    const dayStore = eventsDB[p.employeeId][p.date];
+    if (dayStore.registrosCrudos.some((item2) => item2.hora === p.time)) continue;
+    const isExit = p.punchState === "1" || p.punchState === "5";
+    const codigo = isExit ? "SNT" : "ENT";
+    const item = {
+      hora: p.time,
+      codigo,
+      descripcion: p.deviceName ? `ZKTeco \xB7 ${p.deviceName}` : "ZKTeco Directo"
+    };
+    dayStore.registrosCrudos.push(item);
+    if (isExit) {
+      dayStore.salidas[codigo] = [...dayStore.salidas[codigo] || [], p.time];
+    } else {
+      dayStore.entradas[codigo] = [...dayStore.entradas[codigo] || [], p.time];
+    }
+    dayStore.todas.push(p.time);
+    matchedCount += 1;
+  }
+  Object.values(eventsDB).forEach((byDate) => {
+    Object.values(byDate).forEach((dayStore) => {
+      dayStore.registrosCrudos.sort((a, b) => a.hora.localeCompare(b.hora));
+      dayStore.todas = Array.from(new Set(dayStore.todas)).sort((a, b) => a.localeCompare(b));
+    });
+  });
+  return {
+    eventsDB,
+    matchedCount,
+    employeesCount: Object.keys(eventsDB).length
+  };
+}
+var ZkTcpSession = class {
+  constructor(host, port, timeoutMs = 1e4) {
+    this.host = host;
+    this.port = port;
+    this.rxBuffer = Buffer.alloc(0);
+    this.sessionId = 0;
+    this.replyId = 65535;
+    this.waiters = [];
+    this.rejecters = [];
+    this.timeoutMs = timeoutMs;
+    this.socket = new net.Socket();
+  }
+  connect() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.socket.destroy();
+        reject(new Error(`Tiempo de espera agotado conectando a ${this.host}:${this.port}`));
+      }, this.timeoutMs);
+      this.socket.once("error", (err) => {
+        clearTimeout(timer);
+        reject(new Error(`Error de red hacia ${this.host}:${this.port} \u2014 ${err.message}`));
+      });
+      this.socket.connect(this.port, this.host, () => {
+        clearTimeout(timer);
+        this.socket.on("data", (chunk) => this.onData(chunk));
+        this.socket.on("error", (err) => this.failAll(err));
+        this.socket.on("close", () => this.failAll(new Error("Conexi\xF3n cerrada por el checador")));
+        resolve();
+      });
+    });
+  }
+  failAll(err) {
+    while (this.rejecters.length > 0) {
+      const rej = this.rejecters.shift();
+      this.waiters.shift();
+      rej?.(err);
+    }
+  }
+  onData(chunk) {
+    this.rxBuffer = Buffer.concat([this.rxBuffer, chunk]);
+    while (this.rxBuffer.length >= 16) {
+      const magicIdx = this.rxBuffer.indexOf(TCP_MAGIC);
+      if (magicIdx === -1) {
+        this.rxBuffer = Buffer.alloc(0);
+        return;
+      }
+      if (magicIdx > 0) {
+        this.rxBuffer = this.rxBuffer.subarray(magicIdx);
+      }
+      if (this.rxBuffer.length < 8) return;
+      const zkLen = this.rxBuffer.readUInt32LE(4);
+      if (this.rxBuffer.length < 8 + zkLen) return;
+      const zkBuf = this.rxBuffer.subarray(8, 8 + zkLen);
+      this.rxBuffer = this.rxBuffer.subarray(8 + zkLen);
+      if (zkBuf.length >= 8) {
+        const parsed = {
+          command: zkBuf.readUInt16LE(0),
+          checksum: zkBuf.readUInt16LE(2),
+          sessionId: zkBuf.readUInt16LE(4),
+          replyId: zkBuf.readUInt16LE(6),
+          payload: zkBuf.subarray(8)
+        };
+        const waiter = this.waiters.shift();
+        this.rejecters.shift();
+        waiter?.(parsed);
+      }
+    }
+  }
+  nextPacket() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(wrappedResolve);
+        if (idx !== -1) {
+          this.waiters.splice(idx, 1);
+          this.rejecters.splice(idx, 1);
+        }
+        reject(new Error(`Sin respuesta del checador ${this.host}:${this.port} (${this.timeoutMs}ms)`));
+      }, this.timeoutMs);
+      const wrappedResolve = (pkt) => {
+        clearTimeout(timer);
+        resolve(pkt);
+      };
+      const wrappedReject = (err) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+      this.waiters.push(wrappedResolve);
+      this.rejecters.push(wrappedReject);
+    });
+  }
+  async sendCommand(command, data = Buffer.alloc(0)) {
+    this.replyId = this.replyId + 1 & 65535;
+    const pkt = buildZkTcpPacket(command, this.sessionId, this.replyId, data);
+    const replyPromise = this.nextPacket();
+    this.socket.write(pkt);
+    const reply = await replyPromise;
+    if (command === CMD_CONNECT) {
+      this.sessionId = reply.sessionId;
+    }
+    return reply;
+  }
+  async receiveChunkedData(expectedTotalBytes) {
+    const chunks = [];
+    let collected = 0;
+    while (collected < expectedTotalBytes) {
+      const pkt = await this.nextPacket();
+      if (pkt.command === CMD_DATA) {
+        chunks.push(pkt.payload);
+        collected += pkt.payload.length;
+      } else if (pkt.command === CMD_ACK_OK) {
+        break;
+      } else {
+        break;
+      }
+    }
+    return Buffer.concat(chunks);
+  }
+  close() {
+    try {
+      this.socket.destroy();
+    } catch {
+    }
+  }
+};
+async function testZKTecoTcpConnection(params) {
+  const started = Date.now();
+  const port = params.port || 4370;
+  const session = new ZkTcpSession(params.ip, port, params.timeoutMs || 8e3);
+  try {
+    await session.connect();
+    const res = await session.sendCommand(CMD_CONNECT);
+    if (res.command === CMD_ACK_UNAUTH) {
+      const authPayload = makeZkCommKey(params.commKey || 0, res.sessionId);
+      const authRes = await session.sendCommand(CMD_AUTH, authPayload);
+      if (authRes.command !== CMD_ACK_OK) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          message: "El checador rechaz\xF3 la clave de comunicaci\xF3n (CommKey)."
+        };
+      }
+    } else if (res.command !== CMD_ACK_OK) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `Respuesta inesperada del checador (c\xF3digo ${res.command}).`
+      };
+    }
+    await session.sendCommand(CMD_EXIT).catch(() => {
+    });
+    return {
+      ok: true,
+      latencyMs: Date.now() - started,
+      message: `Conexi\xF3n exitosa con ${params.ip}:${port} (${Date.now() - started} ms).`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: err instanceof Error ? err.message : "No se pudo conectar al checador."
+    };
+  } finally {
+    session.close();
+  }
+}
+async function fetchZKTecoAttendanceLogs(params) {
+  const port = params.port || 4370;
+  const session = new ZkTcpSession(params.ip, port, params.timeoutMs || 12e3);
+  try {
+    await session.connect();
+    const conn = await session.sendCommand(CMD_CONNECT);
+    if (conn.command === CMD_ACK_UNAUTH) {
+      const authPayload = makeZkCommKey(params.commKey || 0, conn.sessionId);
+      const authRes = await session.sendCommand(CMD_AUTH, authPayload);
+      if (authRes.command !== CMD_ACK_OK) {
+        throw new Error("Clave de comunicaci\xF3n (CommKey) inv\xE1lida en el checador.");
+      }
+    } else if (conn.command !== CMD_ACK_OK) {
+      throw new Error(`No se pudo abrir sesi\xF3n ZKTeco (c\xF3digo ${conn.command}).`);
+    }
+    await session.sendCommand(CMD_DISABLEDEVICE).catch(() => {
+    });
+    let rawData = Buffer.alloc(0);
+    const attRes = await session.sendCommand(CMD_ATTLOG_RRQ);
+    if (attRes.command === CMD_DATA) {
+      rawData = attRes.payload;
+    } else if (attRes.command === CMD_PREPARE_DATA && attRes.payload.length >= 4) {
+      const expectedBytes = attRes.payload.readUInt32LE(0);
+      rawData = await session.receiveChunkedData(expectedBytes);
+      await session.sendCommand(CMD_FREE_DATA).catch(() => {
+      });
+    }
+    await session.sendCommand(CMD_ENABLEDEVICE).catch(() => {
+    });
+    await session.sendCommand(CMD_EXIT).catch(() => {
+    });
+    return parseZkAttendanceBuffer(rawData, {
+      deviceId: params.deviceId,
+      deviceName: params.deviceName,
+      deviceSn: params.deviceSn,
+      source: params.source || "tcp_direct"
+    });
+  } finally {
+    session.close();
+  }
+}
+function generateLocalSyncAgentScript(config) {
+  const cleanUrl = config.serverUrl.replace(/\/+$/, "");
+  const intervalMin = config.intervalMinutes || 10;
+  const devicesJson = JSON.stringify(config.devices, null, 2);
+  return `#!/usr/bin/env node
+/**
+ * CemenQtime Sync Agent \u2014 Puente ligero para checadores ZKTeco en red local (K40 / MB360ID / UA860)
+ * Requisitos: Node.js 18+ (sin instalar paquetes externos).
+ * Uso: node cemenqtime-zk-agent.mjs
+ */
+
+import net from 'node:net';
+
+const SERVER_URL = ${JSON.stringify(cleanUrl)};
+const AGENT_TOKEN = ${JSON.stringify(config.agentToken)};
+const INTERVAL_MINUTES = ${intervalMin};
+const DEVICES = ${devicesJson};
+
+const CMD_CONNECT = 1000;
+const CMD_EXIT = 1001;
+const CMD_ENABLEDEVICE = 1002;
+const CMD_DISABLEDEVICE = 1003;
+const CMD_AUTH = 1102;
+const CMD_ATTLOG_RRQ = 13;
+const CMD_PREPARE_DATA = 1500;
+const CMD_DATA = 1501;
+const CMD_FREE_DATA = 1502;
+const CMD_ACK_OK = 2000;
+const CMD_ACK_UNAUTH = 2005;
+const TCP_MAGIC = Buffer.from([0x50, 0x50, 0x82, 0x7d]);
+
+function computeChecksum(buf) {
+  let c = 0;
+  for (let i = 0; i + 1 < buf.length; i += 2) {
+    if (i !== 2) c += buf.readUInt16LE(i);
+  }
+  if (buf.length % 2 === 1) c += buf[buf.length - 1];
+  while (c > 0xffff) c = (c & 0xffff) + (c >> 16);
+  return ~c & 0xffff;
+}
+
+function buildPacket(cmd, sessionId, replyId, data = Buffer.alloc(0)) {
+  const zk = Buffer.alloc(8 + data.length);
+  zk.writeUInt16LE(cmd, 0);
+  zk.writeUInt16LE(0, 2);
+  zk.writeUInt16LE(sessionId & 0xffff, 4);
+  zk.writeUInt16LE(replyId & 0xffff, 6);
+  if (data.length) data.copy(zk, 8);
+  zk.writeUInt16LE(computeChecksum(zk), 2);
+  const hdr = Buffer.alloc(8);
+  TCP_MAGIC.copy(hdr, 0);
+  hdr.writeUInt32LE(zk.length, 4);
+  return Buffer.concat([hdr, zk]);
+}
+
+function makeCommKey(key, sessionId, ticks = 50) {
+  let k = 0;
+  for (let i = 0; i < 32; i++) k = key & (1 << i) ? ((k << 1) | 1) >>> 0 : (k << 1) >>> 0;
+  k = (k + sessionId) >>> 0;
+  const b = Buffer.alloc(4);
+  b.writeUInt32LE(k, 0);
+  b[0] ^= 0x5a; b[1] ^= 0x4b; b[2] ^= 0x53; b[3] ^= 0x4f;
+  const h0 = b.readUInt16LE(0), h1 = b.readUInt16LE(2);
+  b.writeUInt16LE(h1, 0); b.writeUInt16LE(h0, 2);
+  const B = ticks & 0xff;
+  b[0] ^= B; b[1] ^= B; b[2] = B; b[3] ^= B;
+  return b;
+}
+
+function decodeZkTime(t) {
+  let v = t >>> 0;
+  const sec = v % 60; v = Math.floor(v / 60);
+  const min = v % 60; v = Math.floor(v / 60);
+  const hr = v % 24; v = Math.floor(v / 24);
+  const day = (v % 31) + 1; v = Math.floor(v / 31);
+  const mon = (v % 12) + 1; v = Math.floor(v / 12);
+  const yr = v + 2000;
+  if (yr < 2000 || yr > 2099) return null;
+  const p = n => String(n).padStart(2, '0');
+  return { date: \`\${yr}-\${p(mon)}-\${p(day)}\`, time: \`\${p(hr)}:\${p(min)}\`, timestamp: \`\${yr}-\${p(mon)}-\${p(day)} \${p(hr)}:\${p(min)}:\${p(sec)}\` };
+}
+
+function readLogsFromDevice(dev) {
+  return new Promise((resolve, reject) => {
+    const socket = new net.Socket();
+    let rx = Buffer.alloc(0);
+    let sessionId = 0;
+    let replyId = 0xffff;
+    const waiters = [];
+
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('Timeout conectando a ' + dev.ip));
+    }, 15000);
+
+    const nextPkt = () => new Promise((res, rej) => waiters.push({ res, rej }));
+    const sendCmd = async (cmd, data = Buffer.alloc(0)) => {
+      replyId = (replyId + 1) & 0xffff;
+      const p = nextPkt();
+      socket.write(buildPacket(cmd, sessionId, replyId, data));
+      const r = await p;
+      if (cmd === CMD_CONNECT) sessionId = r.sessionId;
+      return r;
+    };
+
+    socket.on('data', chunk => {
+      rx = Buffer.concat([rx, chunk]);
+      while (rx.length >= 16) {
+        const idx = rx.indexOf(TCP_MAGIC);
+        if (idx === -1) { rx = Buffer.alloc(0); return; }
+        if (idx > 0) rx = rx.subarray(idx);
+        const len = rx.readUInt32LE(4);
+        if (rx.length < 8 + len) return;
+        const zk = rx.subarray(8, 8 + len);
+        rx = rx.subarray(8 + len);
+        const w = waiters.shift();
+        w?.res({ command: zk.readUInt16LE(0), sessionId: zk.readUInt16LE(4), payload: zk.subarray(8) });
+      }
+    });
+
+    socket.on('error', err => { clearTimeout(timer); reject(err); });
+
+    socket.connect(dev.port || 4370, dev.ip, async () => {
+      try {
+        const conn = await sendCmd(CMD_CONNECT);
+        if (conn.command === CMD_ACK_UNAUTH) {
+          const auth = await sendCmd(CMD_AUTH, makeCommKey(dev.commKey || 0, conn.sessionId));
+          if (auth.command !== CMD_ACK_OK) throw new Error('CommKey inv\xE1lida');
+        }
+        await sendCmd(CMD_DISABLEDEVICE).catch(() => {});
+        const att = await sendCmd(CMD_ATTLOG_RRQ);
+        let raw = Buffer.alloc(0);
+        if (att.command === CMD_DATA) raw = att.payload;
+        else if (att.command === CMD_PREPARE_DATA && att.payload.length >= 4) {
+          const total = att.payload.readUInt32LE(0);
+          const chunks = [];
+          let got = 0;
+          while (got < total) {
+            const p = await nextPkt();
+            if (p.command !== CMD_DATA) break;
+            chunks.push(p.payload);
+            got += p.payload.length;
+          }
+          raw = Buffer.concat(chunks);
+          await sendCmd(CMD_FREE_DATA).catch(() => {});
+        }
+        await sendCmd(CMD_ENABLEDEVICE).catch(() => {});
+        await sendCmd(CMD_EXIT).catch(() => {});
+        clearTimeout(timer);
+        socket.destroy();
+
+        const data = raw.length >= 4 ? raw.subarray(4) : Buffer.alloc(0);
+        const punches = [];
+        if (data.length >= 40 && data.length % 40 === 0) {
+          for (let o = 0; o + 40 <= data.length; o += 40) {
+            const uid = data.readUInt16LE(o);
+            const pin = data.subarray(o + 2, o + 26).toString('ascii').replace(/\\0.*$/g, '').trim() || String(uid);
+            const empId = /^\\d+$/.test(pin) ? pin.padStart(5, '0') : pin.toUpperCase();
+            const dt = decodeZkTime(data.readUInt32LE(o + 27));
+            if (!dt) continue;
+            punches.push({
+              employeeId: empId,
+              date: dt.date,
+              time: dt.time,
+              timestamp: dt.timestamp,
+              punchState: String(data[o + 31] ?? 0),
+              verifyMode: String(data[o + 26] ?? 1),
+            });
+          }
+        }
+        resolve(punches);
+      } catch (err) {
+        clearTimeout(timer);
+        socket.destroy();
+        reject(err);
+      }
+    });
+  });
+}
+
+async function runSyncCycle() {
+  console.log(\`[\${new Date().toLocaleString()}] Iniciando sincronizaci\xF3n de \${DEVICES.length} reloj(es)...\`);
+  for (const dev of DEVICES) {
+    try {
+      const punches = await readLogsFromDevice(dev);
+      const res = await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-agent-token': AGENT_TOKEN,
+        },
+        body: JSON.stringify({
+          deviceId: dev.id,
+          deviceName: dev.name,
+          ip: dev.ip,
+          punches,
+        }),
+      });
+      const json = await res.json();
+      console.log(\`  \u2713 \${dev.name} (\${dev.ip}): \${punches.length} le\xEDdas, \${json.added ?? 0} nuevas enviadas.\`);
+    } catch (err) {
+      console.error(\`  \u2717 \${dev.name} (\${dev.ip}): \${err.message}\`);
+      await fetch(\`\${SERVER_URL}/api/biometric/push\`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-agent-token': AGENT_TOKEN },
+        body: JSON.stringify({ deviceId: dev.id, deviceName: dev.name, ip: dev.ip, error: err.message, punches: [] }),
+      }).catch(() => {});
+    }
+  }
+}
+
+runSyncCycle();
+setInterval(runSyncCycle, INTERVAL_MINUTES * 60 * 1000);
+`;
+}
+
+// server.ts
 var PORT = Number(process.env.PORT) || 3e3;
 var DATA_DIR = process.env.CEMENQTIME_DATA_DIR ? path.resolve(process.env.CEMENQTIME_DATA_DIR) : path.resolve(process.cwd(), "data");
 var UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 var DB_FILE = path.join(DATA_DIR, "portal_db.json");
+var BIOMETRIC_HUB_FILE = path.join(DATA_DIR, "biometric_hub.json");
 var PERSISTENT_BACKUP_DIR = path.join(os.homedir(), ".cemenqtime_data");
 var PERSISTENT_BACKUP_UPLOADS_DIR = path.join(PERSISTENT_BACKUP_DIR, "uploads");
 var PERSISTENT_BACKUP_DB_FILE = path.join(PERSISTENT_BACKUP_DIR, "portal_db.json");
+var PERSISTENT_BACKUP_BIOMETRIC_FILE = path.join(PERSISTENT_BACKUP_DIR, "biometric_hub.json");
 function renderServerEmailTemplate(template, vars) {
   let out = template || "";
   Object.entries(vars).forEach(([k, v]) => {
@@ -1868,6 +2577,397 @@ CemenQtime \xB7 Recursos Humanos y N\xF3minas`,
     writeDatabase({ fieldCheckins: [] });
     broadcastRealtimeEvent({ type: "field_checkin_update", records: [] });
     return res.json({ ok: true, records: [] });
+  });
+  const MAX_STORED_BIOMETRIC_PUNCHES = 5e4;
+  function readBiometricHub() {
+    ensureDataDir();
+    const candidates = [BIOMETRIC_HUB_FILE, PERSISTENT_BACKUP_BIOMETRIC_FILE];
+    for (const filePath of candidates) {
+      try {
+        if (fs.existsSync(filePath)) {
+          const raw = fs.readFileSync(filePath, "utf-8");
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            return {
+              devices: Array.isArray(parsed.devices) ? parsed.devices : [],
+              punches: Array.isArray(parsed.punches) ? parsed.punches : [],
+              agentToken: typeof parsed.agentToken === "string" && parsed.agentToken.length >= 16 ? parsed.agentToken : crypto.randomBytes(24).toString("hex"),
+              updatedAt: parsed.updatedAt || (/* @__PURE__ */ new Date()).toISOString()
+            };
+          }
+        }
+      } catch (err) {
+        console.warn(`[BiometricHub] No se pudo leer ${filePath}:`, err);
+      }
+    }
+    const fresh = {
+      devices: [],
+      punches: [],
+      agentToken: crypto.randomBytes(24).toString("hex"),
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    writeBiometricHub(fresh);
+    return fresh;
+  }
+  function writeBiometricHub(store) {
+    ensureDataDir();
+    store.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const payload = JSON.stringify(store);
+    const tmp = `${BIOMETRIC_HUB_FILE}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, payload, "utf-8");
+    fs.renameSync(tmp, BIOMETRIC_HUB_FILE);
+    try {
+      fs.mkdirSync(PERSISTENT_BACKUP_DIR, { recursive: true });
+      const bakTmp = `${PERSISTENT_BACKUP_BIOMETRIC_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(bakTmp, payload, "utf-8");
+      fs.renameSync(bakTmp, PERSISTENT_BACKUP_BIOMETRIC_FILE);
+    } catch {
+    }
+  }
+  function upsertBiometricPunches(store, incoming) {
+    if (!incoming.length) return 0;
+    const existingIds = new Set(store.punches.map((p) => p.id));
+    let added = 0;
+    for (const p of incoming) {
+      if (!p.id || existingIds.has(p.id)) continue;
+      existingIds.add(p.id);
+      store.punches.push(p);
+      added += 1;
+    }
+    if (added > 0) {
+      store.punches.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      if (store.punches.length > MAX_STORED_BIOMETRIC_PUNCHES) {
+        store.punches = store.punches.slice(0, MAX_STORED_BIOMETRIC_PUNCHES);
+      }
+    }
+    return added;
+  }
+  function touchOrRegisterAdmsDevice(store, sn, addedPunches = 0) {
+    const cleanSn = sn.trim().toUpperCase();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    let dev = store.devices.find(
+      (d) => d.serialNumber && d.serialNumber.trim().toUpperCase() === cleanSn
+    );
+    if (!dev) {
+      dev = {
+        id: `zk_adms_${cleanSn}`,
+        name: `ZKTeco ADMS (${cleanSn})`,
+        location: "Detectado autom\xE1ticamente",
+        model: "MB360ID",
+        connectionMode: "adms",
+        serialNumber: cleanSn,
+        active: true,
+        lastSeenAt: nowIso,
+        lastSyncAt: addedPunches > 0 ? nowIso : void 0,
+        lastSyncCount: addedPunches > 0 ? addedPunches : 0,
+        totalPunchesReceived: addedPunches,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      store.devices.push(dev);
+    } else {
+      dev.lastSeenAt = nowIso;
+      dev.lastError = void 0;
+      if (addedPunches > 0) {
+        dev.lastSyncAt = nowIso;
+        dev.lastSyncCount = addedPunches;
+        dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + addedPunches;
+      }
+      dev.updatedAt = nowIso;
+    }
+    return dev;
+  }
+  app.get("/iclock/cdata", (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || "").trim();
+    if (sn) {
+      const store = readBiometricHub();
+      touchOrRegisterAdmsDevice(store, sn, 0);
+      writeBiometricHub(store);
+    }
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return res.send(
+      [
+        `GET OPTION FROM: ${sn}`,
+        "ATTLOGStamp=0",
+        "OPERLOGStamp=9999",
+        "ATTPHOTOStamp=None",
+        "ErrorDelay=30",
+        "Delay=10",
+        "TransTimes=00:00;14:05",
+        "TransInterval=1",
+        "TransFlag=1111000000",
+        "TimeZone=-6",
+        "Realtime=1",
+        "Encrypt=0",
+        ""
+      ].join("\n")
+    );
+  });
+  app.post(
+    "/iclock/cdata",
+    express.text({ type: "*/*", limit: "10mb" }),
+    (req, res) => {
+      const sn = String(req.query.SN || req.query.sn || "").trim();
+      const table = String(req.query.table || "").trim().toUpperCase();
+      const rawBody = typeof req.body === "string" ? req.body : "";
+      const store = readBiometricHub();
+      let added = 0;
+      if (table === "ATTLOG" || !table && rawBody.includes("	")) {
+        const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : void 0;
+        const parsed = parseAdmsAttlogBody(rawBody, {
+          deviceSn: sn || void 0,
+          deviceId: dev?.id,
+          deviceName: dev?.name || (sn ? `ZKTeco ${sn}` : "ZKTeco ADMS")
+        });
+        added = upsertBiometricPunches(store, parsed);
+        if (sn) {
+          touchOrRegisterAdmsDevice(store, sn, added);
+        }
+        writeBiometricHub(store);
+        console.log(
+          `[ADMS] SN=${sn || "N/A"} table=${table || "ATTLOG"} le\xEDdas=${parsed.length} nuevas=${added}`
+        );
+      } else if (sn) {
+        touchOrRegisterAdmsDevice(store, sn, 0);
+        writeBiometricHub(store);
+      }
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      return res.send(`OK: ${added}
+`);
+    }
+  );
+  app.get("/iclock/getrequest", (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || "").trim();
+    if (sn) {
+      const store = readBiometricHub();
+      touchOrRegisterAdmsDevice(store, sn, 0);
+      writeBiometricHub(store);
+    }
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return res.send("OK\n");
+  });
+  app.post("/iclock/devicecmd", express.text({ type: "*/*", limit: "2mb" }), (_req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return res.send("OK\n");
+  });
+  app.get("/api/biometric/status", (_req, res) => {
+    const store = readBiometricHub();
+    const totalPunches = store.punches.length;
+    const minDate = totalPunches > 0 ? store.punches[totalPunches - 1].date : "";
+    const maxDate = totalPunches > 0 ? store.punches[0].date : "";
+    return res.json({
+      ok: true,
+      devices: store.devices,
+      agentToken: store.agentToken,
+      totalPunches,
+      lastPunchAt: totalPunches > 0 ? store.punches[0].timestamp : void 0,
+      dateRange: totalPunches > 0 ? { minDate, maxDate } : null,
+      recentPunches: store.punches.slice(0, 60)
+    });
+  });
+  app.post("/api/biometric/devices", (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || "").trim();
+    if (!name) {
+      return res.status(400).json({ ok: false, error: "El nombre del checador es obligatorio." });
+    }
+    const store = readBiometricHub();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const id = String(body.id || "").trim() || `zk_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`;
+    const idx = store.devices.findIndex((d) => d.id === id);
+    const device = {
+      ...idx !== -1 ? store.devices[idx] : {},
+      id,
+      name,
+      location: String(body.location || "").trim() || "Planta Principal",
+      model: body.model || "K40",
+      connectionMode: body.connectionMode || "adms",
+      serialNumber: String(body.serialNumber || "").trim().toUpperCase() || void 0,
+      ip: String(body.ip || "").trim() || void 0,
+      port: Number(body.port) > 0 ? Number(body.port) : 4370,
+      commKey: Number.isFinite(Number(body.commKey)) ? Number(body.commKey) : 0,
+      active: body.active !== false,
+      createdAt: idx !== -1 ? store.devices[idx].createdAt : nowIso,
+      updatedAt: nowIso
+    };
+    if (idx !== -1) {
+      store.devices[idx] = device;
+    } else {
+      store.devices.push(device);
+    }
+    writeBiometricHub(store);
+    return res.json({ ok: true, device, devices: store.devices });
+  });
+  app.delete("/api/biometric/devices/:id", (req, res) => {
+    const store = readBiometricHub();
+    store.devices = store.devices.filter((d) => d.id !== req.params.id);
+    writeBiometricHub(store);
+    return res.json({ ok: true, devices: store.devices });
+  });
+  app.post("/api/biometric/devices/:id/test", async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find((d) => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: "Checador no encontrado." });
+    }
+    if (!dev.ip) {
+      return res.status(400).json({ ok: false, error: "Este checador no tiene IP configurada." });
+    }
+    const result = await testZKTecoTcpConnection({
+      ip: dev.ip,
+      port: dev.port || 4370,
+      commKey: dev.commKey || 0,
+      timeoutMs: 8e3
+    });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (result.ok) {
+      dev.lastSeenAt = nowIso;
+      dev.lastError = void 0;
+    } else {
+      dev.lastError = result.message;
+    }
+    dev.updatedAt = nowIso;
+    writeBiometricHub(store);
+    return res.json({ ...result, device: dev });
+  });
+  app.post("/api/biometric/devices/:id/sync", async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find((d) => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: "Checador no encontrado." });
+    }
+    if (!dev.ip) {
+      return res.status(400).json({ ok: false, error: "Configura la IP y puerto del checador." });
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    try {
+      const logs = await fetchZKTecoAttendanceLogs({
+        ip: dev.ip,
+        port: dev.port || 4370,
+        commKey: dev.commKey || 0,
+        timeoutMs: 15e3,
+        deviceId: dev.id,
+        deviceName: dev.name,
+        deviceSn: dev.serialNumber,
+        source: "tcp_direct"
+      });
+      const added = upsertBiometricPunches(store, logs);
+      dev.lastSeenAt = nowIso;
+      dev.lastSyncAt = nowIso;
+      dev.lastSyncCount = added;
+      dev.lastError = void 0;
+      dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + added;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: true,
+        readCount: logs.length,
+        addedCount: added,
+        device: dev
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Error descargando checadas por TCP.";
+      dev.lastError = msg;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.status(502).json({ ok: false, error: msg, device: dev });
+    }
+  });
+  app.post("/api/biometric/push", (req, res) => {
+    const store = readBiometricHub();
+    const incomingToken = String(req.headers["x-agent-token"] || req.body?.token || "").trim();
+    if (!incomingToken || incomingToken !== store.agentToken) {
+      return res.status(401).json({ ok: false, error: "Token de agente inv\xE1lido." });
+    }
+    const body = req.body || {};
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const devId = String(body.deviceId || "").trim();
+    const devIp = String(body.ip || "").trim();
+    const devName = String(body.deviceName || "").trim() || `Reloj LAN (${devIp || "local"})`;
+    let dev = store.devices.find(
+      (d) => devId && d.id === devId || devIp && d.ip === devIp && d.connectionMode === "local_agent"
+    );
+    if (body.error) {
+      if (dev) {
+        dev.lastError = String(body.error);
+        dev.updatedAt = nowIso;
+        writeBiometricHub(store);
+      }
+      return res.json({ ok: true, added: 0 });
+    }
+    const rawList = Array.isArray(body.punches) ? body.punches : [];
+    const normalized = [];
+    for (const item of rawList) {
+      const empId = normalizeBiometricEmpId(item?.employeeId);
+      const date = String(item?.date || "").trim();
+      const time = String(item?.time || "").trim();
+      if (!empId || !date || !time) continue;
+      normalized.push({
+        id: makeBiometricPunchId(empId, date, time),
+        employeeId: empId,
+        date,
+        time,
+        timestamp: String(item?.timestamp || `${date} ${time}:00`),
+        punchState: String(item?.punchState ?? "0"),
+        verifyMode: item?.verifyMode ? String(item.verifyMode) : void 0,
+        deviceId: dev?.id || devId || void 0,
+        deviceName: dev?.name || devName,
+        source: "local_agent",
+        receivedAt: nowIso
+      });
+    }
+    const added = upsertBiometricPunches(store, normalized);
+    if (dev) {
+      dev.lastSeenAt = nowIso;
+      dev.lastSyncAt = nowIso;
+      dev.lastSyncCount = added;
+      dev.lastError = void 0;
+      dev.totalPunchesReceived = (dev.totalPunchesReceived || 0) + added;
+      dev.updatedAt = nowIso;
+    }
+    writeBiometricHub(store);
+    return res.json({ ok: true, received: normalized.length, added });
+  });
+  app.get("/api/biometric/events", (req, res) => {
+    const startDate = String(req.query.startDate || "").trim() || void 0;
+    const endDate = String(req.query.endDate || "").trim() || void 0;
+    const store = readBiometricHub();
+    const converted = convertBiometricPunchesToEventsDB(store.punches, { startDate, endDate });
+    return res.json({
+      ok: true,
+      ...converted,
+      totalStoredPunches: store.punches.length
+    });
+  });
+  app.get("/api/biometric/agent-download", (req, res) => {
+    const store = readBiometricHub();
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https");
+    const host = String(req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000");
+    const serverUrl = `${proto}://${host}`;
+    const lanDevices = store.devices.filter((d) => d.connectionMode === "local_agent" && d.active && d.ip).map((d) => ({
+      id: d.id,
+      name: d.name,
+      ip: d.ip || "",
+      port: d.port || 4370,
+      commKey: d.commKey || 0
+    }));
+    const script = generateLocalSyncAgentScript({
+      serverUrl,
+      agentToken: store.agentToken,
+      devices: lanDevices.length > 0 ? lanDevices : [
+        {
+          id: "zk_lan_ejemplo",
+          name: "Ejemplo K40 Red Local (Edita esta IP)",
+          ip: "192.168.1.201",
+          port: 4370,
+          commKey: 0
+        }
+      ],
+      intervalMinutes: 10
+    });
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="cemenqtime-zk-agent.mjs"');
+    return res.send(script);
   });
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

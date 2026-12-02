@@ -1,0 +1,94 @@
+/**
+ * Tipos del Centro de Relojes Checadores Biométricos (ZKTeco ADMS / TCP / Agente Local).
+ */
+
+export type BiometricConnectionMode = 'adms' | 'tcp_direct' | 'local_agent';
+
+export type BiometricDeviceModel = 'K40' | 'MB360ID' | 'UA860' | 'ZKTeco (Otro)';
+
+export const BIOMETRIC_MODEL_OPTIONS: BiometricDeviceModel[] = [
+  'K40',
+  'MB360ID',
+  'UA860',
+  'ZKTeco (Otro)',
+];
+
+export const BIOMETRIC_MODE_LABELS: Record<
+  BiometricConnectionMode,
+  { label: string; short: string; description: string }
+> = {
+  adms: {
+    label: 'ADMS Nube (Tiempo Real)',
+    short: 'ADMS Nube',
+    description:
+      'El reloj envía cada checada automáticamente a tu servidor de Hostinger vía /iclock/cdata.',
+  },
+  tcp_direct: {
+    label: 'TCP Directo (IP Pública)',
+    short: 'TCP IP Pública',
+    description:
+      'Hostinger se conecta directamente al reloj por IP pública y puerto (ej. 4370) para descargar checadas.',
+  },
+  local_agent: {
+    label: 'Agente Red Local (K40 / LAN)',
+    short: 'Agente LAN',
+    description:
+      'Un script ligero en una PC de la red local lee los relojes por IP interna (192.168.x.x) y sube las checadas.',
+  },
+};
+
+export interface BiometricDevice {
+  id: string;
+  name: string;
+  location: string;
+  model: BiometricDeviceModel;
+  connectionMode: BiometricConnectionMode;
+  /** Número de serie del reloj (clave principal para identificar equipos ADMS) */
+  serialNumber?: string;
+  /** IP pública (tcp_direct) o IP local (local_agent) */
+  ip?: string;
+  /** Puerto TCP del reloj (por defecto 4370) */
+  port?: number;
+  /** Clave de comunicación del reloj (por defecto 0) */
+  commKey?: number;
+  active: boolean;
+  lastSeenAt?: string;
+  lastSyncAt?: string;
+  lastSyncCount?: number;
+  lastError?: string;
+  totalPunchesReceived?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BiometricPunchRecord {
+  /** Clave única de deduplicación: `${employeeId}|${date}|${time}` */
+  id: string;
+  /** ID de empleado normalizado a 5 dígitos (ej. "00615") */
+  employeeId: string;
+  /** Fecha YYYY-MM-DD */
+  date: string;
+  /** Hora HH:MM (24h) */
+  time: string;
+  /** Timestamp completo YYYY-MM-DD HH:MM:SS */
+  timestamp: string;
+  /** Estado reportado por ZKTeco: 0=Entrada, 1=Salida, 2=Salida Descanso, 3=Regreso, 4=TE Entrada, 5=TE Salida */
+  punchState: string;
+  /** Modo de verificación ZKTeco: 1=Huella, 4=Tarjeta, 15=Rostro, etc. */
+  verifyMode?: string;
+  deviceSn?: string;
+  deviceId?: string;
+  deviceName?: string;
+  source: BiometricConnectionMode;
+  receivedAt: string;
+}
+
+export interface BiometricHubStatusResponse {
+  ok: boolean;
+  devices: BiometricDevice[];
+  agentToken: string;
+  totalPunches: number;
+  lastPunchAt?: string;
+  dateRange?: { minDate: string; maxDate: string } | null;
+  recentPunches: BiometricPunchRecord[];
+}

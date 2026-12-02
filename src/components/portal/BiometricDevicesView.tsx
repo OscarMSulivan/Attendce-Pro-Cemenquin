@@ -1,0 +1,997 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Cloud,
+  Copy,
+  Cpu,
+  Download,
+  Edit3,
+  Globe,
+  HardDrive,
+  HelpCircle,
+  Play,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { EventsDB } from '../../types/attendance';
+import {
+  BIOMETRIC_MODEL_OPTIONS,
+  BIOMETRIC_MODE_LABELS,
+  type BiometricConnectionMode,
+  type BiometricDevice,
+  type BiometricDeviceModel,
+  type BiometricHubStatusResponse,
+  type BiometricPunchRecord,
+} from '../../types/biometric';
+
+interface BiometricDevicesViewProps {
+  selectedWeek: string;
+  currentWeekNumber: number;
+  onImportBiometricEvents: (
+    eventsDB: EventsDB,
+    meta: { matchedCount: number; employeesCount: number; rangeLabel: string }
+  ) => void;
+  onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+function isDeviceRecentlyOnline(dev: BiometricDevice): boolean {
+  if (!dev.lastSeenAt) return false;
+  const diffMs = Date.now() - new Date(dev.lastSeenAt).getTime();
+  return Number.isFinite(diffMs) && diffMs <= 30 * 60 * 1000;
+}
+
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return 'Sin conexión aún';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (diffMin < 1) return 'Hace unos segundos';
+  if (diffMin < 60) return `Hace ${diffMin} min`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Hace ${diffHr} h`;
+  return d.toLocaleString('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
+  selectedWeek,
+  currentWeekNumber,
+  onImportBiometricEvents,
+  onShowToast,
+}) => {
+  const [status, setStatus] = useState<BiometricHubStatusResponse | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+  const [isImportingWeek, setIsImportingWeek] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [guideTab, setGuideTab] = useState<'adms' | 'agent'>('adms');
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  // Modal Alta / Edición de Reloj
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [location, setLocation] = useState('');
+  const [model, setModel] = useState<BiometricDeviceModel>('MB360ID');
+  const [connectionMode, setConnectionMode] = useState<BiometricConnectionMode>('adms');
+  const [serialNumber, setSerialNumber] = useState('');
+  const [ip, setIp] = useState('');
+  const [port, setPort] = useState('4370');
+  const [commKey, setCommKey] = useState('0');
+
+  const fetchStatus = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
+    try {
+      const res = await fetch('/api/biometric/status');
+      if (!res.ok) throw new Error('No se pudo consultar el servidor de checadores.');
+      const data: BiometricHubStatusResponse = await res.json();
+      if (data.ok) {
+        setStatus(data);
+      }
+    } catch (err) {
+      if (!silent) {
+        onShowToast?.(
+          err instanceof Error ? err.message : 'Error cargando checadores.',
+          'error'
+        );
+      }
+    } finally {
+      if (!silent) setIsLoading(false);
+    }
+  }, [onShowToast]);
+
+  useEffect(() => {
+    fetchStatus();
+    const interval = setInterval(() => fetchStatus(true), 15000);
+    return () => clearInterval(interval);
+  }, [fetchStatus]);
+
+  const devices = status?.devices || [];
+  const recentPunches = status?.recentPunches || [];
+
+  const onlineCount = useMemo(
+    () => devices.filter(d => d.active && isDeviceRecentlyOnline(d)).length,
+    [devices]
+  );
+
+  const [weekStart, weekEnd] = useMemo(() => {
+    const parts = (selectedWeek || '').split('|');
+    return [parts[0] || '', parts[1] || ''];
+  }, [selectedWeek]);
+
+  const serverHost =
+    typeof window !== 'undefined' ? window.location.hostname : 'tu-dominio.com';
+
+  const handleCopy = (text: string, label: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedText(label);
+    setTimeout(() => setCopiedText(null), 2000);
+  };
+
+  const openNewModal = () => {
+    setEditingId(null);
+    setName('');
+    setLocation('');
+    setModel('MB360ID');
+    setConnectionMode('adms');
+    setSerialNumber('');
+    setIp('');
+    setPort('4370');
+    setCommKey('0');
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (dev: BiometricDevice) => {
+    setEditingId(dev.id);
+    setName(dev.name);
+    setLocation(dev.location || '');
+    setModel(dev.model || 'K40');
+    setConnectionMode(dev.connectionMode || 'adms');
+    setSerialNumber(dev.serialNumber || '');
+    setIp(dev.ip || '');
+    setPort(String(dev.port || 4370));
+    setCommKey(String(dev.commKey ?? 0));
+    setIsModalOpen(true);
+  };
+
+  const handleSaveDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      onShowToast?.('Ingresa un nombre para identificar el reloj.', 'error');
+      return;
+    }
+    if ((connectionMode === 'tcp_direct' || connectionMode === 'local_agent') && !ip.trim()) {
+      onShowToast?.('Ingresa la dirección IP del reloj checador.', 'error');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/biometric/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editingId || undefined,
+          name: name.trim(),
+          location: location.trim() || 'Planta Principal',
+          model,
+          connectionMode,
+          serialNumber: serialNumber.trim().toUpperCase() || undefined,
+          ip: ip.trim() || undefined,
+          port: Number(port) || 4370,
+          commKey: Number(commKey) || 0,
+          active: true,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'No se pudo guardar el reloj.');
+      onShowToast?.(`Reloj "${name.trim()}" guardado correctamente.`, 'success');
+      setIsModalOpen(false);
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error guardando reloj.',
+        'error'
+      );
+    }
+  };
+
+  const handleDeleteDevice = async (dev: BiometricDevice) => {
+    if (!window.confirm(`¿Eliminar el checador "${dev.name}" del centro de monitoreo?`)) return;
+    try {
+      const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Error al eliminar');
+      onShowToast?.(`Reloj "${dev.name}" eliminado.`, 'info');
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error al eliminar reloj.',
+        'error'
+      );
+    }
+  };
+
+  const handleTestTcp = async (dev: BiometricDevice) => {
+    setBusyDeviceId(dev.id);
+    try {
+      const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}/test`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onShowToast?.(data.message || 'Conexión TCP exitosa.', 'success');
+      } else {
+        onShowToast?.(data.message || data.error || 'No se pudo conectar al reloj.', 'error');
+      }
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error probando conexión.',
+        'error'
+      );
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleSyncTcpNow = async (dev: BiometricDevice) => {
+    setBusyDeviceId(dev.id);
+    try {
+      const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}/sync`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onShowToast?.(
+          `${dev.name}: ${data.readCount} checadas leídas (${data.addedCount} nuevas guardadas).`,
+          'success'
+        );
+      } else {
+        onShowToast?.(data.error || 'No se pudieron descargar las checadas.', 'error');
+      }
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error sincronizando reloj.',
+        'error'
+      );
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleImportToPayroll = async (fullHistory = false) => {
+    setIsImportingWeek(true);
+    try {
+      const qs =
+        !fullHistory && weekStart && weekEnd
+          ? `?startDate=${encodeURIComponent(weekStart)}&endDate=${encodeURIComponent(weekEnd)}`
+          : '';
+      const res = await fetch(`/api/biometric/events${qs}`);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'No se pudieron obtener checadas.');
+
+      if (!data.matchedCount) {
+        onShowToast?.(
+          fullHistory
+            ? 'Aún no hay checadas descargadas en el Centro Biométrico.'
+            : `No hay checadas biométricas para la Semana ${currentWeekNumber} (${weekStart} al ${weekEnd}).`,
+          'info'
+        );
+        return;
+      }
+
+      onImportBiometricEvents(data.eventsDB, {
+        matchedCount: data.matchedCount,
+        employeesCount: data.employeesCount,
+        rangeLabel: fullHistory
+          ? 'Histórico completo'
+          : `Semana ${currentWeekNumber} (${weekStart} al ${weekEnd})`,
+      });
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error importando checadas a nómina.',
+        'error'
+      );
+    } finally {
+      setIsImportingWeek(false);
+    }
+  };
+
+  const nginxSnippet = `# Permitir ZKTeco ADMS por HTTP (puerto 80) sin forzar redirección HTTPS:
+location /iclock/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}`;
+
+  const renderModeBadge = (mode: BiometricConnectionMode) => {
+    if (mode === 'adms') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          <Cloud className="w-3 h-3" />
+          ADMS Nube
+        </span>
+      );
+    }
+    if (mode === 'tcp_direct') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+          <Globe className="w-3 h-3" />
+          TCP IP Pública
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+        <HardDrive className="w-3 h-3" />
+        Agente LAN
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Banner superior */}
+      <div className="ground-inverse rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0B0F17] via-[#111827] to-[#0D131F] border border-slate-800/80 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.35)] relative overflow-hidden text-white">
+        <div className="absolute -right-20 -top-20 w-80 h-80 rounded-full bg-sky-400/15 blur-[100px] pointer-events-none" />
+        <div className="absolute -left-20 -bottom-20 w-80 h-80 rounded-full bg-emerald-400/15 blur-[100px] pointer-events-none" />
+
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-2 max-w-3xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-3 py-1 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5" />
+                CemenQtime Biometric Hub · ZKTeco Directo
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-mono text-slate-300">
+                ADMS Nube · TCP IP Pública · Agente LAN
+              </span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              Centro de Relojes Checadores
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300/85 leading-relaxed">
+              Conecta tus checadores <strong>ZKTeco (K40, MB360ID, UA860)</strong> directamente a CemenQtime sin intermediarios como Tempo Control. Recibe checadas en tiempo real por ADMS, descárgalas por IP pública o usa el Agente ligero para redes locales.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleImportToPayroll(false)}
+              disabled={isImportingWeek || (status?.totalPunches || 0) === 0}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0B0F17] text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 shadow-lg"
+            >
+              <Zap className="w-4 h-4" />
+              {isImportingWeek
+                ? 'Cargando a Nómina...'
+                : `Cargar a Nómina (Sem ${currentWeekNumber})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={openNewModal}
+              className="px-4 py-2.5 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Agregar Checador
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowGuide(prev => !prev)}
+              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <HelpCircle className="w-4 h-4 text-sky-300" />
+              {showGuide ? 'Ocultar Guía' : 'Guía ADMS / Agente'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl p-4">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#87888C]">
+            Relojes Registrados
+          </span>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-2xl font-extrabold text-white tabular-nums">
+              {devices.length}
+            </span>
+            <Server className="w-5 h-5 text-sky-400" />
+          </div>
+        </div>
+        <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl p-4">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#87888C]">
+            En Línea (30 min)
+          </span>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-2xl font-extrabold text-emerald-400 tabular-nums">
+              {onlineCount}
+            </span>
+            <Wifi className="w-5 h-5 text-emerald-400" />
+          </div>
+        </div>
+        <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl p-4">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#87888C]">
+            Checadas Guardadas
+          </span>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-2xl font-extrabold text-[#A9DFD8] tabular-nums">
+              {(status?.totalPunches || 0).toLocaleString('es-MX')}
+            </span>
+            <Activity className="w-5 h-5 text-[#A9DFD8]" />
+          </div>
+        </div>
+        <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl p-4">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#87888C]">
+            Última Checada
+          </span>
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <span className="text-sm font-extrabold text-white font-mono truncate">
+              {status?.lastPunchAt || 'Esperando...'}
+            </span>
+            <Clock className="w-5 h-5 text-amber-400 shrink-0" />
+          </div>
+        </div>
+      </div>
+
+      {/* Guía de Configuración ADMS y Agente Local */}
+      {showGuide && (
+        <div className="bg-[#21222D] border border-sky-500/30 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center bg-[#171821] p-1 rounded-xl border border-white/[0.08] gap-1">
+              <button
+                type="button"
+                onClick={() => setGuideTab('adms')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  guideTab === 'adms'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : 'text-[#87888C] hover:text-white'
+                }`}
+              >
+                1. Relojes con ADMS (MB360ID / UA860)
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideTab('agent')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  guideTab === 'agent'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    : 'text-[#87888C] hover:text-white'
+                }`}
+              >
+                2. Relojes en Red Local (K40 sin ADMS)
+              </button>
+            </div>
+
+            <a
+              href="/api/biometric/agent-download"
+              download="cemenqtime-zk-agent.mjs"
+              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#171821] text-xs font-extrabold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Descargar Agente Preconfigurado (.mjs)
+            </a>
+          </div>
+
+          {guideTab === 'adms' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs text-slate-300">
+              <div className="bg-[#171821] border border-white/[0.07] rounded-xl p-4 space-y-2.5">
+                <h3 className="font-extrabold text-emerald-300">
+                  En el menú del reloj ZKTeco (MB360ID / UA860):
+                </h3>
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
+                  <li>
+                    Entra a <strong>Menú → Comunicación (Red) → Servidor en la Nube (ADMS)</strong>.
+                  </li>
+                  <li>
+                    Activa <strong>Habilitar nombre de dominio</strong> (si usas dominio) o escribe la IP de tu VPS Hostinger:
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="px-2.5 py-1 rounded bg-[#21222D] text-[#A9DFD8] font-mono font-bold">
+                        {serverHost}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(serverHost, 'host')}
+                        className="text-[11px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedText === 'host' ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
+                  </li>
+                  <li>
+                    <strong>Puerto del servidor:</strong> <code className="text-white font-mono">80</code> (y <strong>HTTPS desactivado</strong> para modelos MB360ID/UA860).
+                  </li>
+                  <li>
+                    Guarda y espera 15 segundos: el reloj aparecerá <strong>automáticamente</strong> en tu lista de abajo con su Número de Serie.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="bg-[#171821] border border-white/[0.07] rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-sky-300">
+                    Regla Nginx en Hostinger (solo una vez):
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(nginxSnippet, 'nginx')}
+                    className="text-[11px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedText === 'nginx' ? 'Copiado' : 'Copiar bloque'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#87888C]">
+                  Agrégalo dentro del bloque <code className="text-slate-200">server {'{ listen 80; ... }'}</code> de Nginx para que los relojes puedan enviar a <code className="text-emerald-300">/iclock/</code> por HTTP mientras tu portal sigue en HTTPS:
+                </p>
+                <pre className="p-2.5 rounded-lg bg-[#0B0F17] text-[11px] font-mono text-emerald-300 overflow-x-auto">
+                  {nginxSnippet}
+                </pre>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#171821] border border-white/[0.07] rounded-xl p-4 space-y-3 text-xs text-slate-300">
+              <h3 className="font-extrabold text-amber-300">
+                Pasos para sincronizar los K40 de tu red local (sin abrir puertos):
+              </h3>
+              <ol className="list-decimal list-inside space-y-1.5">
+                <li>
+                  Registra abajo cada reloj K40 con modo <strong>Agente Red Local (K40 / LAN)</strong> y su IP interna (ej. <code className="text-white font-mono">192.168.1.201</code>, puerto <code className="text-white font-mono">4370</code>).
+                </li>
+                <li>
+                  Haz clic en <strong>"Descargar Agente Preconfigurado (.mjs)"</strong> — el archivo ya incluye tu servidor, tu token seguro y la lista de tus relojes LAN.
+                </li>
+                <li>
+                  En una PC de esa red local (con Node.js 18+ instalado), ejecuta:
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="px-2.5 py-1 rounded bg-[#21222D] text-amber-300 font-mono font-bold">
+                      node cemenqtime-zk-agent.mjs
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('node cemenqtime-zk-agent.mjs', 'cmd')}
+                      className="text-[11px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      {copiedText === 'cmd' ? 'Copiado' : 'Copiar'}
+                    </button>
+                  </div>
+                </li>
+                <li>
+                  El agente descargará las checadas cada 10 minutos automáticamente y las enviará cifradas por HTTPS a CemenQtime.
+                </li>
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tarjetas de Relojes Checadores */}
+      <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-extrabold text-white">
+              Relojes Checadores Configurados ({devices.length})
+            </h2>
+            <p className="text-xs text-[#87888C]">
+              Los relojes ADMS aparecen automáticamente al conectarse; los TCP (IP pública) y LAN se agregan manualmente.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {(status?.totalPunches || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => handleImportToPayroll(true)}
+                disabled={isImportingWeek}
+                className="px-3 py-1.5 rounded-lg bg-[#171821] hover:bg-white/[0.06] border border-white/[0.08] text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Cargar Histórico Completo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fetchStatus()}
+              disabled={isLoading}
+              className="px-3 py-1.5 rounded-lg bg-[#171821] hover:bg-white/[0.06] border border-white/[0.08] text-xs font-bold text-[#A9DFD8] flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              Actualizar
+            </button>
+          </div>
+        </div>
+
+        {devices.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-white/15 bg-[#171821]/60 p-8 text-center space-y-2">
+            <Cpu className="w-8 h-8 text-slate-500 mx-auto" />
+            <p className="text-sm font-bold text-slate-200">
+              Aún no hay relojes checadores registrados
+            </p>
+            <p className="text-xs text-[#87888C] max-w-md mx-auto">
+              Haz clic en <strong>"Agregar Checador"</strong> para registrar tus K40, MB360ID o UA860 (o apunta un reloj ADMS a tu servidor para detección automática).
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {devices.map(dev => {
+              const online = isDeviceRecentlyOnline(dev);
+              const isBusy = busyDeviceId === dev.id;
+              return (
+                <div
+                  key={dev.id}
+                  className="rounded-xl border border-white/[0.08] bg-[#171821] p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                          {renderModeBadge(dev.connectionMode)}
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/[0.06] text-slate-300">
+                            {dev.model}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-extrabold text-white truncate">{dev.name}</h3>
+                        <p className="text-[11px] text-[#87888C] truncate">{dev.location}</p>
+                      </div>
+
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          online
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-slate-700/40 text-slate-400 border-slate-600/40'
+                        }`}
+                      >
+                        {online ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                        {online ? 'En línea' : 'Sin señal'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-[#21222D]/70 rounded-lg p-2.5">
+                      <div>
+                        <span className="block text-[10px] text-[#87888C]">
+                          {dev.connectionMode === 'adms' ? 'No. Serie (SN)' : 'IP : Puerto'}
+                        </span>
+                        <span className="font-mono font-bold text-slate-200 truncate block">
+                          {dev.connectionMode === 'adms'
+                            ? dev.serialNumber || 'Auto-detectar'
+                            : `${dev.ip || '—'}:${dev.port || 4370}`}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-[#87888C]">Checadas</span>
+                        <span className="font-mono font-bold text-[#A9DFD8] tabular-nums">
+                          {(dev.totalPunchesReceived || 0).toLocaleString('es-MX')}
+                        </span>
+                      </div>
+                      <div className="col-span-2 pt-1 border-t border-white/[0.05] flex items-center justify-between text-[10px] text-[#87888C]">
+                        <span>Última señal:</span>
+                        <span className="text-slate-300 font-semibold">
+                          {formatRelativeTime(dev.lastSeenAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {dev.lastError && (
+                      <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span className="line-clamp-2">{dev.lastError}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                    <div className="flex items-center gap-1.5">
+                      {dev.connectionMode === 'tcp_direct' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleTestTcp(dev)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#21222D] hover:bg-white/10 text-[11px] font-bold text-sky-300 border border-sky-500/30 cursor-pointer disabled:opacity-40"
+                          >
+                            Probar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSyncTcpNow(dev)}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                          >
+                            <Play className="w-3 h-3" />
+                            {isBusy ? 'Leyendo...' : 'Sincronizar'}
+                          </button>
+                        </>
+                      )}
+                      {dev.connectionMode === 'adms' && (
+                        <span className="text-[11px] text-emerald-300/80 flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Automático
+                        </span>
+                      )}
+                      {dev.connectionMode === 'local_agent' && (
+                        <span className="text-[11px] text-amber-300/80 flex items-center gap-1">
+                          <HardDrive className="w-3.5 h-3.5" />
+                          Vía Agente LAN
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(dev)}
+                        className="p-1.5 rounded-lg bg-[#21222D] hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+                        title="Editar reloj"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDevice(dev)}
+                        className="p-1.5 rounded-lg bg-[#21222D] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                        title="Eliminar reloj"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Tabla de Últimas Checadas Recibidas */}
+      <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-extrabold text-white">
+              Últimas Checadas Recibidas ({recentPunches.length})
+            </h2>
+            <p className="text-xs text-[#87888C]">
+              Monitor en tiempo real de las checadas recibidas desde tus relojes ZKTeco.
+            </p>
+          </div>
+          {status?.dateRange && (
+            <span className="text-[11px] font-mono text-slate-300 bg-[#171821] px-2.5 py-1 rounded-lg border border-white/[0.07]">
+              Rango: {status.dateRange.minDate} → {status.dateRange.maxDate}
+            </span>
+          )}
+        </div>
+
+        {recentPunches.length === 0 ? (
+          <p className="text-xs text-[#87888C] py-6 text-center">
+            Todavía no han llegado checadas. En cuanto un reloj ADMS envíe o sincronices un reloj TCP/LAN, aparecerán aquí al instante.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-white/[0.07] max-h-80 overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-[#171821] border-b border-white/[0.07] text-[11px] uppercase tracking-wider text-[#87888C]">
+                <tr>
+                  <th className="py-2.5 px-3 font-bold">ID Empleado</th>
+                  <th className="py-2.5 px-3 font-bold">Fecha</th>
+                  <th className="py-2.5 px-3 font-bold">Hora</th>
+                  <th className="py-2.5 px-3 font-bold">Tipo</th>
+                  <th className="py-2.5 px-3 font-bold">Reloj</th>
+                  <th className="py-2.5 px-3 font-bold">Canal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {recentPunches.map((p: BiometricPunchRecord) => (
+                  <tr key={p.id} className="hover:bg-white/[0.02]">
+                    <td className="py-2 px-3 font-mono font-bold text-[#A9DFD8] tabular-nums">
+                      #{p.employeeId}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-slate-200 tabular-nums">{p.date}</td>
+                    <td className="py-2 px-3 font-mono font-bold text-white tabular-nums">
+                      {p.time}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className="px-2 py-0.5 rounded bg-white/[0.06] text-[10px] font-bold text-slate-200">
+                        {p.punchState === '1' || p.punchState === '5' ? 'Salida' : 'Entrada'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-slate-300">
+                      {p.deviceName || p.deviceSn || 'ZKTeco'}
+                    </td>
+                    <td className="py-2 px-3">{renderModeBadge(p.source)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Modal Alta / Edición de Reloj */}
+      {isModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl bg-[#21222D] border border-white/15 p-6 shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <h3 className="text-base font-extrabold text-white">
+                {editingId ? 'Editar Reloj Checador' : 'Registrar Reloj Checador ZKTeco'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="p-1.5 text-[#87888C] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDevice} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Nombre del Reloj *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={e => setName(e.target.value)}
+                    placeholder="Ej. Caseta Norte / Planta 2"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Ubicación / Sucursal
+                  </label>
+                  <input
+                    type="text"
+                    value={location}
+                    onChange={e => setLocation(e.target.value)}
+                    placeholder="Ej. Planta Concretos"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Modelo ZKTeco
+                  </label>
+                  <select
+                    value={model}
+                    onChange={e => setModel(e.target.value as BiometricDeviceModel)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  >
+                    {BIOMETRIC_MODEL_OPTIONS.map(m => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Modo de Conexión
+                  </label>
+                  <select
+                    value={connectionMode}
+                    onChange={e => setConnectionMode(e.target.value as BiometricConnectionMode)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  >
+                    {(Object.keys(BIOMETRIC_MODE_LABELS) as BiometricConnectionMode[]).map(k => (
+                      <option key={k} value={k}>
+                        {BIOMETRIC_MODE_LABELS[k].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400 bg-[#171821] border border-white/[0.06] rounded-xl px-3 py-2">
+                {BIOMETRIC_MODE_LABELS[connectionMode].description}
+              </p>
+
+              {connectionMode === 'adms' ? (
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-emerald-300 block mb-1">
+                    Número de Serie del Reloj (SN)
+                  </label>
+                  <input
+                    type="text"
+                    value={serialNumber}
+                    onChange={e => setSerialNumber(e.target.value)}
+                    placeholder="Ej. CN1234567890 (lo ves en Menú → Info del Sistema)"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-emerald-500/30 text-xs font-mono text-white"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-1">
+                    <label className="text-[11px] font-bold uppercase text-sky-300 block mb-1">
+                      {connectionMode === 'tcp_direct' ? 'IP Pública / DDNS *' : 'IP Local LAN *'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={ip}
+                      onChange={e => setIp(e.target.value)}
+                      placeholder={
+                        connectionMode === 'tcp_direct' ? '189.201.x.x' : '192.168.1.201'
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-sky-500/30 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                      Puerto TCP
+                    </label>
+                    <input
+                      type="number"
+                      value={port}
+                      onChange={e => setPort(e.target.value)}
+                      placeholder="4370"
+                      className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                      CommKey (Clave)
+                    </label>
+                    <input
+                      type="number"
+                      value={commKey}
+                      onChange={e => setCommKey(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-[#171821] text-xs font-bold text-[#87888C] hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold cursor-pointer"
+                >
+                  Guardar Checador
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

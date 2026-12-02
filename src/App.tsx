@@ -94,6 +94,9 @@ const EmployeesDirectoryView = React.lazy(() =>
 const DepartmentsCatalogView = React.lazy(() =>
   import('./components/portal/DepartmentsCatalogView').then(m => ({ default: m.DepartmentsCatalogView }))
 );
+const BiometricDevicesView = React.lazy(() =>
+  import('./components/portal/BiometricDevicesView').then(m => ({ default: m.BiometricDevicesView }))
+);
 const ContpaqiExportView = React.lazy(() =>
   import('./components/portal/ContpaqiExportView').then(m => ({ default: m.ContpaqiExportView }))
 );
@@ -1511,6 +1514,7 @@ export default function App() {
       trabajar_listas: `Trabajando lista ${selectedSupervisor || currentUser.supervisorName || 'asignada'}`,
       empleados: 'Consultando Padrón Multi-Empresa y Listas',
       departamentos: 'Gestionando Catálogo de Departamentos y Gerencias',
+      checadores: 'Administrando Relojes Checadores ZKTeco',
       semaforo: 'Auditando Semáforo de Liberación RH',
       incidencias: 'Revisando Bandeja de Incidencias',
       evaluaciones: 'Gestionando Evaluaciones Anuales',
@@ -5509,6 +5513,79 @@ export default function App() {
                         ? () => setPortalTab('usuarios')
                         : undefined
                     }
+                    onShowToast={(msg, type = 'info') => showToast(msg, type)}
+                  />
+                )}
+
+              {/* MÓDULO DE CENTRO DE RELOJES CHECADORES ZKTECO */}
+              {portalTab === 'checadores' &&
+                (userHasModuleAccess(currentUser, 'checadores') ||
+                  userHasModuleAccess(currentUser, 'nomina')) && (
+                  <BiometricDevicesView
+                    selectedWeek={selectedWeek}
+                    currentWeekNumber={currentWeekNumber}
+                    onImportBiometricEvents={(incomingEventsDB, meta) => {
+                      const merged: EventsDB = { ...eventosDB };
+                      Object.entries(incomingEventsDB).forEach(([empId, datesMap]) => {
+                        const prevEmp = merged[empId] ? { ...merged[empId] } : {};
+                        Object.entries(datesMap).forEach(([isoDate, dayStore]) => {
+                          const existingDay = prevEmp[isoDate];
+                          if (!existingDay) {
+                            prevEmp[isoDate] = dayStore;
+                          } else {
+                            const existingHours = new Set(
+                              (existingDay.registrosCrudos || []).map(r => r.hora)
+                            );
+                            const newCrudos = (dayStore.registrosCrudos || []).filter(
+                              r => !existingHours.has(r.hora)
+                            );
+                            const mergedCrudos = [
+                              ...(existingDay.registrosCrudos || []),
+                              ...newCrudos,
+                            ].sort((a, b) => a.hora.localeCompare(b.hora));
+                            const mergedEntradas = { ...(existingDay.entradas || {}) };
+                            const mergedSalidas = { ...(existingDay.salidas || {}) };
+                            newCrudos.forEach(item => {
+                              if (item.codigo === 'SNT') {
+                                mergedSalidas.SNT = [...(mergedSalidas.SNT || []), item.hora];
+                              } else {
+                                mergedEntradas.ENT = [...(mergedEntradas.ENT || []), item.hora];
+                              }
+                            });
+                            prevEmp[isoDate] = {
+                              ...existingDay,
+                              entradas: mergedEntradas,
+                              salidas: mergedSalidas,
+                              registrosCrudos: mergedCrudos,
+                              todas: Array.from(
+                                new Set([...(existingDay.todas || []), ...(dayStore.todas || [])])
+                              ).sort((a, b) => a.localeCompare(b)),
+                            };
+                          }
+                        });
+                        merged[empId] = prevEmp;
+                      });
+
+                      const reconsolidado = consolidarEventosConHorarios(
+                        merged,
+                        empleadosDB,
+                        horarios,
+                        {
+                          modoLectura: config.modoLectura,
+                          minutosRebote: config.minutosRebote,
+                        }
+                      );
+                      setEventosDB(reconsolidado);
+                      PortalService.pushToServer({ eventosDB: reconsolidado });
+                      showToast(
+                        `${meta.matchedCount} checadas de ${meta.employeesCount} colaborador(es) cargadas directo desde ZKTeco (${meta.rangeLabel}).`,
+                        'success'
+                      );
+                      if (userHasModuleAccess(currentUser, 'nomina')) {
+                        setDispersionMode('new');
+                        setPortalTab('nomina');
+                      }
+                    }}
                     onShowToast={(msg, type = 'info') => showToast(msg, type)}
                   />
                 )}

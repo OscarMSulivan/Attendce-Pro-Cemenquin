@@ -30,6 +30,7 @@ import {
   X,
   Award,
   Building2,
+  Cpu,
 } from 'lucide-react';
 import { UserRole, PortalUser, PortalModule, userHasModuleAccess, userHasAnyAdminPanelAccess } from '../types/portal';
 
@@ -164,6 +165,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       isActive: activeTab === 'departamentos',
       badge: 0,
       show: checkAccess('departamentos') || checkAccess('empleados'),
+    },
+    {
+      id: 'checadores',
+      label: 'Relojes Checadores',
+      icon: Cpu,
+      onClick: () => handleAction(() => onTabChange('checadores')),
+      isActive: activeTab === 'checadores',
+      badge: 0,
+      show: checkAccess('checadores') || checkAccess('nomina'),
     },
     {
       id: 'semaforo',

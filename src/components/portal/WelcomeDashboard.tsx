@@ -22,6 +22,7 @@ import {
   TrendingUp,
   Award,
   Building2,
+  Cpu,
 } from 'lucide-react';
 import {
   PortalUser,
@@ -669,6 +670,31 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
               </div>
               <div className="flex items-center text-xs font-bold text-emerald-300 mt-4 pt-3 border-t border-white/[0.05]">
                 <span>Abrir Catálogo</span>
+                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
+              </div>
+            </div>
+          )}
+
+          {/* Módulo: Centro de Relojes Checadores ZKTeco */}
+          {(userHasModuleAccess(currentUser, 'checadores') ||
+            userHasModuleAccess(currentUser, 'nomina')) && (
+            <div
+              onClick={() => onNavigateTab('checadores')}
+              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-sky-400/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
+            >
+              <div>
+                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-300 mb-3.5 group-hover:scale-105 transition-transform">
+                  <Cpu className="w-5 h-5" />
+                </div>
+                <h4 className="text-sm font-extrabold text-white group-hover:text-sky-300 transition-colors">
+                  Relojes Checadores (ZKTeco)
+                </h4>
+                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
+                  Conecta tus checadores ZKTeco por ADMS, IP pública o Agente LAN y carga las checadas directo a nómina.
+                </p>
+              </div>
+              <div className="flex items-center text-xs font-bold text-sky-300 mt-4 pt-3 border-t border-white/[0.05]">
+                <span>Abrir Checadores</span>
                 <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
               </div>
             </div>
