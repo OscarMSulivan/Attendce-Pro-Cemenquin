@@ -41,7 +41,7 @@ export const DEFAULT_USERS: PortalUser[] = [
     id: 'user_admin',
     name: 'Administrador General',
     username: 'admin',
-    password: 'admin123',
+    password: '',
     email: 'admin@empresa.com',
     role: 'admin',
     active: true,
@@ -51,7 +51,7 @@ export const DEFAULT_USERS: PortalUser[] = [
     id: 'user_rh',
     name: 'Lic. Mariana Morales (RH / Nóminas)',
     username: 'rh',
-    password: 'rh123',
+    password: '',
     email: 'rh@empresa.com',
     role: 'rh',
     active: true,
@@ -61,7 +61,7 @@ export const DEFAULT_USERS: PortalUser[] = [
     id: 'user_sup_oscar',
     name: 'Óscar Valenzuela (Supervisor)',
     username: '00615',
-    password: '00615',
+    password: '',
     email: 'oscar.valenzuela@empresa.com',
     role: 'supervisor',
     employeeId: '00615',
@@ -74,7 +74,7 @@ export const DEFAULT_USERS: PortalUser[] = [
     id: 'user_sup_eudis',
     name: 'Eudis Zenon (Supervisor)',
     username: '00053',
-    password: '00053',
+    password: '',
     email: 'eudis.zenon@empresa.com',
     role: 'supervisor',
     employeeId: '00053',
@@ -701,6 +701,63 @@ export class PortalService {
     });
 
     return matchedUser || null;
+  }
+
+  /**
+   * Inicia sesión en el servidor Express (/api/auth/login) para emitir cookie HttpOnly firmada.
+   */
+  static async loginWithServer(
+    identifier: string,
+    passwordInput: string
+  ): Promise<{ ok: boolean; user?: PortalUser; error?: string }> {
+    if (typeof window === 'undefined' || window.location.protocol === 'file:') {
+      return { ok: false, error: 'Servidor de autenticación no disponible en modo archivo local.' };
+    }
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password: passwordInput }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.user) {
+        return {
+          ok: false,
+          error: data?.error || 'Usuario, número de empleado o contraseña incorrectos.',
+        };
+      }
+      return { ok: true, user: this.normalizeUserRecord(data.user) };
+    } catch {
+      return { ok: false, error: 'No se pudo conectar con el servidor de CemenQtime.' };
+    }
+  }
+
+  /**
+   * Verifica contra el servidor (/api/auth/me) si la cookie HttpOnly de sesión sigue vigente.
+   */
+  static async checkServerSession(): Promise<{ authenticated: boolean; user?: PortalUser } | null> {
+    if (typeof window === 'undefined' || window.location.protocol === 'file:') return null;
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data?.ok) return null;
+      return {
+        authenticated: Boolean(data.authenticated),
+        user: data.user ? this.normalizeUserRecord(data.user) : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  static async logoutFromServer(): Promise<void> {
+    if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    }
   }
 
   static isSessionAuthenticated(): boolean {

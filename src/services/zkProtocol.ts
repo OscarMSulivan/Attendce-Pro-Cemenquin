@@ -4,6 +4,7 @@
  */
 
 import net from 'node:net';
+import dgram from 'node:dgram';
 import type { BiometricConnectionMode, BiometricPunchRecord } from '../types/biometric';
 import type { EventsDB, RawPunchItem } from '../types/attendance';
 
@@ -58,9 +59,9 @@ export function computeZkChecksum(buf: Buffer): number {
 }
 
 /**
- * Construye un paquete TCP ZKTeco completo (8 bytes header TCP + 8 bytes header ZK + payload).
+ * Construye un paquete UDP ZKTeco (8 bytes header ZK + payload, sin cabecera TCP).
  */
-export function buildZkTcpPacket(
+export function buildZkUdpPacket(
   command: number,
   sessionId: number,
   replyId: number,
@@ -76,7 +77,19 @@ export function buildZkTcpPacket(
   }
   const checksum = computeZkChecksum(zkPayload);
   zkPayload.writeUInt16LE(checksum, 2);
+  return zkPayload;
+}
 
+/**
+ * Construye un paquete TCP ZKTeco completo (8 bytes header TCP + 8 bytes header ZK + payload).
+ */
+export function buildZkTcpPacket(
+  command: number,
+  sessionId: number,
+  replyId: number,
+  data: Buffer = Buffer.alloc(0)
+): Buffer {
+  const zkPayload = buildZkUdpPacket(command, sessionId, replyId, data);
   const tcpHeader = Buffer.alloc(8);
   TCP_MAGIC.copy(tcpHeader, 0);
   tcpHeader.writeUInt32LE(zkPayload.length, 4);
@@ -569,6 +582,172 @@ class ZkTcpSession {
   }
 }
 
+interface ZkSessionTransport {
+  readonly transport: 'TCP' | 'UDP';
+  connect(): Promise<void>;
+  sendCommand(command: number, data?: Buffer): Promise<ZkParsedReply>;
+  receiveChunkedData(expectedTotalBytes: number): Promise<Buffer>;
+  close(): void;
+}
+
+class ZkUdpSession implements ZkSessionTransport {
+  readonly transport = 'UDP' as const;
+  private socket: dgram.Socket;
+  private sessionId = 0;
+  private replyId = 0xffff;
+  private waiters: Array<(pkt: ZkParsedReply) => void> = [];
+  private rejecters: Array<(err: Error) => void> = [];
+  private closed = false;
+
+  constructor(private host: string, private port = 4370, private timeoutMs = 8000) {
+    this.socket = dgram.createSocket('udp4');
+    this.socket.on('message', (msg) => {
+      if (msg.length < 8) return;
+      const parsed: ZkParsedReply = {
+        command: msg.readUInt16LE(0),
+        checksum: msg.readUInt16LE(2),
+        sessionId: msg.readUInt16LE(4),
+        replyId: msg.readUInt16LE(6),
+        payload: msg.subarray(8),
+      };
+      const waiter = this.waiters.shift();
+      this.rejecters.shift();
+      waiter?.(parsed);
+    });
+    this.socket.on('error', (err) => this.rejectAll(err));
+  }
+
+  async connect(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.socket.once('error', reject);
+      this.socket.bind(0, () => {
+        this.socket.off('error', reject);
+        resolve();
+      });
+    });
+  }
+
+  private rejectAll(err: Error) {
+    while (this.rejecters.length > 0) {
+      const rej = this.rejecters.shift();
+      this.waiters.shift();
+      rej?.(err);
+    }
+  }
+
+  private nextPacket(): Promise<ZkParsedReply> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(wrappedResolve);
+        if (idx !== -1) {
+          this.waiters.splice(idx, 1);
+          this.rejecters.splice(idx, 1);
+        }
+        reject(new Error(`Sin respuesta UDP del checador ${this.host}:${this.port} (${this.timeoutMs}ms)`));
+      }, this.timeoutMs);
+
+      const wrappedResolve = (pkt: ZkParsedReply) => {
+        clearTimeout(timer);
+        resolve(pkt);
+      };
+      const wrappedReject = (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+      this.waiters.push(wrappedResolve);
+      this.rejecters.push(wrappedReject);
+    });
+  }
+
+  async sendCommand(command: number, data: Buffer = Buffer.alloc(0)): Promise<ZkParsedReply> {
+    this.replyId = (this.replyId + 1) & 0xffff;
+    const pkt = buildZkUdpPacket(command, this.sessionId, this.replyId, data);
+    const replyPromise = this.nextPacket();
+    this.socket.send(pkt, this.port, this.host, (err) => {
+      if (err) this.rejectAll(err);
+    });
+    const reply = await replyPromise;
+    if (command === CMD_CONNECT) {
+      this.sessionId = reply.sessionId;
+    }
+    return reply;
+  }
+
+  async receiveChunkedData(expectedTotalBytes: number): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let collected = 0;
+    while (collected < expectedTotalBytes) {
+      const pkt = await this.nextPacket();
+      if (pkt.command === CMD_DATA) {
+        chunks.push(pkt.payload);
+        collected += pkt.payload.length;
+      } else {
+        break;
+      }
+    }
+    return Buffer.concat(chunks);
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.socket.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function withZkSession<T>(
+  params: { ip: string; port?: number; commKey?: number; timeoutMs?: number },
+  fn: (session: ZkSessionTransport) => Promise<T>
+): Promise<{ result: T; transport: 'TCP' | 'UDP' }> {
+  const port = params.port || 4370;
+  const timeoutMs = params.timeoutMs || 8000;
+  const runOnce = async (session: ZkSessionTransport): Promise<T> => {
+    try {
+      await session.connect();
+      const conn = await session.sendCommand(CMD_CONNECT);
+      if (conn.command === CMD_ACK_UNAUTH) {
+        const authPayload = makeZkCommKey(params.commKey || 0, conn.sessionId);
+        const authRes = await session.sendCommand(CMD_AUTH, authPayload);
+        if (authRes.command !== CMD_ACK_OK) {
+          throw new Error('AUTH_REJECTED: Clave de comunicación (CommKey) inválida en el checador.');
+        }
+      } else if (conn.command !== CMD_ACK_OK) {
+        throw new Error(`Respuesta inesperada del checador (código ${conn.command}).`);
+      }
+      const out = await fn(session);
+      await session.sendCommand(CMD_EXIT).catch(() => {});
+      return out;
+    } finally {
+      session.close();
+    }
+  };
+
+  try {
+    const tcpSession = Object.assign(new ZkTcpSession(params.ip, port, timeoutMs), {
+      transport: 'TCP' as const,
+    });
+    const result = await runOnce(tcpSession);
+    return { result, transport: 'TCP' };
+  } catch (tcpErr) {
+    // Si el CommKey fue rechazado, no reintentar por UDP porque el reloj sí respondió
+    if (tcpErr instanceof Error && tcpErr.message.startsWith('AUTH_REJECTED:')) {
+      throw new Error(tcpErr.message.replace('AUTH_REJECTED: ', ''));
+    }
+    // Fallback automático a UDP 4370 (necesario en firmwares ZKTeco K40 antiguos)
+    try {
+      const udpSession = new ZkUdpSession(params.ip, port, Math.min(timeoutMs, 6000));
+      const result = await runOnce(udpSession);
+      return { result, transport: 'UDP' };
+    } catch {
+      throw tcpErr;
+    }
+  }
+}
+
 export async function testZKTecoTcpConnection(params: {
   ip: string;
   port?: number;
@@ -577,32 +756,12 @@ export async function testZKTecoTcpConnection(params: {
 }): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const started = Date.now();
   const port = params.port || 4370;
-  const session = new ZkTcpSession(params.ip, port, params.timeoutMs || 8000);
   try {
-    await session.connect();
-    const res = await session.sendCommand(CMD_CONNECT);
-    if (res.command === CMD_ACK_UNAUTH) {
-      const authPayload = makeZkCommKey(params.commKey || 0, res.sessionId);
-      const authRes = await session.sendCommand(CMD_AUTH, authPayload);
-      if (authRes.command !== CMD_ACK_OK) {
-        return {
-          ok: false,
-          latencyMs: Date.now() - started,
-          message: 'El checador rechazó la clave de comunicación (CommKey).',
-        };
-      }
-    } else if (res.command !== CMD_ACK_OK) {
-      return {
-        ok: false,
-        latencyMs: Date.now() - started,
-        message: `Respuesta inesperada del checador (código ${res.command}).`,
-      };
-    }
-    await session.sendCommand(CMD_EXIT).catch(() => {});
+    const { transport } = await withZkSession(params, async () => true);
     return {
       ok: true,
       latencyMs: Date.now() - started,
-      message: `Conexión exitosa con ${params.ip}:${port} (${Date.now() - started} ms).`,
+      message: `Conexión ${transport} exitosa con ${params.ip}:${port} (${Date.now() - started} ms).`,
     };
   } catch (err) {
     return {
@@ -610,8 +769,6 @@ export async function testZKTecoTcpConnection(params: {
       latencyMs: Date.now() - started,
       message: err instanceof Error ? err.message : 'No se pudo conectar al checador.',
     };
-  } finally {
-    session.close();
   }
 }
 
@@ -625,47 +782,33 @@ export async function fetchZKTecoAttendanceLogs(params: {
   deviceSn?: string;
   source?: BiometricConnectionMode;
 }): Promise<BiometricPunchRecord[]> {
-  const port = params.port || 4370;
-  const session = new ZkTcpSession(params.ip, port, params.timeoutMs || 12000);
+  const { result: rawData } = await withZkSession(
+    { ...params, timeoutMs: params.timeoutMs || 12000 },
+    async (session) => {
+      await session.sendCommand(CMD_DISABLEDEVICE).catch(() => {});
 
-  try {
-    await session.connect();
-    const conn = await session.sendCommand(CMD_CONNECT);
-    if (conn.command === CMD_ACK_UNAUTH) {
-      const authPayload = makeZkCommKey(params.commKey || 0, conn.sessionId);
-      const authRes = await session.sendCommand(CMD_AUTH, authPayload);
-      if (authRes.command !== CMD_ACK_OK) {
-        throw new Error('Clave de comunicación (CommKey) inválida en el checador.');
+      let raw: Buffer = Buffer.alloc(0);
+      const attRes = await session.sendCommand(CMD_ATTLOG_RRQ);
+
+      if (attRes.command === CMD_DATA) {
+        raw = attRes.payload;
+      } else if (attRes.command === CMD_PREPARE_DATA && attRes.payload.length >= 4) {
+        const expectedBytes = attRes.payload.readUInt32LE(0);
+        raw = await session.receiveChunkedData(expectedBytes);
+        await session.sendCommand(CMD_FREE_DATA).catch(() => {});
       }
-    } else if (conn.command !== CMD_ACK_OK) {
-      throw new Error(`No se pudo abrir sesión ZKTeco (código ${conn.command}).`);
+
+      await session.sendCommand(CMD_ENABLEDEVICE).catch(() => {});
+      return raw;
     }
+  );
 
-    await session.sendCommand(CMD_DISABLEDEVICE).catch(() => {});
-
-    let rawData: Buffer = Buffer.alloc(0);
-    const attRes = await session.sendCommand(CMD_ATTLOG_RRQ);
-
-    if (attRes.command === CMD_DATA) {
-      rawData = attRes.payload;
-    } else if (attRes.command === CMD_PREPARE_DATA && attRes.payload.length >= 4) {
-      const expectedBytes = attRes.payload.readUInt32LE(0);
-      rawData = await session.receiveChunkedData(expectedBytes);
-      await session.sendCommand(CMD_FREE_DATA).catch(() => {});
-    }
-
-    await session.sendCommand(CMD_ENABLEDEVICE).catch(() => {});
-    await session.sendCommand(CMD_EXIT).catch(() => {});
-
-    return parseZkAttendanceBuffer(rawData, {
-      deviceId: params.deviceId,
-      deviceName: params.deviceName,
-      deviceSn: params.deviceSn,
-      source: params.source || 'tcp_direct',
-    });
-  } finally {
-    session.close();
-  }
+  return parseZkAttendanceBuffer(rawData, {
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    deviceSn: params.deviceSn,
+    source: params.source || 'tcp_direct',
+  });
 }
 
 /**
@@ -692,6 +835,7 @@ export function generateLocalSyncAgentScript(config: {
  */
 
 import net from 'node:net';
+import dgram from 'node:dgram';
 
 const SERVER_URL = ${JSON.stringify(cleanUrl)};
 const AGENT_TOKEN = ${JSON.stringify(config.agentToken)};
@@ -725,7 +869,7 @@ function computeChecksum(buf) {
   return ~c & 0xffff;
 }
 
-function buildPacket(cmd, sessionId, replyId, data = Buffer.alloc(0)) {
+function buildUdpPacket(cmd, sessionId, replyId, data = Buffer.alloc(0)) {
   const zk = Buffer.alloc(8 + data.length);
   zk.writeUInt16LE(cmd, 0);
   zk.writeUInt16LE(0, 2);
@@ -733,6 +877,11 @@ function buildPacket(cmd, sessionId, replyId, data = Buffer.alloc(0)) {
   zk.writeUInt16LE(replyId & 0xffff, 6);
   if (data.length) data.copy(zk, 8);
   zk.writeUInt16LE(computeChecksum(zk), 2);
+  return zk;
+}
+
+function buildPacket(cmd, sessionId, replyId, data = Buffer.alloc(0)) {
+  const zk = buildUdpPacket(cmd, sessionId, replyId, data);
   const hdr = Buffer.alloc(8);
   TCP_MAGIC.copy(hdr, 0);
   hdr.writeUInt32LE(zk.length, 4);
@@ -766,7 +915,30 @@ function decodeZkTime(t) {
   return { date: \`\${yr}-\${p(mon)}-\${p(day)}\`, time: \`\${p(hr)}:\${p(min)}\`, timestamp: \`\${yr}-\${p(mon)}-\${p(day)} \${p(hr)}:\${p(min)}:\${p(sec)}\` };
 }
 
-function readLogsFromDevice(dev) {
+function parseRawPunches(raw) {
+  const data = raw.length >= 4 ? raw.subarray(4) : Buffer.alloc(0);
+  const punches = [];
+  if (data.length >= 40 && data.length % 40 === 0) {
+    for (let o = 0; o + 40 <= data.length; o += 40) {
+      const uid = data.readUInt16LE(o);
+      const pin = data.subarray(o + 2, o + 26).toString('ascii').replace(/\\0.*$/g, '').trim() || String(uid);
+      const empId = /^\\d+$/.test(pin) ? pin.padStart(5, '0') : pin.toUpperCase();
+      const dt = decodeZkTime(data.readUInt32LE(o + 27));
+      if (!dt) continue;
+      punches.push({
+        employeeId: empId,
+        date: dt.date,
+        time: dt.time,
+        timestamp: dt.timestamp,
+        punchState: String(data[o + 31] ?? 0),
+        verifyMode: String(data[o + 26] ?? 1),
+      });
+    }
+  }
+  return punches;
+}
+
+function readLogsTcp(dev) {
   return new Promise((resolve, reject) => {
     const socket = new net.Socket();
     let rx = Buffer.alloc(0);
@@ -779,10 +951,7 @@ function readLogsFromDevice(dev) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      while (waiters.length > 0) {
-        const w = waiters.shift();
-        w?.rej(err);
-      }
+      while (waiters.length > 0) waiters.shift()?.rej(err);
       try { socket.destroy(); } catch {}
       reject(err);
     };
@@ -796,8 +965,8 @@ function readLogsFromDevice(dev) {
     };
 
     const timer = setTimeout(() => {
-      finishError(new Error('Tiempo agotado (15s) conectando a ' + dev.ip + ':' + (dev.port || 4370)));
-    }, 15000);
+      finishError(new Error('Tiempo agotado TCP (12s) conectando a ' + dev.ip + ':' + (dev.port || 4370)));
+    }, 12000);
 
     const nextPkt = () => new Promise((res, rej) => {
       if (settled) return rej(new Error('Socket cerrado'));
@@ -823,17 +992,101 @@ function readLogsFromDevice(dev) {
         if (rx.length < 8 + len) return;
         const zk = rx.subarray(8, 8 + len);
         rx = rx.subarray(8 + len);
-        const w = waiters.shift();
-        w?.res({ command: zk.readUInt16LE(0), sessionId: zk.readUInt16LE(4), payload: zk.subarray(8) });
+        waiters.shift()?.res({ command: zk.readUInt16LE(0), sessionId: zk.readUInt16LE(4), payload: zk.subarray(8) });
       }
     });
 
     socket.on('error', err => finishError(new Error('Error TCP hacia ' + dev.ip + ': ' + err.message)));
     socket.on('close', () => {
-      if (!settled) finishError(new Error('El reloj ' + dev.ip + ' cerró la conexión inesperadamente'));
+      if (!settled) finishError(new Error('El reloj ' + dev.ip + ' cerró la conexión TCP inesperadamente'));
     });
 
     socket.connect(dev.port || 4370, dev.ip, async () => {
+      try {
+        const conn = await sendCmd(CMD_CONNECT);
+        if (conn.command === CMD_ACK_UNAUTH) {
+          const auth = await sendCmd(CMD_AUTH, makeCommKey(dev.commKey || 0, conn.sessionId));
+          if (auth.command !== CMD_ACK_OK) throw new Error('AUTH_REJECTED: CommKey inválida');
+        }
+        await sendCmd(CMD_DISABLEDEVICE).catch(() => {});
+        const att = await sendCmd(CMD_ATTLOG_RRQ);
+        let raw = Buffer.alloc(0);
+        if (att.command === CMD_DATA) raw = att.payload;
+        else if (att.command === CMD_PREPARE_DATA && att.payload.length >= 4) {
+          const total = att.payload.readUInt32LE(0);
+          const chunks = [];
+          let got = 0;
+          while (got < total) {
+            const p = await nextPkt();
+            if (p.command !== CMD_DATA) break;
+            chunks.push(p.payload);
+            got += p.payload.length;
+          }
+          raw = Buffer.concat(chunks);
+          await sendCmd(CMD_FREE_DATA).catch(() => {});
+        }
+        await sendCmd(CMD_ENABLEDEVICE).catch(() => {});
+        await sendCmd(CMD_EXIT).catch(() => {});
+        finishOk(parseRawPunches(raw));
+      } catch (err) {
+        finishError(err);
+      }
+    });
+  });
+}
+
+function readLogsUdp(dev) {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket('udp4');
+    const port = dev.port || 4370;
+    let sessionId = 0;
+    let replyId = 0xffff;
+    let settled = false;
+    const waiters = [];
+
+    const finishError = err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      while (waiters.length > 0) waiters.shift()?.rej(err);
+      try { socket.close(); } catch {}
+      reject(err);
+    };
+
+    const finishOk = punches => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch {}
+      resolve(punches);
+    };
+
+    const timer = setTimeout(() => {
+      finishError(new Error('Tiempo agotado UDP (8s) conectando a ' + dev.ip + ':' + port));
+    }, 8000);
+
+    const nextPkt = () => new Promise((res, rej) => {
+      if (settled) return rej(new Error('Socket UDP cerrado'));
+      waiters.push({ res, rej });
+    });
+
+    const sendCmd = async (cmd, data = Buffer.alloc(0)) => {
+      replyId = (replyId + 1) & 0xffff;
+      const p = nextPkt();
+      const pkt = buildUdpPacket(cmd, sessionId, replyId, data);
+      socket.send(pkt, port, dev.ip, err => { if (err) finishError(err); });
+      const r = await p;
+      if (cmd === CMD_CONNECT) sessionId = r.sessionId;
+      return r;
+    };
+
+    socket.on('message', msg => {
+      if (msg.length < 8) return;
+      waiters.shift()?.res({ command: msg.readUInt16LE(0), sessionId: msg.readUInt16LE(4), payload: msg.subarray(8) });
+    });
+    socket.on('error', err => finishError(new Error('Error UDP hacia ' + dev.ip + ': ' + err.message)));
+
+    socket.bind(0, async () => {
       try {
         const conn = await sendCmd(CMD_CONNECT);
         if (conn.command === CMD_ACK_UNAUTH) {
@@ -859,32 +1112,25 @@ function readLogsFromDevice(dev) {
         }
         await sendCmd(CMD_ENABLEDEVICE).catch(() => {});
         await sendCmd(CMD_EXIT).catch(() => {});
-
-        const data = raw.length >= 4 ? raw.subarray(4) : Buffer.alloc(0);
-        const punches = [];
-        if (data.length >= 40 && data.length % 40 === 0) {
-          for (let o = 0; o + 40 <= data.length; o += 40) {
-            const uid = data.readUInt16LE(o);
-            const pin = data.subarray(o + 2, o + 26).toString('ascii').replace(/\\0.*$/g, '').trim() || String(uid);
-            const empId = /^\\d+$/.test(pin) ? pin.padStart(5, '0') : pin.toUpperCase();
-            const dt = decodeZkTime(data.readUInt32LE(o + 27));
-            if (!dt) continue;
-            punches.push({
-              employeeId: empId,
-              date: dt.date,
-              time: dt.time,
-              timestamp: dt.timestamp,
-              punchState: String(data[o + 31] ?? 0),
-              verifyMode: String(data[o + 26] ?? 1),
-            });
-          }
-        }
-        finishOk(punches);
+        finishOk(parseRawPunches(raw));
       } catch (err) {
         finishError(err);
       }
     });
   });
+}
+
+async function readLogsFromDevice(dev) {
+  try {
+    return await readLogsTcp(dev);
+  } catch (tcpErr) {
+    if (String(tcpErr?.message || '').startsWith('AUTH_REJECTED:')) throw tcpErr;
+    try {
+      return await readLogsUdp(dev);
+    } catch {
+      throw tcpErr;
+    }
+  }
 }
 
 async function fetchActiveLanDevices() {

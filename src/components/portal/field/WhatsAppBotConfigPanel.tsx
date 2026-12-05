@@ -45,6 +45,9 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
   const [hasSavedToken, setHasSavedToken] = useState(false);
   const [maskedToken, setMaskedToken] = useState('');
   const [showToken, setShowToken] = useState(false);
+  const [appSecret, setAppSecret] = useState('');
+  const [hasSavedAppSecret, setHasSavedAppSecret] = useState(false);
+  const [maskedAppSecret, setMaskedAppSecret] = useState('');
   const [verifyToken, setVerifyToken] = useState('');
   const [portalUrl, setPortalUrl] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -73,6 +76,8 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
         setPhoneNumberId(data.phoneNumberId || '');
         setHasSavedToken(Boolean(data.hasAccessToken));
         setMaskedToken(data.maskedAccessToken || '');
+        setHasSavedAppSecret(Boolean(data.hasAppSecret));
+        setMaskedAppSecret(data.maskedAppSecret || '');
         setVerifyToken(data.verifyToken || '');
         setPortalUrl(data.portalUrl || window.location.origin);
         setWebhookUrl(data.webhookUrl || `${window.location.origin}/api/whatsapp/webhook`);
@@ -107,6 +112,7 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
           enabled,
           phoneNumberId: phoneNumberId.trim(),
           ...(accessToken.trim() ? { accessToken: accessToken.trim() } : {}),
+          ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
           verifyToken: verifyToken.trim(),
           portalUrl: portalUrl.trim(),
         }),
@@ -114,8 +120,11 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'Error guardando configuración');
       setAccessToken('');
+      setAppSecret('');
       setHasSavedToken(Boolean(data.hasAccessToken));
       setMaskedToken(data.maskedAccessToken || '');
+      setHasSavedAppSecret(Boolean(data.hasAppSecret));
+      setMaskedAppSecret(data.maskedAppSecret || '');
       onShowToast('Configuración de WhatsApp Cloud API guardada en el servidor.', 'success');
       await loadConfig(true);
     } catch (err) {
@@ -276,6 +285,31 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
                 {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold uppercase text-[#87888C] mb-1">
+              App Secret de Meta (Firma HMAC Webhook){' '}
+              {hasSavedAppSecret && (
+                <span className="text-emerald-400 normal-case font-mono">
+                  (Activo: {maskedAppSecret || 'env'})
+                </span>
+              )}
+            </label>
+            <input
+              type="password"
+              value={appSecret}
+              onChange={e => setAppSecret(e.target.value)}
+              placeholder={
+                hasSavedAppSecret
+                  ? 'Dejar vacío para conservar el App Secret guardado...'
+                  : 'Opcional pero recomendado: Configuración de la app → Básica → Clave secreta'
+              }
+              className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+            />
+            <p className="text-[10px] text-[#87888C] mt-1">
+              Cuando está configurado, CemenQtime valida la firma criptográfica X-Hub-Signature-256 en cada mensaje del webhook.
+            </p>
           </div>
 
           <div>

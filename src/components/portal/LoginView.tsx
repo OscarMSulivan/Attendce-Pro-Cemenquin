@@ -180,20 +180,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }, 920);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    const matched = PortalService.authenticateUser(users, identifier, password);
-    if (!matched) {
+    const result = await PortalService.loginWithServer(identifier, password);
+    if (!result.ok || !result.user) {
       setErrorMsg(
-        'Usuario, número de empleado o contraseña incorrectos. Verifica tus datos de acceso.'
+        result.error ||
+          'Usuario, número de empleado o contraseña incorrectos. Verifica tus datos de acceso.'
       );
       setErrorShakeKey((prev) => prev + 1);
       return;
     }
 
-    triggerAnimatedLogin(matched);
+    triggerAnimatedLogin(result.user);
   };
 
   const handleRequestRecoveryCode = async (e: React.FormEvent) => {

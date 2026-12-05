@@ -358,8 +358,33 @@ export default function App() {
   const [isServerHydrated, setIsServerHydrated] = useState<boolean>(false);
   const hasLocalEmailEditRef = useRef<boolean>(false);
 
-  // Hidratar estado completo desde el servidor Express (/api/portal/state) en Hostinger KVM 2
+  // Verificar cookie HttpOnly de sesión en el servidor al cargar la aplicación
   useEffect(() => {
+    PortalService.checkServerSession().then(session => {
+      if (!session) return;
+      if (!session.authenticated) {
+        PortalService.setSessionAuthenticated(false);
+        setIsAuthenticated(false);
+        return;
+      }
+      if (session.user) {
+        const srvUser = session.user;
+        setPortalUsers(prev => {
+          const exists = prev.some(u => u.id === srvUser.id);
+          return exists
+            ? prev.map(u => (u.id === srvUser.id ? { ...u, ...srvUser } : u))
+            : [...prev, srvUser];
+        });
+        setActiveUserId(srvUser.id);
+        PortalService.setSessionAuthenticated(true, srvUser.id);
+        setIsAuthenticated(true);
+      }
+    });
+  }, []);
+
+  // Hidratar estado completo desde el servidor Express (/api/portal/state) solo cuando hay sesión autenticada
+  useEffect(() => {
+    if (!isAuthenticated) return;
     PortalService.fetchServerState()
       .then(serverData => {
         if (serverData) {
@@ -790,7 +815,7 @@ export default function App() {
       .finally(() => {
         setIsServerHydrated(true);
       });
-  }, []);
+  }, [isAuthenticated]);
 
   // Guardar inmediatamente en localStorage cada vez que cambian reportes, resumen o semana seleccionada
   useEffect(() => {
@@ -4047,6 +4072,10 @@ export default function App() {
   };
 
   const handleLoginSuccess = (user: PortalUser) => {
+    setPortalUsers(prev => {
+      const exists = prev.some(u => u.id === user.id);
+      return exists ? prev.map(u => (u.id === user.id ? { ...u, ...user } : u)) : [...prev, user];
+    });
     handleSwitchUser(user.id);
     if (pendingEmailAction) {
       applyEmailRedirectAction(user, pendingEmailAction);
@@ -4057,8 +4086,10 @@ export default function App() {
 
   const handleLogout = () => {
     reportUserPresence('offline', 'Cerró sesión en el portal', true);
+    void PortalService.logoutFromServer();
     PortalService.setSessionAuthenticated(false);
     setIsAuthenticated(false);
+    setIsServerHydrated(false);
     setStatusMessage('Sesión cerrada correctamente');
     setStatusType('info');
   };

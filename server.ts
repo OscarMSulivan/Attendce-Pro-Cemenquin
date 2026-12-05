@@ -21,6 +21,20 @@ import {
   parseAdmsAttlogBody,
   testZKTecoTcpConnection,
 } from './src/services/zkProtocol';
+import {
+  canUserSeeSalaries,
+  getStateCacheTier,
+  hashPassword,
+  isAdminOrRhUser,
+  isPasswordHashed,
+  parseCookieHeader,
+  sanitizePortalStateForUser,
+  sanitizeUserForClient,
+  signSessionToken,
+  verifyMetaWebhookSignature,
+  verifyPassword,
+  verifySessionToken,
+} from './src/services/serverSecurity';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.CEMENQTIME_DATA_DIR
@@ -30,6 +44,8 @@ const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'portal_db.json');
 const BIOMETRIC_HUB_FILE = path.join(DATA_DIR, 'biometric_hub.json');
 const WHATSAPP_BOT_FILE = path.join(DATA_DIR, 'whatsapp_bot_config.json');
+const RUNTIME_TOKENS_FILE = path.join(DATA_DIR, 'runtime_tokens.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session_secret');
 
 // Espejo persistente fuera de la carpeta del repositorio git para que ningún git pull / rebuild borre usuarios ni datos
 const PERSISTENT_BACKUP_DIR = path.join(os.homedir(), '.cemenqtime_data');
@@ -37,6 +53,9 @@ const PERSISTENT_BACKUP_UPLOADS_DIR = path.join(PERSISTENT_BACKUP_DIR, 'uploads'
 const PERSISTENT_BACKUP_DB_FILE = path.join(PERSISTENT_BACKUP_DIR, 'portal_db.json');
 const PERSISTENT_BACKUP_BIOMETRIC_FILE = path.join(PERSISTENT_BACKUP_DIR, 'biometric_hub.json');
 const PERSISTENT_BACKUP_WHATSAPP_FILE = path.join(PERSISTENT_BACKUP_DIR, 'whatsapp_bot_config.json');
+const PERSISTENT_BACKUP_SESSION_SECRET_FILE = path.join(PERSISTENT_BACKUP_DIR, '.session_secret');
+const SESSION_COOKIE_NAME = 'cemenqtime_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
 interface ServerEmailConfig {
   smtpHost?: string;
@@ -250,12 +269,67 @@ function transformBase64FieldsDeep(
 
 let cachedMemoryDb: ServerPortalDatabase | null = null;
 let cachedDiskMtimeMs = 0;
-let cachedStateJson: string | null = null;
-let cachedStateGzip: Buffer | null = null;
+const cachedStateByTier = new Map<string, { json: string; gzip: Buffer | null }>();
 
 function invalidatePortalStateHttpCache(): void {
-  cachedStateJson = null;
-  cachedStateGzip = null;
+  cachedStateByTier.clear();
+}
+
+let cachedSessionSecret: string | null = null;
+function getOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  if (cachedSessionSecret) return cachedSessionSecret;
+  ensureDataDir();
+  for (const fp of [SESSION_SECRET_FILE, PERSISTENT_BACKUP_SESSION_SECRET_FILE]) {
+    try {
+      if (fs.existsSync(fp)) {
+        const val = fs.readFileSync(fp, 'utf-8').trim();
+        if (val.length >= 32) {
+          cachedSessionSecret = val;
+          return val;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const fresh = crypto.randomBytes(32).toString('hex');
+  cachedSessionSecret = fresh;
+  try {
+    fs.writeFileSync(SESSION_SECRET_FILE, fresh, { mode: 0o600 });
+    fs.mkdirSync(PERSISTENT_BACKUP_DIR, { recursive: true });
+    fs.writeFileSync(PERSISTENT_BACKUP_SESSION_SECRET_FILE, fresh, { mode: 0o600 });
+  } catch {
+    // ignore
+  }
+  return fresh;
+}
+
+function createInitialDefaultUsers(): Record<string, any>[] {
+  return [
+    {
+      id: 'user_admin',
+      name: 'Administrador General',
+      username: 'admin',
+      password: hashPassword(process.env.ADMIN_DEFAULT_PASSWORD || 'admin123'),
+      email: 'admin@empresa.com',
+      role: 'admin',
+      active: true,
+      notes: 'Acceso total para crear usuarios, asignar listas y administrar el sistema.',
+    },
+    {
+      id: 'user_rh',
+      name: 'Lic. Mariana Morales (RH / Nóminas)',
+      username: 'rh',
+      password: hashPassword(process.env.RH_DEFAULT_PASSWORD || 'rh123'),
+      email: 'rh@empresa.com',
+      role: 'rh',
+      active: true,
+      notes: 'Gestión global de checadas, dispersión semanal, autorización de incidencias y exportación a CONTPAQi.',
+    },
+  ];
 }
 
 function readDatabase(): ServerPortalDatabase {
@@ -276,7 +350,7 @@ function readDatabase(): ServerPortalDatabase {
       : null;
 
     if (!targetFile) {
-      cachedMemoryDb = {};
+      cachedMemoryDb = { users: createInitialDefaultUsers() };
       cachedDiskMtimeMs = 0;
       return cachedMemoryDb;
     }
@@ -287,12 +361,15 @@ function readDatabase(): ServerPortalDatabase {
     const raw = fs.readFileSync(targetFile, 'utf-8');
     const parsed = JSON.parse(raw) as ServerPortalDatabase;
     cachedMemoryDb = transformBase64FieldsDeep(parsed, 'hydrate') as ServerPortalDatabase;
+    if (!Array.isArray(cachedMemoryDb.users) || cachedMemoryDb.users.length === 0) {
+      cachedMemoryDb.users = createInitialDefaultUsers();
+    }
     cachedDiskMtimeMs = stat.mtimeMs;
     invalidatePortalStateHttpCache();
     return cachedMemoryDb;
   } catch (err) {
     console.warn('Error leyendo base de datos local:', err);
-    return cachedMemoryDb || {};
+    return cachedMemoryDb || { users: createInitialDefaultUsers() };
   }
 }
 
@@ -535,6 +612,8 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
             horario: inc.horario || existing.horario || '',
             empresa: inc.empresa || existing.empresa || '',
             origenArchivo: inc.origenArchivo || existing.origenArchivo || '',
+            sueldoDiario:
+              inc.sueldoDiario !== undefined ? inc.sueldoDiario : existing.sueldoDiario,
           };
         } else {
           nextEmpDB[normId] = { ...inc, id: normId };
@@ -586,6 +665,16 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
       incomingList.every(u => defaultIds.has(String(u?.id || ''))) &&
       userMap.size > incomingList.length;
 
+    const resolveHashedUserPassword = (incomingPass: unknown, existingPass: unknown, fallbackEmpId?: unknown): string => {
+      const raw = String(incomingPass ?? '').trim();
+      if (!raw || raw === '••••••••') {
+        const prev = String(existingPass ?? '').trim();
+        if (prev) return isPasswordHashed(prev) ? prev : hashPassword(prev);
+        return hashPassword(String(fallbackEmpId || '12345'));
+      }
+      return isPasswordHashed(raw) ? raw : hashPassword(raw);
+    };
+
     for (const incU of incomingList) {
       const uid = String(incU?.id || '').trim();
       if (!uid || mergedDeletedUserIdsSet.has(uid)) continue;
@@ -594,9 +683,16 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
         if (isIncomingOnlyDefaultSeed) {
           continue;
         }
-        userMap.set(uid, { ...existingU, ...incU });
+        userMap.set(uid, {
+          ...existingU,
+          ...incU,
+          password: resolveHashedUserPassword(incU.password, existingU.password, incU.employeeId || existingU.employeeId),
+        });
       } else {
-        userMap.set(uid, incU);
+        userMap.set(uid, {
+          ...incU,
+          password: resolveHashedUserPassword(incU.password, undefined, incU.employeeId),
+        });
       }
     }
     mergedUsers = Array.from(userMap.values());
@@ -1145,22 +1241,88 @@ async function startServer() {
   const app = express();
 
   // Soporte para subida de formatos firmados y Excels trabajados en base64 (hasta 50 MB)
-  app.use(express.json({ limit: '50mb' }));
+  // y captura de rawBody para verificación HMAC de webhooks (Meta WhatsApp)
+  app.use(
+    express.json({
+      limit: '50mb',
+      verify: (req, _res, buf) => {
+        (req as any).rawBody = buf;
+      },
+    })
+  );
+
+  // --- AUTENTICACIÓN DE SESIÓN POR COOKIE HTTP-ONLY FIRMADA (HMAC-SHA256) ---
+  const sessionSecret = getOrCreateSessionSecret();
+
+  function getSessionUser(req: express.Request): Record<string, any> | null {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE_NAME];
+    const payload = verifySessionToken(token, sessionSecret);
+    if (!payload) return null;
+    const db = readDatabase();
+    const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+    const matched = usersList.find(u => u && u.active !== false && String(u.id) === String(payload.uid));
+    return matched || null;
+  }
+
+  function setSessionCookie(req: express.Request, res: express.Response, user: Record<string, any>): void {
+    const token = signSessionToken(
+      { uid: String(user.id), role: String(user.role || 'supervisor'), exp: Date.now() + SESSION_TTL_MS },
+      sessionSecret
+    );
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+    const parts = [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isHttps) parts.push('Secure');
+    res.setHeader('Set-Cookie', parts.join('; '));
+  }
+
+  function clearSessionCookie(res: express.Response): void {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+    );
+  }
+
+  const requireAuth: express.RequestHandler = (req, res, next) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res.status(401).json({ ok: false, error: 'Sesión requerida. Inicia sesión en CemenQtime.' });
+    }
+    (req as any).authUser = user;
+    return next();
+  };
+
+  const requireAdminOrRh: express.RequestHandler = (req, res, next) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res.status(401).json({ ok: false, error: 'Sesión requerida.' });
+    }
+    if (!isAdminOrRhUser(user)) {
+      return res.status(403).json({ ok: false, error: 'Se requiere perfil Administrador o RH.' });
+    }
+    (req as any).authUser = user;
+    return next();
+  };
 
   // Endpoint de diagnóstico para Hostinger VPS KVM 2
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       service: 'CemenQtime — Servidor RH, Nóminas y CONTPAQi',
-      hostname: os.hostname(),
       uptime: Math.round(process.uptime()),
-      storagePath: DB_FILE,
       connectedRealtimeClients: sseClients.size,
     });
   });
 
   // Stream de eventos en tiempo real (Server-Sent Events) para notificaciones Push sin refrescar la página
-  app.get('/api/notifications/stream', (req, res) => {
+  app.get('/api/notifications/stream', requireAuth, (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -1194,19 +1356,25 @@ async function startServer() {
     });
   });
 
-  // Obtener el estado centralizado del portal (con compresión GZIP nativa cacheada en memoria)
-  app.get('/api/portal/state', (req, res) => {
+  // Obtener el estado centralizado del portal (sanitizado por rol y con compresión GZIP cacheada por nivel)
+  app.get('/api/portal/state', requireAuth, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    const tier = getStateCacheTier(authUser);
     const db = readDatabase();
-    if (!cachedStateJson) {
-      cachedStateJson = JSON.stringify({
-        ...db,
-        serverInfo: {
-          hostname: os.hostname(),
-          uptime: Math.round(process.uptime()),
-          storagePath: DB_FILE,
-        },
-      });
-      cachedStateGzip = null;
+    let cached = cachedStateByTier.get(tier);
+    if (!cached) {
+      const sanitized = sanitizePortalStateForUser(db as Record<string, any>, authUser);
+      cached = {
+        json: JSON.stringify({
+          ...sanitized,
+          serverInfo: {
+            hostname: os.hostname(),
+            uptime: Math.round(process.uptime()),
+          },
+        }),
+        gzip: null,
+      };
+      cachedStateByTier.set(tier, cached);
     }
 
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
@@ -1215,17 +1383,18 @@ async function startServer() {
     res.setHeader('Vary', 'Accept-Encoding');
 
     if (acceptEncoding.includes('gzip')) {
-      if (cachedStateGzip) {
+      if (cached.gzip) {
         res.setHeader('Content-Encoding', 'gzip');
-        return res.send(cachedStateGzip);
+        return res.send(cached.gzip);
       }
-      const payloadToCompress = cachedStateJson;
+      const payloadToCompress = cached.json;
       zlib.gzip(payloadToCompress, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
         if (err) {
           return res.send(payloadToCompress);
         }
-        if (cachedStateJson === payloadToCompress) {
-          cachedStateGzip = compressed;
+        const entry = cachedStateByTier.get(tier);
+        if (entry && entry.json === payloadToCompress) {
+          entry.gzip = compressed;
         }
         res.setHeader('Content-Encoding', 'gzip');
         return res.send(compressed);
@@ -1233,61 +1402,65 @@ async function startServer() {
       return;
     }
 
-    return res.send(cachedStateJson);
+    return res.send(cached.json);
   });
 
   // Sincronizar cambios (usuarios, listas asignadas, incidencias, liberaciones, dispersiones, notificaciones y nómina activa)
-  app.post('/api/portal/sync', (req, res) => {
+  app.post('/api/portal/sync', requireAuth, (req, res) => {
     try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const allowAdminFields = isAdminOrRhUser(authUser);
       const body = req.body || {};
       const emailServerFromConfig =
-        body.config && typeof body.config === 'object' && body.config.emailServer
+        allowAdminFields && body.config && typeof body.config === 'object' && body.config.emailServer
           ? (body.config.emailServer as ServerEmailConfig)
           : undefined;
       const updated = writeDatabase({
-        ...(Array.isArray(body.users) ? { users: body.users } : {}),
-        ...(Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
+        ...(allowAdminFields && Array.isArray(body.users) ? { users: body.users } : {}),
+        ...(allowAdminFields && Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
         ...(Array.isArray(body.incidents) ? { incidents: body.incidents } : {}),
         ...(body.releases && typeof body.releases === 'object' ? { releases: body.releases } : {}),
         ...(Array.isArray(body.dispersals) ? { dispersals: body.dispersals } : {}),
-        ...(body.deleteDispersal ? { deleteDispersal: true } : {}),
+        ...(allowAdminFields && body.deleteDispersal ? { deleteDispersal: true } : {}),
         ...(Array.isArray(body.notifications) ? { notifications: body.notifications } : {}),
         ...(body.empleadosDB && typeof body.empleadosDB === 'object' ? { empleadosDB: body.empleadosDB } : {}),
-        ...(Array.isArray(body.deletedEmployeeIds) ? { deletedEmployeeIds: body.deletedEmployeeIds } : {}),
-        ...(body.replaceEmpleadosDB ? { replaceEmpleadosDB: true } : {}),
+        ...(allowAdminFields && Array.isArray(body.deletedEmployeeIds) ? { deletedEmployeeIds: body.deletedEmployeeIds } : {}),
+        ...(allowAdminFields && body.replaceEmpleadosDB ? { replaceEmpleadosDB: true } : {}),
         ...(body.eventosDB && typeof body.eventosDB === 'object' ? { eventosDB: body.eventosDB } : {}),
-        ...(body.replaceEventosDB ? { replaceEventosDB: true } : {}),
+        ...(allowAdminFields && body.replaceEventosDB ? { replaceEventosDB: true } : {}),
         ...(body.vacacionesDB && typeof body.vacacionesDB === 'object' ? { vacacionesDB: body.vacacionesDB } : {}),
         ...(Array.isArray(body.reportes) ? { reportes: body.reportes } : {}),
-        ...(body.clearReportes ? { clearReportes: true } : {}),
+        ...(allowAdminFields && body.clearReportes ? { clearReportes: true } : {}),
         ...(body.resumen !== undefined ? { resumen: body.resumen } : {}),
         ...(typeof body.selectedWeek === 'string' ? { selectedWeek: body.selectedWeek } : {}),
         ...(body.horarios && typeof body.horarios === 'object' ? { horarios: body.horarios } : {}),
-        ...(Array.isArray(body.deletedHorarioCodes) ? { deletedHorarioCodes: body.deletedHorarioCodes } : {}),
+        ...(allowAdminFields && Array.isArray(body.deletedHorarioCodes) ? { deletedHorarioCodes: body.deletedHorarioCodes } : {}),
         ...(body.asignaciones && typeof body.asignaciones === 'object' ? { asignaciones: body.asignaciones } : {}),
-        ...(body.config && typeof body.config === 'object' ? { config: body.config } : {}),
-        ...(body.emailConfig && typeof body.emailConfig === 'object'
+        ...(allowAdminFields && body.config && typeof body.config === 'object' ? { config: body.config } : {}),
+        ...(allowAdminFields && body.emailConfig && typeof body.emailConfig === 'object'
           ? { emailConfig: body.emailConfig }
           : emailServerFromConfig
           ? { emailConfig: emailServerFromConfig }
           : {}),
-        ...(Array.isArray(body.evaluationCampaigns)
+        ...(allowAdminFields && Array.isArray(body.evaluationCampaigns)
           ? { evaluationCampaigns: body.evaluationCampaigns }
           : {}),
-        ...(Array.isArray(body.evaluationRecords)
+        ...(Array.isArray(body.evaluationRecords) && canUserSeeSalaries(authUser)
+          ? { evaluationRecords: body.evaluationRecords }
+          : Array.isArray(body.evaluationRecords)
           ? { evaluationRecords: body.evaluationRecords }
           : {}),
-        ...(Array.isArray(body.departmentsCatalog)
+        ...(allowAdminFields && Array.isArray(body.departmentsCatalog)
           ? { departmentsCatalog: body.departmentsCatalog }
           : {}),
       } as Partial<ServerPortalDatabase>);
 
       const hasEmployeeChanges =
         (body.empleadosDB && typeof body.empleadosDB === 'object') ||
-        Array.isArray(body.deletedEmployeeIds);
+        (allowAdminFields && Array.isArray(body.deletedEmployeeIds));
 
       const shouldBroadcastReportes =
-        (Array.isArray(body.reportes) && (body.reportes.length > 0 || Boolean(body.clearReportes))) ||
+        (Array.isArray(body.reportes) && (body.reportes.length > 0 || Boolean(allowAdminFields && body.clearReportes))) ||
         (Array.isArray(body.dispersals) && Array.isArray(updated.reportes) && updated.reportes.length > 0);
 
       const hasRealtimeRelevantChanges =
@@ -1296,43 +1469,38 @@ async function startServer() {
         Array.isArray(body.notifications) ||
         (body.releases && typeof body.releases === 'object') ||
         shouldBroadcastReportes ||
-        Array.isArray(body.users) ||
+        (allowAdminFields && Array.isArray(body.users)) ||
         hasEmployeeChanges ||
-        Array.isArray(body.evaluationCampaigns) ||
+        (allowAdminFields && Array.isArray(body.evaluationCampaigns)) ||
         Array.isArray(body.evaluationRecords) ||
-        Array.isArray(body.departmentsCatalog);
+        (allowAdminFields && Array.isArray(body.departmentsCatalog));
 
       if (hasRealtimeRelevantChanges) {
+        const safeUsersBroadcast =
+          allowAdminFields && Array.isArray(body.users) && Array.isArray(updated.users)
+            ? updated.users.map((u: any) => sanitizeUserForClient(u))
+            : undefined;
         broadcastRealtimeEvent({
           type: 'portal_sync',
           senderTabId: body.senderTabId,
           state: {
-            ...(Array.isArray(body.users) ? { users: updated.users } : {}),
+            ...(safeUsersBroadcast ? { users: safeUsersBroadcast } : {}),
             ...(Array.isArray(body.incidents) ? { incidents: updated.incidents } : {}),
             ...(body.releases && typeof body.releases === 'object' ? { releases: updated.releases } : {}),
             ...(Array.isArray(body.dispersals) ? { dispersals: updated.dispersals } : {}),
             ...(Array.isArray(body.notifications) ? { notifications: updated.notifications } : {}),
-            ...(Array.isArray(body.evaluationCampaigns)
+            ...(allowAdminFields && Array.isArray(body.evaluationCampaigns)
               ? { evaluationCampaigns: updated.evaluationCampaigns }
               : {}),
-            ...(Array.isArray(body.evaluationRecords)
-              ? { evaluationRecords: updated.evaluationRecords }
-              : {}),
-            ...(Array.isArray(body.departmentsCatalog)
+            ...(Array.isArray(body.departmentsCatalog) && allowAdminFields
               ? { departmentsCatalog: updated.departmentsCatalog }
-              : {}),
-            ...(hasEmployeeChanges
-              ? {
-                  empleadosDB: updated.empleadosDB,
-                  asignaciones: updated.asignaciones,
-                }
               : {}),
             ...(shouldBroadcastReportes
               ? {
                   reportes: updated.reportes,
                   resumen: updated.resumen,
                   selectedWeek: updated.selectedWeek,
-                  ...(body.clearReportes ? { clearReportes: true } : {}),
+                  ...(allowAdminFields && body.clearReportes ? { clearReportes: true } : {}),
                 }
               : {}),
           },
@@ -1345,7 +1513,21 @@ async function startServer() {
     }
   });
 
-  // Endpoint de autenticación validado en servidor
+  // Endpoint para verificar sesión activa vía cookie HttpOnly
+  app.get('/api/auth/me', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res.json({ ok: true, authenticated: false });
+    }
+    return res.json({ ok: true, authenticated: true, user: sanitizeUserForClient(user) });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearSessionCookie(res);
+    return res.json({ ok: true });
+  });
+
+  // Endpoint de autenticación validado en servidor (con verificación scrypt + migración automática de plaintext)
   app.post('/api/auth/login', (req, res) => {
     try {
       const { identifier, password } = req.body || {};
@@ -1357,7 +1539,6 @@ async function startServer() {
       const db = readDatabase();
       const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
       const paddedId = /^\d+$/.test(cleanId) ? cleanId.padStart(5, '0') : cleanId;
-      const paddedPass = /^\d+$/.test(cleanPass) ? cleanPass.padStart(5, '0') : cleanPass;
 
       const matched = usersList.find((u) => {
         if (!u || !u.active) return false;
@@ -1372,8 +1553,8 @@ async function startServer() {
           emailPrefix === cleanId ||
           (uEmpId && (uEmpId === cleanId || uEmpId === paddedId));
         if (!matchesIdentity) return false;
-        const expectedPass = String(u.password || u.employeeId || '12345');
-        return expectedPass === cleanPass || expectedPass === paddedPass;
+        const storedPass = String(u.password || u.employeeId || '12345');
+        return verifyPassword(cleanPass, storedPass);
       });
 
       if (!matched) {
@@ -1383,8 +1564,16 @@ async function startServer() {
         });
       }
 
-      const { password: _omitted, ...safeUser } = matched;
-      res.json({ ok: true, user: safeUser });
+      // Migrar automáticamente contraseña legada en texto plano a hash scrypt
+      if (!isPasswordHashed(matched.password)) {
+        const upgradedUsers = usersList.map(u =>
+          String(u.id) === String(matched.id) ? { ...u, password: hashPassword(cleanPass) } : u
+        );
+        writeDatabase({ users: upgradedUsers });
+      }
+
+      setSessionCookie(req, res, matched);
+      res.json({ ok: true, user: sanitizeUserForClient(matched) });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message });
     }
@@ -1543,7 +1732,7 @@ async function startServer() {
     return result;
   }
 
-  app.get('/api/portal/presence', (_req, res) => {
+  app.get('/api/portal/presence', requireAuth, (_req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       const snapshot = buildFullPresenceSnapshot();
@@ -1557,7 +1746,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/portal/presence', (req, res) => {
+  app.post('/api/portal/presence', requireAuth, (req, res) => {
     try {
       const body = req.body || {};
       const userId = String(body.userId || '').trim();
@@ -1661,7 +1850,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/portal/presence/ping', (req, res) => {
+  app.post('/api/portal/presence/ping', requireAuth, (req, res) => {
     try {
       const body = req.body || {};
       const targetUserId = String(body.targetUserId || '').trim();
@@ -1715,7 +1904,7 @@ async function startServer() {
   });
 
   // Endpoint para probar conexión y credenciales SMTP
-  app.post('/api/notifications/test-smtp', async (req, res) => {
+  app.post('/api/notifications/test-smtp', requireAdminOrRh, async (req, res) => {
     try {
       const activeEmailConfig = resolveEmailConfig(req.body || {});
       const { transporter, cleanUser, cleanPass, host, port } = createSmtpTransporter(activeEmailConfig, 8000);
@@ -1793,7 +1982,7 @@ async function startServer() {
   });
 
   // Endpoint para envío y registro de notificaciones por correo electrónico empresarial al dispersar listas
-  app.post('/api/notifications/send-email', async (req, res) => {
+  app.post('/api/notifications/send-email', requireAuth, async (req, res) => {
     try {
       const {
         dispatches,
@@ -1997,7 +2186,7 @@ async function startServer() {
   });
 
   // Endpoint para verificar y enviar alertas automáticas cuando el plazo de liberación está por vencer
-  app.post('/api/notifications/check-expiring', async (req, res) => {
+  app.post('/api/notifications/check-expiring', requireAuth, async (req, res) => {
     try {
       const { forceTest, emailConfig } = req.body || {};
       const result = await checkAndSendExpiringReminders({
@@ -2051,7 +2240,7 @@ async function startServer() {
   }, 60000);
 
   // Endpoint para registrar cancelación de nómina dispersada
-  app.post('/api/notifications/cancel-email', async (req, res) => {
+  app.post('/api/notifications/cancel-email', requireAuth, async (req, res) => {
     try {
       const { semanaNumero, canceladoPor, targetSupervisors, motivo } = req.body || {};
       const current = readDatabase();
@@ -2086,11 +2275,92 @@ async function startServer() {
     }
   });
 
-  // Almacén en memoria de códigos temporales de recuperación (expiración de 10 minutos, máx 5 intentos)
-  const passwordResetTokens = new Map<
-    string,
-    { code: string; userId: string; userEmail: string; expiresAt: number; attempts: number }
-  >();
+  // Almacén persistente en disco (data/runtime_tokens.json) para que pm2 restart no invalide códigos ni enlaces activos
+  interface PasswordResetEntry {
+    code: string;
+    userId: string;
+    userEmail: string;
+    expiresAt: number;
+    attempts: number;
+  }
+  interface ServerFieldCheckinSession {
+    token: string;
+    employeeId: string;
+    employeeName: string;
+    supervisor: string;
+    puesto?: string;
+    tipo: 'entrada' | 'salida';
+    createdAt: string;
+    expiresAt: string;
+    used: boolean;
+  }
+
+  const loadRuntimeTokensFromDisk = (): {
+    passwordResets: Array<[string, PasswordResetEntry]>;
+    fieldCheckins: Array<[string, ServerFieldCheckinSession]>;
+  } => {
+    try {
+      if (fs.existsSync(RUNTIME_TOKENS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(RUNTIME_TOKENS_FILE, 'utf-8'));
+        const now = Date.now();
+        const passwordResets = Array.isArray(parsed?.passwordResets)
+          ? parsed.passwordResets.filter(([, v]: any) => v && Number(v.expiresAt) > now)
+          : [];
+        const fieldCheckins = Array.isArray(parsed?.fieldCheckins)
+          ? parsed.fieldCheckins.filter(([, v]: any) => v && new Date(v.expiresAt).getTime() > now)
+          : [];
+        return { passwordResets, fieldCheckins };
+      }
+    } catch {
+      // ignore corrupted token file
+    }
+    return { passwordResets: [], fieldCheckins: [] };
+  };
+
+  const initialRuntimeTokens = loadRuntimeTokensFromDisk();
+  const passwordResetTokens = new Map<string, PasswordResetEntry>(initialRuntimeTokens.passwordResets);
+  const fieldCheckinTokens = new Map<string, ServerFieldCheckinSession>(initialRuntimeTokens.fieldCheckins);
+
+  const persistRuntimeTokens = () => {
+    try {
+      ensureDataDir();
+      const payload = JSON.stringify({
+        passwordResets: Array.from(passwordResetTokens.entries()),
+        fieldCheckins: Array.from(fieldCheckinTokens.entries()),
+      });
+      const tmp = `${RUNTIME_TOKENS_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, payload, 'utf-8');
+      fs.renameSync(tmp, RUNTIME_TOKENS_FILE);
+    } catch {
+      // ignore disk errors for ephemeral tokens
+    }
+  };
+
+  const origResetSet = passwordResetTokens.set.bind(passwordResetTokens);
+  const origResetDel = passwordResetTokens.delete.bind(passwordResetTokens);
+  passwordResetTokens.set = (k, v) => {
+    const res = origResetSet(k, v);
+    persistRuntimeTokens();
+    return res;
+  };
+  passwordResetTokens.delete = (k) => {
+    const res = origResetDel(k);
+    if (res) persistRuntimeTokens();
+    return res;
+  };
+
+  const origFieldSet = fieldCheckinTokens.set.bind(fieldCheckinTokens);
+  const origFieldDel = fieldCheckinTokens.delete.bind(fieldCheckinTokens);
+  fieldCheckinTokens.set = (k, v) => {
+    const res = origFieldSet(k, v);
+    persistRuntimeTokens();
+    return res;
+  };
+  fieldCheckinTokens.delete = (k) => {
+    const res = origFieldDel(k);
+    if (res) persistRuntimeTokens();
+    return res;
+  };
 
   // Endpoint para recuperación de contraseña por correo electrónico (sin exponer el código cuando el correo fue enviado)
   app.post('/api/auth/recover-password', async (req, res) => {
@@ -2285,20 +2555,6 @@ async function startServer() {
   // ============================================================================
   // PILOTO: CHECADOR DE CAMPO / WHATSAPP (TOKENS 1-TOQUE + GPS + SELFIE + SSE)
   // ============================================================================
-  interface ServerFieldCheckinSession {
-    token: string;
-    employeeId: string;
-    employeeName: string;
-    supervisor: string;
-    puesto?: string;
-    tipo: 'entrada' | 'salida';
-    createdAt: string;
-    expiresAt: string;
-    used: boolean;
-  }
-
-  const fieldCheckinTokens = new Map<string, ServerFieldCheckinSession>();
-
   const cleanupExpiredFieldTokens = () => {
     const now = Date.now();
     for (const [k, v] of fieldCheckinTokens.entries()) {
@@ -2308,7 +2564,7 @@ async function startServer() {
     }
   };
 
-  app.post('/api/field-checkin/token', (req, res) => {
+  app.post('/api/field-checkin/token', requireAuth, (req, res) => {
     try {
       cleanupExpiredFieldTokens();
       const body = req.body || {};
@@ -2356,7 +2612,7 @@ async function startServer() {
     return res.json({ ok: true, session });
   });
 
-  app.get('/api/field-checkin/records', (_req, res) => {
+  app.get('/api/field-checkin/records', requireAuth, (_req, res) => {
     const db = readDatabase();
     const records = Array.isArray(db.fieldCheckins) ? db.fieldCheckins : [];
     return res.json({ ok: true, records });
@@ -2457,7 +2713,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/field-checkin/records/:id/mark-injected', (req, res) => {
+  app.post('/api/field-checkin/records/:id/mark-injected', requireAuth, (req, res) => {
     const id = String(req.params.id || '').trim();
     const db = readDatabase();
     const prev = Array.isArray(db.fieldCheckins) ? (db.fieldCheckins as any[]) : [];
@@ -2467,7 +2723,7 @@ async function startServer() {
     return res.json({ ok: true, records: next });
   });
 
-  app.delete('/api/field-checkin/records/:id', (req, res) => {
+  app.delete('/api/field-checkin/records/:id', requireAdminOrRh, (req, res) => {
     const id = String(req.params.id || '').trim();
     const db = readDatabase();
     const prev = Array.isArray(db.fieldCheckins) ? (db.fieldCheckins as any[]) : [];
@@ -2477,7 +2733,7 @@ async function startServer() {
     return res.json({ ok: true, records: next });
   });
 
-  app.delete('/api/field-checkin/records', (_req, res) => {
+  app.delete('/api/field-checkin/records', requireAdminOrRh, (_req, res) => {
     writeDatabase({ fieldCheckins: [] });
     broadcastRealtimeEvent({ type: 'field_checkin_update', records: [] });
     return res.json({ ok: true, records: [] });
@@ -2611,13 +2867,21 @@ async function startServer() {
     return dev;
   }
 
+  // Rastreo en memoria del último heartbeat ADMS para evitar reescribir biometric_hub.json en cada poll /iclock/getrequest
+  const admsLastSeenMem = new Map<string, string>();
+  const ADMS_TIMEZONE = String(process.env.ADMS_TIMEZONE || '-6').trim();
+
   // --- PROTOCOLO ZKTECO ADMS / ICLOCK (HTTP directo desde el reloj) ---
   app.get('/iclock/cdata', (req, res) => {
-    const sn = String(req.query.SN || req.query.sn || '').trim();
+    const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
+      admsLastSeenMem.set(sn, new Date().toISOString());
       const store = readBiometricHub();
-      touchOrRegisterAdmsDevice(store, sn, 0);
-      writeBiometricHub(store);
+      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+      if (!exists) {
+        touchOrRegisterAdmsDevice(store, sn, 0);
+        writeBiometricHub(store);
+      }
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     // Respuesta estándar ADMS para inicializar el reloj en modo tiempo real
@@ -2632,7 +2896,7 @@ async function startServer() {
         'TransTimes=00:00;14:05',
         'TransInterval=1',
         'TransFlag=1111000000',
-        'TimeZone=-6',
+        `TimeZone=${ADMS_TIMEZONE}`,
         'Realtime=1',
         'Encrypt=0',
         '',
@@ -2644,14 +2908,17 @@ async function startServer() {
     '/iclock/cdata',
     express.text({ type: '*/*', limit: '10mb' }),
     (req, res) => {
-      const sn = String(req.query.SN || req.query.sn || '').trim();
+      const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
       const table = String(req.query.table || '').trim().toUpperCase();
       const rawBody = typeof req.body === 'string' ? req.body : '';
 
-      const store = readBiometricHub();
       let added = 0;
+      if (sn) {
+        admsLastSeenMem.set(sn, new Date().toISOString());
+      }
 
       if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
+        const store = readBiometricHub();
         const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
         const parsed = parseAdmsAttlogBody(rawBody, {
           deviceSn: sn || undefined,
@@ -2662,13 +2929,19 @@ async function startServer() {
         if (sn) {
           touchOrRegisterAdmsDevice(store, sn, added);
         }
-        writeBiometricHub(store);
+        if (added > 0 || !dev) {
+          writeBiometricHub(store);
+        }
         console.log(
           `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} leídas=${parsed.length} nuevas=${added}`
         );
       } else if (sn) {
-        touchOrRegisterAdmsDevice(store, sn, 0);
-        writeBiometricHub(store);
+        const store = readBiometricHub();
+        const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+        if (!exists) {
+          touchOrRegisterAdmsDevice(store, sn, 0);
+          writeBiometricHub(store);
+        }
       }
 
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -2677,11 +2950,15 @@ async function startServer() {
   );
 
   app.get('/iclock/getrequest', (req, res) => {
-    const sn = String(req.query.SN || req.query.sn || '').trim();
+    const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
+      admsLastSeenMem.set(sn, new Date().toISOString());
       const store = readBiometricHub();
-      touchOrRegisterAdmsDevice(store, sn, 0);
-      writeBiometricHub(store);
+      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+      if (!exists) {
+        touchOrRegisterAdmsDevice(store, sn, 0);
+        writeBiometricHub(store);
+      }
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send('OK\n');
@@ -2693,15 +2970,21 @@ async function startServer() {
   });
 
   // --- API REST DEL PORTAL PARA GESTIÓN DE CHECADORES ---
-  app.get('/api/biometric/status', (_req, res) => {
+  app.get('/api/biometric/status', requireAuth, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
     const store = readBiometricHub();
     const totalPunches = store.punches.length;
     const minDate = totalPunches > 0 ? store.punches[totalPunches - 1].date : '';
     const maxDate = totalPunches > 0 ? store.punches[0].date : '';
+    const devicesWithLiveSeen = store.devices.map(d => {
+      const snKey = d.serialNumber ? d.serialNumber.trim().toUpperCase() : '';
+      const memSeen = snKey ? admsLastSeenMem.get(snKey) : undefined;
+      return memSeen && (!d.lastSeenAt || memSeen > d.lastSeenAt) ? { ...d, lastSeenAt: memSeen } : d;
+    });
     return res.json({
       ok: true,
-      devices: store.devices,
-      agentToken: store.agentToken,
+      devices: devicesWithLiveSeen,
+      agentToken: isAdminOrRhUser(authUser) ? store.agentToken : undefined,
       totalPunches,
       lastPunchAt: totalPunches > 0 ? store.punches[0].timestamp : undefined,
       dateRange: totalPunches > 0 ? { minDate, maxDate } : null,
@@ -2709,7 +2992,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/biometric/devices', (req, res) => {
+  app.post('/api/biometric/devices', requireAdminOrRh, (req, res) => {
     const body = req.body || {};
     const name = String(body.name || '').trim();
     if (!name) {
@@ -2745,14 +3028,14 @@ async function startServer() {
     return res.json({ ok: true, device, devices: store.devices });
   });
 
-  app.delete('/api/biometric/devices/:id', (req, res) => {
+  app.delete('/api/biometric/devices/:id', requireAdminOrRh, (req, res) => {
     const store = readBiometricHub();
     store.devices = store.devices.filter(d => d.id !== req.params.id);
     writeBiometricHub(store);
     return res.json({ ok: true, devices: store.devices });
   });
 
-  app.post('/api/biometric/devices/:id/test', async (req, res) => {
+  app.post('/api/biometric/devices/:id/test', requireAdminOrRh, async (req, res) => {
     const store = readBiometricHub();
     const dev = store.devices.find(d => d.id === req.params.id);
     if (!dev) {
@@ -2779,7 +3062,7 @@ async function startServer() {
     return res.json({ ...result, device: dev });
   });
 
-  app.post('/api/biometric/devices/:id/sync', async (req, res) => {
+  app.post('/api/biometric/devices/:id/sync', requireAdminOrRh, async (req, res) => {
     const store = readBiometricHub();
     const dev = store.devices.find(d => d.id === req.params.id);
     if (!dev) {
@@ -2885,7 +3168,7 @@ async function startServer() {
     return res.json({ ok: true, received: normalized.length, added });
   });
 
-  app.get('/api/biometric/events', (req, res) => {
+  app.get('/api/biometric/events', requireAuth, (req, res) => {
     const startDate = String(req.query.startDate || '').trim() || undefined;
     const endDate = String(req.query.endDate || '').trim() || undefined;
     const store = readBiometricHub();
@@ -2897,7 +3180,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/biometric/punches', (req, res) => {
+  app.get('/api/biometric/punches', requireAuth, (req, res) => {
     const startDate = String(req.query.startDate || '').trim();
     const endDate = String(req.query.endDate || '').trim();
     const rawEmp = String(req.query.employeeId || '').trim();
@@ -2938,7 +3221,7 @@ async function startServer() {
     return res.json({ ok: true, devices });
   });
 
-  app.get('/api/biometric/agent-download', (req, res) => {
+  app.get('/api/biometric/agent-download', requireAdminOrRh, (req, res) => {
     const store = readBiometricHub();
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
     const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000');
@@ -3001,6 +3284,7 @@ async function startServer() {
     enabled: boolean;
     phoneNumberId: string;
     accessToken: string;
+    appSecret?: string;
     verifyToken: string;
     portalUrl: string;
     phoneBindings: Record<string, WhatsAppPhoneBinding>;
@@ -3031,6 +3315,7 @@ async function startServer() {
               enabled: Boolean(parsed.enabled),
               phoneNumberId: String(parsed.phoneNumberId || '').trim(),
               accessToken: String(parsed.accessToken || '').trim(),
+              appSecret: String(parsed.appSecret || '').trim(),
               verifyToken:
                 String(parsed.verifyToken || '').trim() ||
                 `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
@@ -3052,6 +3337,7 @@ async function startServer() {
       enabled: false,
       phoneNumberId: '',
       accessToken: '',
+      appSecret: '',
       verifyToken: `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
       portalUrl: '',
       phoneBindings: {},
@@ -3168,7 +3454,7 @@ async function startServer() {
   }
 
   // --- ENDPOINTS DE CONFIGURACIÓN DEL PORTAL ---
-  app.get('/api/whatsapp/config', (req, res) => {
+  app.get('/api/whatsapp/config', requireAdminOrRh, (req, res) => {
     const cfg = readWhatsAppBotConfig();
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
     const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000');
@@ -3179,6 +3465,8 @@ async function startServer() {
       phoneNumberId: cfg.phoneNumberId,
       hasAccessToken: Boolean(cfg.accessToken),
       maskedAccessToken: maskSecretToken(cfg.accessToken),
+      hasAppSecret: Boolean(cfg.appSecret || process.env.WHATSAPP_APP_SECRET),
+      maskedAppSecret: maskSecretToken(cfg.appSecret || ''),
       verifyToken: cfg.verifyToken,
       portalUrl: cfg.portalUrl || suggestedOrigin,
       webhookUrl: `${(cfg.portalUrl || suggestedOrigin).replace(/\/+$/, '')}/api/whatsapp/webhook`,
@@ -3188,13 +3476,16 @@ async function startServer() {
     });
   });
 
-  app.post('/api/whatsapp/config', (req, res) => {
+  app.post('/api/whatsapp/config', requireAdminOrRh, (req, res) => {
     const body = req.body || {};
     const cfg = readWhatsAppBotConfig();
     if (typeof body.enabled === 'boolean') cfg.enabled = body.enabled;
     if (typeof body.phoneNumberId === 'string') cfg.phoneNumberId = body.phoneNumberId.trim();
     if (typeof body.accessToken === 'string' && body.accessToken.trim()) {
       cfg.accessToken = body.accessToken.trim();
+    }
+    if (typeof body.appSecret === 'string' && body.appSecret.trim()) {
+      cfg.appSecret = body.appSecret.trim();
     }
     if (typeof body.verifyToken === 'string' && body.verifyToken.trim()) {
       cfg.verifyToken = body.verifyToken.trim();
@@ -3209,12 +3500,14 @@ async function startServer() {
       phoneNumberId: cfg.phoneNumberId,
       hasAccessToken: Boolean(cfg.accessToken),
       maskedAccessToken: maskSecretToken(cfg.accessToken),
+      hasAppSecret: Boolean(cfg.appSecret || process.env.WHATSAPP_APP_SECRET),
+      maskedAppSecret: maskSecretToken(cfg.appSecret || ''),
       verifyToken: cfg.verifyToken,
       portalUrl: cfg.portalUrl,
     });
   });
 
-  app.post('/api/whatsapp/test', async (req, res) => {
+  app.post('/api/whatsapp/test', requireAdminOrRh, async (req, res) => {
     const body = req.body || {};
     const cfg = readWhatsAppBotConfig();
     const phoneNumberId = String(body.phoneNumberId || cfg.phoneNumberId || '').trim();
@@ -3260,7 +3553,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/whatsapp/send-test', async (req, res) => {
+  app.post('/api/whatsapp/send-test', requireAdminOrRh, async (req, res) => {
     const body = req.body || {};
     const to = String(body.to || '').replace(/\D/g, '');
     if (!to || to.length < 10) {
@@ -3285,7 +3578,7 @@ async function startServer() {
     return res.json({ ok: true, message: `Mensaje enviado a +${to}.` });
   });
 
-  app.delete('/api/whatsapp/bindings/:phoneKey', (req, res) => {
+  app.delete('/api/whatsapp/bindings/:phoneKey', requireAdminOrRh, (req, res) => {
     const cfg = readWhatsAppBotConfig();
     delete cfg.phoneBindings[req.params.phoneKey];
     writeWhatsAppBotConfig(cfg);
@@ -3307,11 +3600,21 @@ async function startServer() {
   });
 
   app.post('/api/whatsapp/webhook', async (req, res) => {
+    const cfg = readWhatsAppBotConfig();
+    const webhookSecret = String(cfg.appSecret || process.env.WHATSAPP_APP_SECRET || '').trim();
+    if (webhookSecret) {
+      const sigHeader = String(req.headers['x-hub-signature-256'] || '');
+      const rawBody = (req as any).rawBody as Buffer | undefined;
+      if (!verifyMetaWebhookSignature(rawBody, sigHeader, webhookSecret)) {
+        console.warn('[WhatsAppBot] Firma X-Hub-Signature-256 inválida; solicitud rechazada.');
+        return res.sendStatus(401);
+      }
+    }
+
     // Responder 200 inmediatamente para cumplir el SLA de Meta
     res.sendStatus(200);
 
     try {
-      const cfg = readWhatsAppBotConfig();
       if (!cfg.enabled || !cfg.phoneNumberId || !cfg.accessToken) return;
 
       const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
