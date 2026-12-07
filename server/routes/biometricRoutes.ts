@@ -187,10 +187,43 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   }
 
   // --- PROTOCOLO ZKTECO ADMS / ICLOCK (HTTP directo desde el reloj) ---
-  app.use('/iclock', (req, _res, next) => {
+  const ADMS_FORWARD_URL = String(process.env.ADMS_FORWARD_URL || '').trim().replace(/\/+$/, '');
+
+  app.use('/iclock', async (req, res, next) => {
     const ip = getClientIp(req);
     console.log(`[ADMS] ${req.method} ${req.originalUrl} (ip=${ip})`);
-    next();
+
+    // Modo puente HTTP -> HTTPS (ej. VPS recibe relojes por IP HTTP:80 y reenvía a portal HTTPS)
+    if (ADMS_FORWARD_URL && !req.headers['x-cemenq-adms-forwarded']) {
+      try {
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const rawBody = hasBody ? await readAdmsTextBody(req, 10 * 1024 * 1024) : undefined;
+        const targetUrl = `${ADMS_FORWARD_URL}${req.originalUrl}`;
+        const upstream = await fetch(targetUrl, {
+          method: req.method,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'X-Cemenq-Adms-Forwarded': '1',
+            'X-Forwarded-For': ip,
+          },
+          body: rawBody,
+          signal: AbortSignal.timeout(15_000),
+        });
+        const upstreamText = await upstream.text();
+        console.log(
+          `[ADMS-BRIDGE] ${req.method} ${req.originalUrl} -> ${upstream.status} (${upstreamText.length}B)`
+        );
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('X-Adms-Bridge', '1');
+        return res.status(upstream.status).send(upstreamText);
+      } catch (err: any) {
+        console.error(`[ADMS-BRIDGE] Error reenviando a ${ADMS_FORWARD_URL}:`, err?.message || err);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        return res.status(502).send('ERROR\n');
+      }
+    }
+
+    return next();
   });
 
   app.get(['/iclock/cdata', '/iclock/cdata.aspx'], (req, res) => {
