@@ -13,13 +13,18 @@ import {
   Trash2,
   Unlink,
   Zap,
+  MapPin,
 } from 'lucide-react';
+import type { GeofenceConfig } from '../../../utils/geofence';
 
 interface PhoneBinding {
   empleadoId: string;
   nombre: string;
   supervisor: string;
   puesto?: string;
+  requireLocation?: boolean;
+  requirePhoto?: boolean;
+  geofenceId?: string;
   linkedAt: string;
 }
 
@@ -60,13 +65,23 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
   const [verifyToken, setVerifyToken] = useState('');
   const [portalUrl, setPortalUrl] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [geofences, setGeofences] = useState<GeofenceConfig[]>([]);
   const [phoneBindings, setPhoneBindings] = useState<Record<string, PhoneBinding>>({});
   const [recentLogs, setRecentLogs] = useState<LogEntry[]>([]);
 
   const [bindEmpSearch, setBindEmpSearch] = useState('');
   const [bindEmpId, setBindEmpId] = useState('');
   const [bindPhone, setBindPhone] = useState('');
+  const [bindRequireLocation, setBindRequireLocation] = useState(true);
+  const [bindRequirePhoto, setBindRequirePhoto] = useState(true);
+  const [bindGeofenceId, setBindGeofenceId] = useState('');
   const [isBinding, setIsBinding] = useState(false);
+
+  const [geoName, setGeoName] = useState('');
+  const [geoLat, setGeoLat] = useState('');
+  const [geoLng, setGeoLng] = useState('');
+  const [geoRadius, setGeoRadius] = useState('150');
+  const [isSavingGeo, setIsSavingGeo] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -95,6 +110,7 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
         setVerifyToken(data.verifyToken || '');
         setPortalUrl(data.portalUrl || window.location.origin);
         setWebhookUrl(data.webhookUrl || `${window.location.origin}/api/whatsapp/webhook`);
+        setGeofences(Array.isArray(data.geofences) ? data.geofences : []);
         setPhoneBindings(data.phoneBindings || {});
         setRecentLogs(Array.isArray(data.recentLogs) ? data.recentLogs : []);
       }
@@ -450,13 +466,164 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
         </button>
       </form>
 
+      {/* Geocercas Autorizadas */}
+      <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5">
+              <MapPin className="w-4 h-4 text-[#A9DFD8]" />
+              Geocercas Autorizadas ({geofences.length})
+            </h3>
+            <p className="text-[11px] text-[#87888C]">
+              Define ubicaciones con radio en metros (ej. Planta, Sucursal, Obra) y asígnalas a los colaboradores que deban checar únicamente dentro de ese perímetro.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (!navigator.geolocation) {
+                onShowToast('Tu navegador no soporta geolocalización.', 'error');
+                return;
+              }
+              navigator.geolocation.getCurrentPosition(
+                pos => {
+                  setGeoLat(pos.coords.latitude.toFixed(6));
+                  setGeoLng(pos.coords.longitude.toFixed(6));
+                  onShowToast('Coordenadas actuales cargadas.', 'success');
+                },
+                () => onShowToast('No se pudo obtener tu ubicación actual.', 'error'),
+                { enableHighAccuracy: true, timeout: 10000 }
+              );
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#171821] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-[#A9DFD8] cursor-pointer"
+          >
+            Usar mi ubicación actual
+          </button>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!geoName.trim() || !geoLat.trim() || !geoLng.trim()) return;
+            setIsSavingGeo(true);
+            try {
+              const res = await fetch('/api/whatsapp/geofences', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  name: geoName.trim(),
+                  latitude: Number(geoLat),
+                  longitude: Number(geoLng),
+                  radiusMeters: Number(geoRadius) || 150,
+                }),
+              });
+              const data = await res.json();
+              if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo guardar geocerca.');
+              setGeofences(data.geofences || []);
+              setGeoName('');
+              setGeoLat('');
+              setGeoLng('');
+              setGeoRadius('150');
+              onShowToast(`Geocerca "${data.geofence?.name}" guardada.`, 'success');
+            } catch (err) {
+              onShowToast(err instanceof Error ? err.message : 'Error guardando geocerca.', 'error');
+            } finally {
+              setIsSavingGeo(false);
+            }
+          }}
+          className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+        >
+          <input
+            type="text"
+            value={geoName}
+            onChange={e => setGeoName(e.target.value)}
+            placeholder="Nombre (ej. Planta Norte)"
+            className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white placeholder-[#87888C]"
+          />
+          <input
+            type="text"
+            value={geoLat}
+            onChange={e => setGeoLat(e.target.value)}
+            placeholder="Latitud (ej. 20.659698)"
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white placeholder-[#87888C]"
+          />
+          <input
+            type="text"
+            value={geoLng}
+            onChange={e => setGeoLng(e.target.value)}
+            placeholder="Longitud (ej. -103.349609)"
+            className="px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white placeholder-[#87888C]"
+          />
+          <div className="flex gap-1.5">
+            <input
+              type="number"
+              min={20}
+              max={50000}
+              value={geoRadius}
+              onChange={e => setGeoRadius(e.target.value)}
+              placeholder="Radio (m)"
+              title="Radio permitido en metros"
+              className="w-24 px-2.5 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+            />
+            <button
+              type="submit"
+              disabled={isSavingGeo || !geoName.trim() || !geoLat.trim() || !geoLng.trim()}
+              className="flex-1 px-3 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#93cfc7] text-[#171821] text-xs font-extrabold cursor-pointer disabled:opacity-40"
+            >
+              + Guardar
+            </button>
+          </div>
+        </form>
+
+        {geofences.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+            {geofences.map(g => (
+              <div
+                key={g.id}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#171821] border border-white/[0.07] text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-white truncate">{g.name}</div>
+                  <div className="text-[10px] font-mono text-[#87888C] truncate">
+                    {g.latitude.toFixed(5)}, {g.longitude.toFixed(5)} · Radio {g.radiusMeters} m
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch(`/api/whatsapp/geofences/${encodeURIComponent(g.id)}`, {
+                      method: 'DELETE',
+                    });
+                    const data = await res.json();
+                    if (data.ok) {
+                      setGeofences(data.geofences || []);
+                      if (data.phoneBindings) setPhoneBindings(data.phoneBindings);
+                      onShowToast(`Geocerca "${g.name}" eliminada.`, 'info');
+                    }
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
+                  title="Eliminar geocerca"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Colaboradores autorizados + Registro de mensajes */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-white">
-              Personal Autorizado en WhatsApp ({bindingsList.length})
-            </h3>
+            <div>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-white">
+                Personal Autorizado en WhatsApp ({bindingsList.length})
+              </h3>
+              <p className="text-[10px] text-[#87888C]">
+                Bloqueo estricto: 1 empleado = 1 número de WhatsApp (solo RH puede desvincular).
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => loadConfig()}
@@ -483,6 +650,9 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
                     phone: bindPhone.trim(),
                     nombre: targetEmp?.nombre,
                     supervisor: targetEmp?.jefe,
+                    requireLocation: bindRequireLocation,
+                    requirePhoto: bindRequirePhoto,
+                    geofenceId: bindGeofenceId || undefined,
                   }),
                 });
                 const data = await res.json();
@@ -491,6 +661,7 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
                 setBindEmpId('');
                 setBindPhone('');
                 setBindEmpSearch('');
+                setBindGeofenceId('');
                 onShowToast(
                   `Colaborador ${targetEmp ? targetEmp.nombre : '#' + bindEmpId} dado de alta en Checador WhatsApp.`,
                   'success'
@@ -549,6 +720,38 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
                 className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-white/10 text-xs font-mono text-white placeholder-[#87888C]"
               />
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-slate-200">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bindRequireLocation}
+                  onChange={e => setBindRequireLocation(e.target.checked)}
+                />
+                <span>GPS obligatorio</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bindRequirePhoto}
+                  onChange={e => setBindRequirePhoto(e.target.checked)}
+                />
+                <span>Foto obligatoria</span>
+              </label>
+              <select
+                value={bindGeofenceId}
+                onChange={e => setBindGeofenceId(e.target.value)}
+                className="ml-auto px-2 py-1 rounded-lg bg-[#21222D] border border-white/10 text-[11px] text-white"
+              >
+                <option value="">Geocerca: Libre</option>
+                {geofences.map(g => (
+                  <option key={g.id} value={g.id}>
+                    Geocerca: {g.name} ({g.radiusMeters}m)
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <button
               type="submit"
               disabled={isBinding || !bindEmpId || bindPhone.replace(/\D/g, '').length < 10}
@@ -563,27 +766,87 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
               Da de alta colaboradores arriba, o también se vincularán solos la primera vez que escriban su Número de Empleado al bot.
             </p>
           ) : (
-            <div className="divide-y divide-white/[0.06] max-h-60 overflow-y-auto">
-              {bindingsList.map(([phoneKey, b]) => (
-                <div key={phoneKey} className="py-2 flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-bold text-white">
-                      {b.nombre} <span className="text-[#A9DFD8] font-mono">#{b.empleadoId}</span>
+            <div className="divide-y divide-white/[0.06] max-h-72 overflow-y-auto">
+              {bindingsList.map(([phoneKey, b]) => {
+                const reqLoc = b.requireLocation !== false;
+                const reqPhoto = b.requirePhoto !== false;
+                const updatePolicy = async (patch: Partial<PhoneBinding>) => {
+                  const res = await fetch('/api/whatsapp/bindings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      employeeId: b.empleadoId,
+                      phone: phoneKey,
+                      nombre: b.nombre,
+                      supervisor: b.supervisor,
+                      requireLocation: patch.requireLocation ?? reqLoc,
+                      requirePhoto: patch.requirePhoto ?? reqPhoto,
+                      geofenceId: patch.geofenceId !== undefined ? patch.geofenceId : b.geofenceId,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (data.ok) setPhoneBindings(data.phoneBindings || {});
+                };
+
+                return (
+                  <div key={phoneKey} className="py-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-white">
+                          {b.nombre} <span className="text-[#A9DFD8] font-mono">#{b.empleadoId}</span>
+                        </div>
+                        <div className="text-[11px] text-[#87888C] font-mono">
+                          Tel: {phoneKey} · {b.supervisor}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleUnlinkPhone(phoneKey)}
+                        className="p-1.5 rounded-lg bg-[#171821] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                        title="Desvincular teléfono (permite registrar otro número)"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div className="text-[11px] text-[#87888C] font-mono">
-                      Tel: {phoneKey} · {b.supervisor}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void updatePolicy({ requireLocation: !reqLoc })}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                          reqLoc
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : 'bg-white/5 text-slate-400 border-white/10'
+                        }`}
+                      >
+                        GPS: {reqLoc ? 'Obligatorio' : 'Opcional'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void updatePolicy({ requirePhoto: !reqPhoto })}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                          reqPhoto
+                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+                            : 'bg-white/5 text-slate-400 border-white/10'
+                        }`}
+                      >
+                        Foto: {reqPhoto ? 'Obligatoria' : 'Opcional'}
+                      </button>
+                      <select
+                        value={b.geofenceId || ''}
+                        onChange={e => void updatePolicy({ geofenceId: e.target.value })}
+                        className="px-2 py-0.5 rounded bg-[#171821] border border-white/10 text-[10px] text-slate-200"
+                      >
+                        <option value="">Geocerca: Libre</option>
+                        {geofences.map(g => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} ({g.radiusMeters}m)
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleUnlinkPhone(phoneKey)}
-                    className="p-1.5 rounded-lg bg-[#171821] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
-                    title="Desvincular teléfono"
-                  >
-                    <Unlink className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

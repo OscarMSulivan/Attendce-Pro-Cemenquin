@@ -19,6 +19,7 @@ import {
   Store,
 } from 'lucide-react';
 import type { FieldCheckinRecord, FieldCheckinSession } from '../../../types/fieldCheckin';
+import { calculateDistanceMeters } from '../../../utils/geofence';
 
 interface MobileFieldCheckinPageProps {
   token: string;
@@ -73,6 +74,9 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
           setLoadError('Este enlace de checada ya fue utilizado.');
         } else {
           setSession(data.session);
+          if (data.session?.geofence?.name) {
+            setPuntoVenta(data.session.geofence.name);
+          }
           requestGps();
         }
       } catch {
@@ -185,9 +189,41 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
     e.target.value = '';
   };
 
+  const mustHaveLocation = Boolean(session?.requireLocation || session?.geofence);
+  const mustHavePhoto = Boolean(session?.requirePhoto);
+  const geofenceDistance =
+    session?.geofence && coords
+      ? Math.round(
+          calculateDistanceMeters(
+            coords.lat,
+            coords.lng,
+            session.geofence.latitude,
+            session.geofence.longitude
+          )
+        )
+      : null;
+  const outsideGeofence =
+    geofenceDistance !== null && session?.geofence
+      ? geofenceDistance > session.geofence.radiusMeters
+      : false;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session) return;
+    if (mustHaveLocation && !coords) {
+      setSubmitError('La ubicación GPS es obligatoria para tu perfil. Activa el GPS y toca Actualizar.');
+      return;
+    }
+    if (outsideGeofence && session.geofence) {
+      setSubmitError(
+        `Estás fuera de la geocerca autorizada "${session.geofence.name}" (${geofenceDistance} m · máximo ${session.geofence.radiusMeters} m).`
+      );
+      return;
+    }
+    if (mustHavePhoto && !photoBase64) {
+      setSubmitError('La fotografía (selfie) es obligatoria para registrar tu checada.');
+      return;
+    }
     if (!puntoVenta.trim()) {
       setSubmitError('Escribe el nombre del punto de venta o cliente visitado.');
       return;
@@ -365,15 +401,24 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
 
               {/* Step 1: GPS */}
               <div className="p-3.5 rounded-2xl bg-[#181d30] border border-white/[0.08] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5 flex-wrap">
                     <MapPin className="w-4 h-4 text-teal-400" />
-                    1. Ubicación GPS en tiempo real
+                    1. Ubicación GPS
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        mustHaveLocation
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                          : 'bg-slate-500/20 text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {mustHaveLocation ? 'Obligatoria' : 'Opcional'}
+                    </span>
                   </span>
                   <button
                     type="button"
                     onClick={requestGps}
-                    className="text-[11px] font-bold text-teal-300 hover:underline flex items-center gap-1"
+                    className="text-[11px] font-bold text-teal-300 hover:underline flex items-center gap-1 shrink-0"
                   >
                     <RefreshCw className="w-3 h-3" />
                     Actualizar
@@ -400,6 +445,26 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                     </a>
                   </div>
                 )}
+                {session.geofence && (
+                  <div
+                    className={`p-2 rounded-xl border text-[11px] font-semibold ${
+                      geofenceDistance === null
+                        ? 'bg-slate-800/60 border-white/10 text-slate-300'
+                        : outsideGeofence
+                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-200'
+                        : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                    }`}
+                  >
+                    Geocerca asignada: <strong>{session.geofence.name}</strong> (radio {session.geofence.radiusMeters} m)
+                    {geofenceDistance !== null && (
+                      <span className="block mt-0.5 font-mono">
+                        {outsideGeofence
+                          ? `⛔ Fuera de rango: estás a ${geofenceDistance} m`
+                          : `✓ Dentro de geocerca (${geofenceDistance} m del centro)`}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {gpsStatus === 'error' && (
                   <p className="text-[11px] text-amber-300">{gpsError}</p>
                 )}
@@ -408,9 +473,18 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
               {/* Step 2: Live Camera */}
               <div className="p-3.5 rounded-2xl bg-[#181d30] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5 flex-wrap">
                     <Camera className="w-4 h-4 text-sky-400" />
-                    2. Selfie / Evidencia en vivo
+                    2. Selfie / Evidencia
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        mustHavePhoto
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                          : 'bg-slate-500/20 text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {mustHavePhoto ? 'Obligatoria' : 'Opcional'}
+                    </span>
                   </span>
                   {photoBase64 && (
                     <button

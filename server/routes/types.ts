@@ -4,6 +4,7 @@
 
 import type express from 'express';
 import type { AuditEventInput } from '../../src/services/serverAudit';
+import type { GeofenceConfig } from '../../src/utils/geofence';
 
 export interface ServerFieldCheckinSession {
   token: string;
@@ -12,6 +13,9 @@ export interface ServerFieldCheckinSession {
   supervisor: string;
   puesto?: string;
   tipo: 'entrada' | 'salida';
+  requireLocation?: boolean;
+  requirePhoto?: boolean;
+  geofence?: GeofenceConfig;
   createdAt: string;
   expiresAt: string;
   used: boolean;

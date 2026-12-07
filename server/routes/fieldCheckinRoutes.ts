@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { ServerFieldCheckinSession, ServerRouteContext } from './types';
+import { calculateDistanceMeters } from '../../src/utils/geofence';
 
 export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
   const {
@@ -47,8 +48,10 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
         supervisor,
         puesto,
         tipo,
+        requireLocation: body.requireLocation !== false,
+        requirePhoto: body.requirePhoto !== false,
         createdAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + 30 * 60 * 1000).toISOString(), // 30 min para demo/campo
+        expiresAt: new Date(now + 30 * 60 * 1000).toISOString(),
         used: false,
       };
       fieldCheckinTokens.set(token, session);
@@ -90,6 +93,7 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
       let supervisor = String(body.supervisor || 'PROMOTORES CAMPO').trim();
       let puesto = body.puesto ? String(body.puesto).trim() : undefined;
       let tipo: 'entrada' | 'salida' = body.tipo === 'salida' ? 'salida' : 'entrada';
+      let activeSession: ServerFieldCheckinSession | undefined;
 
       if (source === 'whatsapp_mobile') {
         const session = fieldCheckinTokens.get(token);
@@ -105,17 +109,68 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
             error: 'Este enlace ya fue utilizado para registrar una checada.',
           });
         }
+        activeSession = session;
         employeeId = session.employeeId;
         employeeName = session.employeeName;
         supervisor = session.supervisor;
         puesto = session.puesto;
         tipo = session.tipo;
-        session.used = true;
-        fieldCheckinTokens.set(token, session);
       }
 
       if (!employeeName) {
         return res.status(400).json({ ok: false, error: 'Falta el nombre del promotor.' });
+      }
+
+      const lat = typeof body.latitude === 'number' && Number.isFinite(body.latitude) ? body.latitude : null;
+      const lng = typeof body.longitude === 'number' && Number.isFinite(body.longitude) ? body.longitude : null;
+      const photoBase64 =
+        typeof body.photoBase64 === 'string' && body.photoBase64.startsWith('data:image/')
+          ? body.photoBase64
+          : undefined;
+
+      let geofenceDistanceMeters: number | null = null;
+      let geofenceName: string | undefined;
+
+      // Validar requisitos obligatorios (GPS, Foto y Geocerca) ANTES de consumir el token
+      if (activeSession) {
+        const mustHaveLocation = Boolean(activeSession.requireLocation || activeSession.geofence);
+        const mustHavePhoto = Boolean(activeSession.requirePhoto);
+
+        if (mustHaveLocation && (lat === null || lng === null)) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Tu perfil requiere ubicación GPS obligatoria. Activa el GPS en tu celular y vuelve a intentarlo.',
+          });
+        }
+
+        if (mustHavePhoto && !photoBase64) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Tu perfil requiere fotografía (selfie) obligatoria para registrar tu checada.',
+          });
+        }
+
+        if (activeSession.geofence && lat !== null && lng !== null) {
+          const dist = Math.round(
+            calculateDistanceMeters(
+              lat,
+              lng,
+              activeSession.geofence.latitude,
+              activeSession.geofence.longitude
+            )
+          );
+          geofenceDistanceMeters = dist;
+          geofenceName = activeSession.geofence.name;
+          if (dist > activeSession.geofence.radiusMeters) {
+            return res.status(403).json({
+              ok: false,
+              error: `Estás fuera de la geocerca autorizada "${activeSession.geofence.name}" (distancia: ${dist} m · máximo permitido: ${activeSession.geofence.radiusMeters} m).`,
+            });
+          }
+        }
+
+        activeSession.used = true;
+        fieldCheckinTokens.set(token, activeSession);
       }
 
       const now = new Date();
@@ -140,18 +195,17 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
         timestamp: now.toISOString(),
         isoDate,
         hora,
-        latitude: typeof body.latitude === 'number' && Number.isFinite(body.latitude) ? body.latitude : null,
-        longitude: typeof body.longitude === 'number' && Number.isFinite(body.longitude) ? body.longitude : null,
+        latitude: lat,
+        longitude: lng,
         accuracyMeters:
           typeof body.accuracyMeters === 'number' && Number.isFinite(body.accuracyMeters)
             ? Math.round(body.accuracyMeters)
             : null,
-        puntoVenta: String(body.puntoVenta || 'Punto de Venta en Campo').trim(),
+        puntoVenta: String(body.puntoVenta || geofenceName || 'Punto de Venta en Campo').trim(),
+        geofenceName,
+        geofenceDistanceMeters,
         notas: body.notas ? String(body.notas).trim() : undefined,
-        photoBase64:
-          typeof body.photoBase64 === 'string' && body.photoBase64.startsWith('data:image/')
-            ? body.photoBase64
-            : undefined,
+        photoBase64,
         source,
         injectedToPayroll: true,
       };

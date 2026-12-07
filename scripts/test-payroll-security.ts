@@ -27,6 +27,7 @@ import {
   readAuditEvents,
 } from '../src/services/serverAudit';
 import { parseCsvTextWithHeaders } from '../src/utils/csvParser';
+import { calculateDistanceMeters } from '../src/utils/geofence';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -280,5 +281,15 @@ test('csvParser: parseCsvTextWithHeaders soporta comillas, comas internas, CRLF 
   assert.equal(rows[1].Codigo, '00053');
 });
 
+test('geofence: calculateDistanceMeters calcula 0m mismo punto, dentro y fuera de radio', () => {
+  // Mismo punto (Planta Cemenquin ref)
+  assert.equal(calculateDistanceMeters(25.6866, -100.3161, 25.6866, -100.3161), 0);
 
+  // ~55m hacia el norte (dentro de geocerca de 150m)
+  const near = calculateDistanceMeters(25.6866, -100.3161, 25.6871, -100.3161);
+  assert.ok(near > 45 && near < 65, `Se esperaba ~55m, obtuvo ${near}m`);
 
+  // ~1.1km hacia el norte (fuera de geocerca de 150m)
+  const far = calculateDistanceMeters(25.6866, -100.3161, 25.6966, -100.3161);
+  assert.ok(far > 1000 && far < 1200, `Se esperaba ~1112m, obtuvo ${far}m`);
+});

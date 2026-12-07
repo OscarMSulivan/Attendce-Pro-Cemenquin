@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { getClientIp, verifyMetaWebhookSignature } from '../../src/services/serverSecurity';
+import type { GeofenceConfig } from '../../src/utils/geofence';
 import type { ServerRouteContext } from './types';
 
 export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
@@ -32,6 +33,9 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     nombre: string;
     supervisor: string;
     puesto?: string;
+    requireLocation?: boolean;
+    requirePhoto?: boolean;
+    geofenceId?: string;
     linkedAt: string;
   }
 
@@ -51,6 +55,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     appSecret?: string;
     verifyToken: string;
     portalUrl: string;
+    geofences: GeofenceConfig[];
     phoneBindings: Record<string, WhatsAppPhoneBinding>;
     recentLogs: WhatsAppBotLogEntry[];
     updatedAt: string;
@@ -84,6 +89,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
                 String(parsed.verifyToken || '').trim() ||
                 `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
               portalUrl: String(parsed.portalUrl || '').trim(),
+              geofences: Array.isArray(parsed.geofences) ? parsed.geofences : [],
               phoneBindings:
                 parsed.phoneBindings && typeof parsed.phoneBindings === 'object'
                   ? parsed.phoneBindings
@@ -104,6 +110,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
       appSecret: '',
       verifyToken: `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
       portalUrl: '',
+      geofences: [],
       phoneBindings: {},
       recentLogs: [],
       updatedAt: new Date().toISOString(),
@@ -234,6 +241,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
       verifyToken: cfg.verifyToken,
       portalUrl: cfg.portalUrl || suggestedOrigin,
       webhookUrl: `${(cfg.portalUrl || suggestedOrigin).replace(/\/+$/, '')}/api/whatsapp/webhook`,
+      geofences: cfg.geofences || [],
       phoneBindings: cfg.phoneBindings,
       recentLogs: cfg.recentLogs,
       updatedAt: cfg.updatedAt,
@@ -352,6 +360,53 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     return res.json({ ok: true, message: `Mensaje enviado a +${to}.` });
   });
 
+  app.post('/api/whatsapp/geofences', requireAdminOrRh, (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    const latitude = Number(body.latitude);
+    const longitude = Number(body.longitude);
+    const radiusMeters = Math.max(20, Math.min(50000, Math.round(Number(body.radiusMeters) || 150)));
+
+    if (!name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Ingresa nombre, latitud y longitud válidos para la geocerca.',
+      });
+    }
+
+    const cfg = readWhatsAppBotConfig();
+    const id = String(body.id || '').trim() || `geo_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const geofence: GeofenceConfig = { id, name, latitude, longitude, radiusMeters };
+    const idx = cfg.geofences.findIndex(g => g.id === id);
+    if (idx !== -1) cfg.geofences[idx] = geofence;
+    else cfg.geofences.push(geofence);
+    writeWhatsAppBotConfig(cfg);
+
+    const authUser = (req as any).authUser as Record<string, any>;
+    recordAudit({
+      category: 'whatsapp',
+      action: 'whatsapp_geofence_saved',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || ''),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Guardó geocerca "${name}" (${latitude.toFixed(5)}, ${longitude.toFixed(5)}, radio ${radiusMeters}m)`,
+    });
+
+    return res.json({ ok: true, geofence, geofences: cfg.geofences });
+  });
+
+  app.delete('/api/whatsapp/geofences/:id', requireAdminOrRh, (req, res) => {
+    const cfg = readWhatsAppBotConfig();
+    cfg.geofences = cfg.geofences.filter(g => g.id !== req.params.id);
+    // Quitar referencia de empleados que usaban esa geocerca
+    Object.values(cfg.phoneBindings).forEach(b => {
+      if (b.geofenceId === req.params.id) b.geofenceId = undefined;
+    });
+    writeWhatsAppBotConfig(cfg);
+    return res.json({ ok: true, geofences: cfg.geofences, phoneBindings: cfg.phoneBindings });
+  });
+
   app.post('/api/whatsapp/bindings', requireAdminOrRh, (req, res) => {
     const body = req.body || {};
     const rawEmpId = String(body.employeeId || '').trim();
@@ -366,30 +421,56 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     }
 
     const paddedEmpId = /^\d+$/.test(rawEmpId) ? rawEmpId.padStart(5, '0') : rawEmpId.toUpperCase();
+    const cfg = readWhatsAppBotConfig();
+
+    // Regla estricta 1 Empleado <-> 1 Número de WhatsApp
+    const existingForEmp = Object.entries(cfg.phoneBindings).find(
+      ([k, b]) => k !== phoneKey && String(b?.empleadoId || '').trim().toUpperCase() === paddedEmpId
+    );
+    if (existingForEmp) {
+      return res.status(409).json({
+        ok: false,
+        error: `El empleado #${paddedEmpId} ya está vinculado al número ${existingForEmp[0]}. Desvincúlalo primero si deseas cambiar su teléfono.`,
+      });
+    }
+    const existingForPhone = cfg.phoneBindings[phoneKey];
+    if (
+      existingForPhone &&
+      String(existingForPhone.empleadoId || '').trim().toUpperCase() !== paddedEmpId
+    ) {
+      return res.status(409).json({
+        ok: false,
+        error: `El número ${phoneKey} ya pertenece a #${existingForPhone.empleadoId} (${existingForPhone.nombre}). Desvincúlalo primero.`,
+      });
+    }
+
     const db = readDatabase();
     const empRecord = (db.empleadosDB && (db.empleadosDB[paddedEmpId] || db.empleadosDB[rawEmpId])) as any;
-    const nombre = String(body.nombre || empRecord?.nombre || `Empleado #${paddedEmpId}`).trim();
-    const supervisor = String(body.supervisor || empRecord?.jefe || 'GENERAL').trim();
+    const nombre = String(body.nombre || empRecord?.nombre || existingForPhone?.nombre || `Empleado #${paddedEmpId}`).trim();
+    const supervisor = String(body.supervisor || empRecord?.jefe || existingForPhone?.supervisor || 'GENERAL').trim();
+    const geofenceId = body.geofenceId ? String(body.geofenceId).trim() : undefined;
 
-    const cfg = readWhatsAppBotConfig();
     cfg.phoneBindings[phoneKey] = {
       empleadoId: paddedEmpId,
       nombre,
       supervisor,
-      linkedAt: new Date().toISOString(),
+      requireLocation: body.requireLocation !== undefined ? Boolean(body.requireLocation) : (existingForPhone?.requireLocation ?? true),
+      requirePhoto: body.requirePhoto !== undefined ? Boolean(body.requirePhoto) : (existingForPhone?.requirePhoto ?? true),
+      geofenceId: geofenceId || undefined,
+      linkedAt: existingForPhone?.linkedAt || new Date().toISOString(),
     };
     writeWhatsAppBotConfig(cfg);
 
     const authUser = (req as any).authUser as Record<string, any>;
     recordAudit({
       category: 'whatsapp',
-      action: 'whatsapp_employee_authorized',
+      action: existingForPhone ? 'whatsapp_employee_updated' : 'whatsapp_employee_authorized',
       actorId: String(authUser?.id || ''),
       actorName: String(authUser?.name || authUser?.username || ''),
       actorRole: String(authUser?.role || ''),
       ip: getClientIp(req),
-      summary: `Dio de alta en Checador WhatsApp a #${paddedEmpId} ${nombre} (tel: ${phoneKey})`,
-      meta: { employeeId: paddedEmpId, phoneKey },
+      summary: `${existingForPhone ? 'Actualizó reglas' : 'Dio de alta'} en Checador WhatsApp a #${paddedEmpId} ${nombre} (tel: ${phoneKey}, GPS: ${cfg.phoneBindings[phoneKey].requireLocation ? 'sí' : 'no'}, Foto: ${cfg.phoneBindings[phoneKey].requirePhoto ? 'sí' : 'no'})`,
+      meta: { employeeId: paddedEmpId, phoneKey, geofenceId },
     });
 
     return res.json({ ok: true, phoneBindings: cfg.phoneBindings });
@@ -461,25 +542,23 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
             const lower = incomingText.toLowerCase();
             const binding = cfg.phoneBindings[phoneKey];
 
-            // Permitir desvincular si el colaborador escribe "cambiar" o "desvincular"
+            // Por seguridad (1 usuario = 1 número), solo RH/Admin puede desvincular desde el portal
             if (binding && (lower === 'cambiar' || lower === 'desvincular')) {
-              delete cfg.phoneBindings[phoneKey];
-              writeWhatsAppBotConfig(cfg);
               await sendWhatsAppGraphMessage(
                 cfg,
                 from,
                 {
                   type: 'text',
                   text: {
-                    body: '🔄 Tu WhatsApp fue desvinculado.\n\nResponde ahora únicamente con tu *Número de Empleado* (ejemplo: 00615) para vincularlo nuevamente.',
+                    body: '🔒 Por seguridad, tu cuenta está limitada a *1 solo número de WhatsApp*.\n\nSi cambiaste de celular, solicita a RH que desvincule tu número anterior desde CemenQtime.',
                   },
                 },
-                'Desvinculado por solicitud del usuario'
+                'Cambio bloqueado: solo RH puede desvincular'
               );
               continue;
             }
 
-            // Si el número NO está vinculado, intentar vincular por Número de Empleado
+            // Si el número NO está vinculado, intentar vincular por Número de Empleado (estrictamente 1 usuario = 1 número)
             if (!binding) {
               const onlyDigits = incomingText.replace(/^#/, '').trim();
               if (/^\d{1,6}$/.test(onlyDigits)) {
@@ -494,18 +573,43 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
                   );
 
                 if (foundEmp && (foundEmp.status || 'activo') !== 'inactivo') {
+                  const targetEmpId = String(foundEmp.id || padded).trim().toUpperCase();
+                  const alreadyBound = Object.entries(cfg.phoneBindings).find(
+                    ([k, b]) =>
+                      k !== phoneKey &&
+                      String(b?.empleadoId || '').trim().toUpperCase() === targetEmpId
+                  );
+
+                  if (alreadyBound) {
+                    const last4 = alreadyBound[0].slice(-4);
+                    await sendWhatsAppGraphMessage(
+                      cfg,
+                      from,
+                      {
+                        type: 'text',
+                        text: {
+                          body: `⛔ El colaborador *#${targetEmpId}* ya está vinculado a otro número de WhatsApp (terminación *••••${last4}*).\n\nPor seguridad solo se permite *1 número por usuario*. Si cambiaste de celular, pide a RH que desvincule tu teléfono anterior.`,
+                        },
+                      },
+                      `Bloqueo 1:1 para #${targetEmpId}`
+                    );
+                    continue;
+                  }
+
                   cfg.phoneBindings[phoneKey] = {
-                    empleadoId: String(foundEmp.id || padded),
+                    empleadoId: targetEmpId,
                     nombre: String(foundEmp.nombre || `Empleado ${padded}`),
                     supervisor: String(foundEmp.jefe || 'PROMOTORES CAMPO'),
                     puesto: foundEmp.puesto ? String(foundEmp.puesto) : undefined,
+                    requireLocation: true,
+                    requirePhoto: true,
                     linkedAt: new Date().toISOString(),
                   };
                   writeWhatsAppBotConfig(cfg);
                   await sendCheckinInteractiveButtons(
                     cfg,
                     from,
-                    `✅ ¡Hola ${foundEmp.nombre}! Tu WhatsApp quedó vinculado al ID #${foundEmp.id || padded}.\n\n¿Qué deseas registrar ahora?`
+                    `✅ ¡Hola ${foundEmp.nombre}! Tu WhatsApp quedó vinculado al ID #${targetEmpId}.\n\n¿Qué deseas registrar ahora?`
                   );
                   continue;
                 }
@@ -553,6 +657,10 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
               const tipo: 'entrada' | 'salida' = wantsSalida ? 'salida' : 'entrada';
               const token = crypto.randomBytes(12).toString('hex');
               const now = Date.now();
+              const assignedGeofence = binding.geofenceId
+                ? cfg.geofences.find(g => g.id === binding.geofenceId)
+                : undefined;
+
               fieldCheckinTokens.set(token, {
                 token,
                 employeeId: binding.empleadoId,
@@ -560,8 +668,11 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
                 supervisor: binding.supervisor,
                 puesto: binding.puesto,
                 tipo,
+                requireLocation: binding.requireLocation !== false,
+                requirePhoto: binding.requirePhoto !== false,
+                geofence: assignedGeofence,
                 createdAt: new Date(now).toISOString(),
-                expiresAt: new Date(now + 20 * 60 * 1000).toISOString(),
+                expiresAt: new Date(now + 30 * 60 * 1000).toISOString(),
                 used: false,
               });
 
