@@ -2268,6 +2268,52 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {currentUser.role === 'admin' && (
+                  <div className="bg-[#171821] border border-emerald-500/25 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <HardDrive className="w-4 h-4 text-[#A9DFD8] shrink-0" />
+                        <div>
+                          <p className="text-xs font-bold text-white">
+                            Respaldo Completo de Base de Datos (.tar.gz)
+                          </p>
+                          <p className="text-[11px] text-[#87888C]">
+                            Incluye usuarios, nóminas, evaluaciones, checadas ZKTeco, configuración WhatsApp y bitácora de auditoría.
+                          </p>
+                        </div>
+                      </div>
+                      <a
+                        href="/api/admin/backup"
+                        className="px-3.5 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#93cfc7] text-[#171821] text-xs font-extrabold transition cursor-pointer shrink-0"
+                      >
+                        Descargar Respaldo Ahora
+                      </a>
+                    </div>
+                    <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2">
+                      <code className="text-[11px] font-mono text-slate-300 break-all">
+                        0 3 * * * /ruta/del/repo/scripts/backup-data.sh &gt;&gt; ~/cemenqtime_backups/backup.log 2&gt;&amp;1
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyCommand(
+                            '0 3 * * * /ruta/del/repo/scripts/backup-data.sh >> ~/cemenqtime_backups/backup.log 2>&1',
+                            'cron_backup'
+                          )
+                        }
+                        className="text-[#87888C] hover:text-white cursor-pointer shrink-0"
+                        title="Copiar línea de cron diario"
+                      >
+                        {copiedCmd === 'cron_backup' ? (
+                          <Check className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

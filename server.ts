@@ -9,6 +9,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
+import { spawn } from 'child_process';
 import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
 import type { BiometricDevice, BiometricPunchRecord } from './src/types/biometric';
@@ -1559,6 +1560,49 @@ async function startServer() {
     const limit = Number(req.query.limit) || 200;
     const events = readAuditEvents(AUDIT_LOG_FILE, { category, search, limit });
     return res.json({ ok: true, events });
+  });
+
+  // Descarga directa de respaldo completo (data/ en .tar.gz) — exclusivo para perfil Administrador
+  app.get('/api/admin/backup', requireAuth, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    if (String(authUser?.role || '').toLowerCase() !== 'admin') {
+      return res.status(403).json({ ok: false, error: 'Solo el Administrador General puede descargar respaldos completos.' });
+    }
+    ensureDataDir();
+    const targetDir = fs.existsSync(DATA_DIR) ? DATA_DIR : PERSISTENT_BACKUP_DIR;
+    if (!fs.existsSync(targetDir)) {
+      return res.status(404).json({ ok: false, error: 'No existe carpeta de datos para respaldar.' });
+    }
+
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+    const filename = `cemenqtime-backup-${stamp}.tar.gz`;
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+
+    recordAudit({
+      category: 'system',
+      action: 'backup_downloaded',
+      actorId: String(authUser.id || ''),
+      actorName: String(authUser.name || authUser.username || ''),
+      actorRole: String(authUser.role || ''),
+      ip: getClientIp(req),
+      summary: `Descargó respaldo completo del servidor (${filename})`,
+    });
+
+    const tar = spawn('tar', ['-czf', '-', '--exclude=*.tmp.*', '-C', targetDir, '.']);
+    tar.stdout.pipe(res);
+    tar.on('error', (err) => {
+      console.error('[Backup] Error ejecutando tar:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'No se pudo generar el respaldo tar.gz en este servidor.' });
+      } else {
+        res.end();
+      }
+    });
+    req.on('close', () => {
+      if (!tar.killed) tar.kill();
+    });
   });
 
   // Endpoint para verificar sesión activa vía cookie HttpOnly
