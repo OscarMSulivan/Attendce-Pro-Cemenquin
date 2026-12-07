@@ -74,7 +74,7 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
     return arr.length > 0 ? arr : [DEMO_FALLBACK_PROMOTER];
   }, [empleadosDB]);
 
-  const [activeSubTab, setActiveSubTab] = useState<'simulador' | 'bot_config'>('simulador');
+  const [activeSubTab, setActiveSubTab] = useState<'simulador' | 'bot_config'>('bot_config');
   const [selectedEmpId, setSelectedEmpId] = useState<string>(employeesList[0]?.id || '00999');
   const [empSearch, setEmpSearch] = useState('');
   const [creatingToken, setCreatingToken] = useState(false);
@@ -280,31 +280,20 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-extrabold text-white">
-                Checador WhatsApp · Promotores en Campo
+                Checador WhatsApp · Control de Asistencia en Campo
               </h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                Modo Piloto (Solo Admin)
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                Módulo Activo · Envío Automático al Histórico
               </span>
             </div>
             <p className="text-xs text-[#87888C] mt-1 max-w-2xl">
-              Demostración interactiva lista para presentar a RH: genera enlaces reales de 1 toque para probar desde cualquier celular con <strong className="text-white">GPS real + cámara en vivo</strong> y recibe la checada al instante sin afectar nóminas reales.
+              Da de alta colaboradores para checar por WhatsApp con <strong className="text-white">GPS + selfie</strong>. Cada checada recibida se guarda automáticamente en el <strong className="text-[#A9DFD8]">histórico de asistencias y nómina</strong>.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div className="inline-flex items-center bg-[#171821] p-1 rounded-xl border border-white/[0.08] gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('simulador')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'simulador'
-                  ? 'bg-[#21222D] text-[#A9DFD8] border border-[#A9DFD8]/25'
-                  : 'text-[#87888C] hover:text-white'
-              }`}
-            >
-              Simulador y Checadas
-            </button>
             <button
               type="button"
               onClick={() => setActiveSubTab('bot_config')}
@@ -314,7 +303,18 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
                   : 'text-[#87888C] hover:text-white'
               }`}
             >
-              Bot Real (Meta API)
+              Personal Autorizado y Bot Meta
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('simulador')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeSubTab === 'simulador'
+                  ? 'bg-[#21222D] text-[#A9DFD8] border border-[#A9DFD8]/25'
+                  : 'text-[#87888C] hover:text-white'
+              }`}
+            >
+              Monitor de Checadas ({records.length})
             </button>
           </div>
           {activeSubTab === 'simulador' && records.length > 0 && (
@@ -324,14 +324,14 @@ export const WhatsAppCheckinPilotView: React.FC<WhatsAppCheckinPilotViewProps> =
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-500/35 hover:bg-rose-500/25 transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Limpiar pruebas
+              Limpiar registros
             </button>
           )}
         </div>
       </div>
 
       {activeSubTab === 'bot_config' ? (
-        <WhatsAppBotConfigPanel onShowToast={onShowToast} />
+        <WhatsAppBotConfigPanel onShowToast={onShowToast} employees={employeesList} />
       ) : (
         <>
           {/* KPIs */}

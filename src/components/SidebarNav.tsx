@@ -123,12 +123,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'checador_whatsapp',
-      label: 'Checador WhatsApp (Piloto)',
+      label: 'Checador WhatsApp',
       icon: MessageCircle,
       onClick: () => handleAction(() => onTabChange('checador_whatsapp')),
       isActive: activeTab === 'checador_whatsapp',
       badge: 0,
-      show: isAdminOnly,
+      show: isAdminOnly || currentUser?.role === 'rh',
     },
     {
       id: 'nomina',

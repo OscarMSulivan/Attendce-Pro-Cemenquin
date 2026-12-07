@@ -28,13 +28,19 @@ export interface Employee {
   sueldoDiario?: number; // Sueldo diario del colaborador en MXN
   fechaIngreso?: string; // Fecha de ingreso (YYYY-MM-DD o DD/MM/YYYY)
   antiguedad?: string; // Antigüedad explícita si viene del Excel (si hay fechaIngreso se puede calcular dinámicamente)
+  curp?: string; // CURP del colaborador
+  rfc?: string; // RFC del colaborador
+  nss?: string; // Número de Seguridad Social (IMSS)
+  telefono?: string; // Teléfono / WhatsApp del colaborador
+  correo?: string; // Correo electrónico del colaborador
   turno?: string;
   empresa?: string; // Nombre de la empresa o razón social origen (soporte multi-empresa)
   origenArchivo?: string; // Nombre del archivo desde el que se importó por última vez
   actualizadoEn?: string; // Fecha ISO de última actualización en el padrón permanente
   listaPersonalizada?: boolean; // Si es true, la lista (jefe) fue asignada manualmente y se protege al re-importar
   status?: 'activo' | 'inactivo'; // Estatus laboral en la empresa (inactivo = baja, se excluye de listas semanales)
-  fechaBaja?: string; // Fecha ISO en la que el sistema detectó o registró la baja
+  fechaBaja?: string; // Fecha ISO (YYYY-MM-DD) en la que se registró la baja
+  motivoBaja?: string; // Motivo de la baja laboral
 }
 
 export function isEmployeeActive(emp?: Pick<Employee, 'status'> | null): boolean {

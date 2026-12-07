@@ -32,12 +32,21 @@ interface LogEntry {
   status?: string;
 }
 
+interface WhatsAppEmployeeOption {
+  id: string;
+  nombre: string;
+  jefe?: string;
+  telefono?: string;
+}
+
 interface WhatsAppBotConfigPanelProps {
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  employees?: WhatsAppEmployeeOption[];
 }
 
 export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
   onShowToast,
+  employees = [],
 }) => {
   const [enabled, setEnabled] = useState(false);
   const [phoneNumberId, setPhoneNumberId] = useState('');
@@ -53,6 +62,11 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [phoneBindings, setPhoneBindings] = useState<Record<string, PhoneBinding>>({});
   const [recentLogs, setRecentLogs] = useState<LogEntry[]>([]);
+
+  const [bindEmpSearch, setBindEmpSearch] = useState('');
+  const [bindEmpId, setBindEmpId] = useState('');
+  const [bindPhone, setBindPhone] = useState('');
+  const [isBinding, setIsBinding] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -436,12 +450,12 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
         </button>
       </form>
 
-      {/* Colaboradores vinculados + Registro de mensajes */}
+      {/* Colaboradores autorizados + Registro de mensajes */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-white">
-              Teléfonos Vinculados ({bindingsList.length})
+              Personal Autorizado en WhatsApp ({bindingsList.length})
             </h3>
             <button
               type="button"
@@ -453,9 +467,100 @@ export const WhatsAppBotConfigPanel: React.FC<WhatsAppBotConfigPanelProps> = ({
               Actualizar
             </button>
           </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const targetEmp = employees.find(emp => emp.id === bindEmpId);
+              if (!bindEmpId || !bindPhone.trim()) return;
+              setIsBinding(true);
+              try {
+                const res = await fetch('/api/whatsapp/bindings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    employeeId: bindEmpId,
+                    phone: bindPhone.trim(),
+                    nombre: targetEmp?.nombre,
+                    supervisor: targetEmp?.jefe,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo autorizar.');
+                setPhoneBindings(data.phoneBindings || {});
+                setBindEmpId('');
+                setBindPhone('');
+                setBindEmpSearch('');
+                onShowToast(
+                  `Colaborador ${targetEmp ? targetEmp.nombre : '#' + bindEmpId} dado de alta en Checador WhatsApp.`,
+                  'success'
+                );
+              } catch (err) {
+                onShowToast(err instanceof Error ? err.message : 'Error al dar de alta.', 'error');
+              } finally {
+                setIsBinding(false);
+              }
+            }}
+            className="bg-[#171821] border border-emerald-500/25 rounded-xl p-3 space-y-2"
+          >
+            <div className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
+              Dar de Alta Colaborador
+            </div>
+            <input
+              type="text"
+              value={bindEmpSearch}
+              onChange={e => setBindEmpSearch(e.target.value)}
+              placeholder="Filtrar empleado por nombre o número..."
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-white/10 text-xs text-white placeholder-[#87888C]"
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={bindEmpId}
+                onChange={e => {
+                  const id = e.target.value;
+                  setBindEmpId(id);
+                  const found = employees.find(emp => emp.id === id);
+                  if (found?.telefono && !bindPhone) setBindPhone(found.telefono);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-white/10 text-xs text-white"
+              >
+                <option value="">Seleccionar empleado...</option>
+                {employees
+                  .filter(emp => {
+                    const q = bindEmpSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      emp.nombre.toLowerCase().includes(q) ||
+                      String(emp.id).toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 120)
+                  .map(emp => (
+                    <option key={emp.id} value={emp.id}>
+                      #{emp.id} — {emp.nombre}
+                    </option>
+                  ))}
+              </select>
+              <input
+                type="text"
+                value={bindPhone}
+                onChange={e => setBindPhone(e.target.value)}
+                placeholder="WhatsApp 10 dígitos (ej. 3312345678)"
+                className="px-2.5 py-1.5 rounded-lg bg-[#21222D] border border-white/10 text-xs font-mono text-white placeholder-[#87888C]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isBinding || !bindEmpId || bindPhone.replace(/\D/g, '').length < 10}
+              className="w-full py-1.5 rounded-lg bg-[#A9DFD8] hover:bg-[#93cfc7] text-[#171821] text-xs font-extrabold cursor-pointer disabled:opacity-40"
+            >
+              {isBinding ? 'Guardando...' : '+ Autorizar para Checar por WhatsApp'}
+            </button>
+          </form>
+
           {bindingsList.length === 0 ? (
-            <p className="text-xs text-[#87888C] py-4">
-              Cuando un trabajador escriba su Número de Empleado al bot por primera vez, quedará vinculado automáticamente aquí.
+            <p className="text-xs text-[#87888C] py-3">
+              Da de alta colaboradores arriba, o también se vincularán solos la primera vez que escriban su Número de Empleado al bot.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06] max-h-60 overflow-y-auto">

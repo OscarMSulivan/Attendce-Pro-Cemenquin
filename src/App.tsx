@@ -1993,6 +1993,44 @@ export default function App() {
     }
   };
 
+  // Importar lote de Kardex mapeado desde Excel/CSV conservando horarios y listas fijadas
+  const handleImportKardexEmployees = useCallback(
+    (importedList: Employee[], fileName: string) => {
+      if (!Array.isArray(importedList) || importedList.length === 0) return;
+      const nowISO = new Date().toISOString();
+      const nextMap: Record<string, Employee> = { ...empleadosDB };
+      for (const emp of importedList) {
+        const normId = normalizeEmployeeId(emp.id) || emp.id;
+        if (!normId) continue;
+        const prev = nextMap[normId];
+        nextMap[normId] = {
+          ...(prev || {}),
+          ...emp,
+          id: normId,
+          horario: emp.horario || prev?.horario || asignaciones[normId] || '',
+          jefe: prev?.listaPersonalizada ? prev.jefe : normalizeSupervisorName(emp.jefe || prev?.jefe || 'GENERAL'),
+          listaPersonalizada: Boolean(prev?.listaPersonalizada || emp.listaPersonalizada),
+          origenArchivo: fileName || emp.origenArchivo || prev?.origenArchivo,
+          actualizadoEn: nowISO,
+        };
+      }
+      const merged = mergeAsignaciones(nextMap, asignaciones);
+      setEmpleadosDB(merged);
+      StorageService.saveEmployees(merged);
+      setSavedEmployeesInfo({
+        count: Object.values(merged).filter(isEmployeeActive).length,
+        savedAt: nowISO,
+      });
+      PortalService.pushToServer({ empleadosDB: merged });
+      showToast(
+        `Kardex importado: ${importedList.length} colaboradores actualizados desde "${fileName}".`,
+        'success',
+        'Kardex Importado'
+      );
+    },
+    [empleadosDB, asignaciones, showToast]
+  );
+
   // Crear o actualizar un empleado individualmente desde el módulo "Empleados y Listas"
   const handleUpsertEmployee = useCallback(
     (emp: Employee) => {
@@ -5457,9 +5495,9 @@ export default function App() {
                   />
                 )}
 
-              {/* PILOTO: CHECADOR WHATSAPP PARA PROMOTORES EN CAMPO (EXCLUSIVO ADMINISTRADOR GENERAL) */}
+              {/* MÓDULO OFICIAL: CHECADOR WHATSAPP EN CAMPO (ADMIN / RH) */}
               {portalTab === 'checador_whatsapp' &&
-                (currentUser.role === 'admin' || currentUser.id === 'user_admin') && (
+                (currentUser.role === 'admin' || currentUser.role === 'rh' || currentUser.id === 'user_admin') && (
                   <WhatsAppCheckinPilotView
                     empleadosDB={empleadosDB}
                     records={fieldCheckins}
@@ -5527,6 +5565,7 @@ export default function App() {
                     departmentsCatalog={departmentsCatalog}
                     isLoadingEmployees={isLoadingEmployees}
                     onLoadEmployeesFile={handleLoadEmployees}
+                    onImportKardexEmployees={handleImportKardexEmployees}
                     onUpsertEmployee={handleUpsertEmployee}
                     onBulkUpdateEmployees={handleBulkUpdateEmployees}
                     onDeleteEmployee={handleDeleteEmployee}

@@ -352,6 +352,49 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     return res.json({ ok: true, message: `Mensaje enviado a +${to}.` });
   });
 
+  app.post('/api/whatsapp/bindings', requireAdminOrRh, (req, res) => {
+    const body = req.body || {};
+    const rawEmpId = String(body.employeeId || '').trim();
+    const rawPhone = String(body.phone || '').trim();
+    const phoneKey = normalizeWaPhoneKey(rawPhone);
+
+    if (!rawEmpId) {
+      return res.status(400).json({ ok: false, error: 'Selecciona un empleado válido.' });
+    }
+    if (!phoneKey || phoneKey.length < 10) {
+      return res.status(400).json({ ok: false, error: 'Ingresa un número de WhatsApp válido (mínimo 10 dígitos).' });
+    }
+
+    const paddedEmpId = /^\d+$/.test(rawEmpId) ? rawEmpId.padStart(5, '0') : rawEmpId.toUpperCase();
+    const db = readDatabase();
+    const empRecord = (db.empleadosDB && (db.empleadosDB[paddedEmpId] || db.empleadosDB[rawEmpId])) as any;
+    const nombre = String(body.nombre || empRecord?.nombre || `Empleado #${paddedEmpId}`).trim();
+    const supervisor = String(body.supervisor || empRecord?.jefe || 'GENERAL').trim();
+
+    const cfg = readWhatsAppBotConfig();
+    cfg.phoneBindings[phoneKey] = {
+      empleadoId: paddedEmpId,
+      nombre,
+      supervisor,
+      linkedAt: new Date().toISOString(),
+    };
+    writeWhatsAppBotConfig(cfg);
+
+    const authUser = (req as any).authUser as Record<string, any>;
+    recordAudit({
+      category: 'whatsapp',
+      action: 'whatsapp_employee_authorized',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || ''),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Dio de alta en Checador WhatsApp a #${paddedEmpId} ${nombre} (tel: ${phoneKey})`,
+      meta: { employeeId: paddedEmpId, phoneKey },
+    });
+
+    return res.json({ ok: true, phoneBindings: cfg.phoneBindings });
+  });
+
   app.delete('/api/whatsapp/bindings/:phoneKey', requireAdminOrRh, (req, res) => {
     const cfg = readWhatsAppBotConfig();
     delete cfg.phoneBindings[req.params.phoneKey];

@@ -153,13 +153,64 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
             ? body.photoBase64
             : undefined,
         source,
-        injectedToPayroll: false,
+        injectedToPayroll: true,
       };
 
       const db = readDatabase();
       const prev = Array.isArray(db.fieldCheckins) ? db.fieldCheckins : [];
-      const next = [record, ...prev].slice(0, 200);
-      writeDatabase({ fieldCheckins: next });
+      const next = [record, ...prev].slice(0, 500);
+
+      // Inyección automática al histórico (eventosDB) para que aparezca de inmediato en Nómina y Consulta de Asistencias
+      const normEmpId = /^\d+$/.test(record.employeeId)
+        ? record.employeeId.padStart(5, '0')
+        : record.employeeId.trim().toUpperCase();
+      const currentEventos = (db.eventosDB && typeof db.eventosDB === 'object' ? db.eventosDB : {}) as Record<string, Record<string, any>>;
+      const empDays = { ...(currentEventos[normEmpId] || {}) };
+      const prevDay = empDays[isoDate] || {
+        entradas: {},
+        salidas: {},
+        rstHoras: [],
+        registrosCrudos: [],
+        isRST: false,
+        ret: false,
+        todas: [],
+      };
+      const nextEntradas: Record<string, string[]> = { ...(prevDay.entradas || {}) };
+      const nextSalidas: Record<string, string[]> = { ...(prevDay.salidas || {}) };
+      if (tipo === 'salida') {
+        const list = Array.isArray(nextSalidas['WA']) ? [...nextSalidas['WA']] : [];
+        if (!list.includes(hora)) list.push(hora);
+        nextSalidas['WA'] = list.sort();
+      } else {
+        const list = Array.isArray(nextEntradas['WA']) ? [...nextEntradas['WA']] : [];
+        if (!list.includes(hora)) list.push(hora);
+        nextEntradas['WA'] = list.sort();
+      }
+      const todasSet = new Set<string>(Array.isArray(prevDay.todas) ? prevDay.todas : []);
+      todasSet.add(hora);
+      const nextCrudos = Array.isArray(prevDay.registrosCrudos) ? [...prevDay.registrosCrudos] : [];
+      if (!nextCrudos.some((c: any) => c?.hora === hora && c?.codigo === (tipo === 'salida' ? 'WA_SAL' : 'WA_ENT'))) {
+        nextCrudos.push({
+          hora,
+          tipo: tipo === 'salida' ? 'Salida (WhatsApp GPS)' : 'Entrada (WhatsApp GPS)',
+          codigo: tipo === 'salida' ? 'WA_SAL' : 'WA_ENT',
+          esEntrada: tipo === 'entrada',
+          esSalida: tipo === 'salida',
+        });
+      }
+      empDays[isoDate] = {
+        ...prevDay,
+        entradas: nextEntradas,
+        salidas: nextSalidas,
+        todas: Array.from(todasSet).sort(),
+        registrosCrudos: nextCrudos,
+      };
+      const nextEventosDB = {
+        ...currentEventos,
+        [normEmpId]: empDays,
+      };
+
+      writeDatabase({ fieldCheckins: next, eventosDB: nextEventosDB });
 
       broadcastRealtimeEvent({
         type: 'field_checkin_update',

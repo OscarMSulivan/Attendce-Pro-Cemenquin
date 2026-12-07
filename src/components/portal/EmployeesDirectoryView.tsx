@@ -32,6 +32,7 @@ import {
 } from '../../types/attendance';
 import { DepartmentRecord, PortalUser, getGerentesFromUsers } from '../../types/portal';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../../utils/calendarUtils';
+import { KardexExcelImportModal } from './KardexExcelImportModal';
 
 interface EmployeesDirectoryViewProps {
   empleadosDB: Record<string, Employee>;
@@ -40,6 +41,7 @@ interface EmployeesDirectoryViewProps {
   departmentsCatalog?: DepartmentRecord[];
   isLoadingEmployees: boolean;
   onLoadEmployeesFile: (file: File, empresaTag?: string) => void;
+  onImportKardexEmployees?: (employees: Employee[], fileName: string) => void;
   onUpsertEmployee: (emp: Employee) => void;
   onBulkUpdateEmployees: (
     empIds: string[],
@@ -63,6 +65,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   departmentsCatalog = [],
   isLoadingEmployees,
   onLoadEmployeesFile,
+  onImportKardexEmployees,
   onUpsertEmployee,
   onBulkUpdateEmployees,
   onDeleteEmployee,
@@ -76,6 +79,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   const [filterSchedule, setFilterSchedule] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<'activos' | 'inactivos' | 'todos'>('activos');
   const [empresaUploadTag, setEmpresaUploadTag] = useState<string>('');
+  const [showKardexModal, setShowKardexModal] = useState<boolean>(false);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [bajaTargetEmp, setBajaTargetEmp] = useState<Employee | null>(null);
+  const [bajaDateMode, setBajaDateMode] = useState<'today' | 'custom'>('today');
+  const [bajaCustomDate, setBajaCustomDate] = useState<string>(todayIso);
+  const [bajaMotivo, setBajaMotivo] = useState<string>('');
 
   // Selección múltiple para cambios en bloque
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -103,6 +113,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     sueldoDiario: string;
     fechaIngreso: string;
     antiguedad: string;
+    curp: string;
+    rfc: string;
+    nss: string;
+    telefono: string;
+    correo: string;
+    fechaBaja: string;
+    motivoBaja: string;
     isEdit: boolean;
   }>({
     id: '',
@@ -117,6 +134,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     sueldoDiario: '',
     fechaIngreso: '',
     antiguedad: '',
+    curp: '',
+    rfc: '',
+    nss: '',
+    telefono: '',
+    correo: '',
+    fechaBaja: '',
+    motivoBaja: '',
     isEdit: false,
   });
 
@@ -297,6 +321,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       sueldoDiario: '',
       fechaIngreso: '',
       antiguedad: '',
+      curp: '',
+      rfc: '',
+      nss: '',
+      telefono: '',
+      correo: '',
+      fechaBaja: '',
+      motivoBaja: '',
       isEdit: false,
     });
     setIsModalOpen(true);
@@ -319,6 +350,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
           : '',
       fechaIngreso: emp.fechaIngreso || '',
       antiguedad: emp.antiguedad || '',
+      curp: emp.curp || '',
+      rfc: emp.rfc || '',
+      nss: emp.nss || '',
+      telefono: emp.telefono || '',
+      correo: emp.correo || '',
+      fechaBaja: emp.fechaBaja ? emp.fechaBaja.slice(0, 10) : '',
+      motivoBaja: emp.motivoBaja || '',
       isEdit: true,
     });
     setIsModalOpen(true);
@@ -354,8 +392,19 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       sueldoDiario: cleanSueldoDiario,
       fechaIngreso: editingEmp.fechaIngreso.trim() || undefined,
       antiguedad: editingEmp.antiguedad.trim() || undefined,
+      curp: editingEmp.curp.trim().toUpperCase() || undefined,
+      rfc: editingEmp.rfc.trim().toUpperCase() || undefined,
+      nss: editingEmp.nss.trim() || undefined,
+      telefono: editingEmp.telefono.trim() || undefined,
+      correo: editingEmp.correo.trim() || undefined,
+      ...(editingEmp.isEdit && empleadosDB[cleanId]?.status === 'inactivo'
+        ? {
+            fechaBaja: editingEmp.fechaBaja.trim() || empleadosDB[cleanId]?.fechaBaja,
+            motivoBaja: editingEmp.motivoBaja.trim() || undefined,
+          }
+        : {}),
       listaPersonalizada: true,
-      ...(!editingEmp.isEdit ? { status: 'activo' as const, fechaBaja: undefined } : {}),
+      ...(!editingEmp.isEdit ? { status: 'activo' as const, fechaBaja: undefined, motivoBaja: undefined } : {}),
       actualizadoEn: new Date().toISOString(),
     });
     setIsModalOpen(false);
@@ -459,6 +508,14 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       Fecha_Ingreso: emp.fechaIngreso || '',
       Antiguedad:
         emp.antiguedad || formatAntiguedadFromFechaIngreso(emp.fechaIngreso) || '',
+      CURP: emp.curp || '',
+      RFC: emp.rfc || '',
+      NSS: emp.nss || '',
+      Puesto: emp.puesto || '',
+      Telefono: emp.telefono || '',
+      Correo: emp.correo || '',
+      Fecha_Baja: emp.fechaBaja ? emp.fechaBaja.slice(0, 10) : '',
+      Motivo_Baja: emp.motivoBaja || '',
       Empresa_Origen: emp.empresa || 'SIN ESPECIFICAR',
       Horario_Turno: emp.horario || 'ADMO',
       Lista_Blindada_Manual: emp.listaPersonalizada ? 'SÍ' : 'NO',
@@ -541,6 +598,15 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 <span>{isLoadingEmployees ? 'Importando...' : 'Fusionar Base Excel'}</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowKardexModal(true)}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Importar Kardex (Mapeo)</span>
+            </button>
 
             <button
               type="button"
@@ -1127,13 +1193,20 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const nextStatus = emp.status === 'inactivo' ? 'activo' : 'inactivo';
-                                onUpsertEmployee({
-                                  ...emp,
-                                  status: nextStatus,
-                                  fechaBaja: nextStatus === 'inactivo' ? new Date().toISOString() : undefined,
-                                  actualizadoEn: new Date().toISOString(),
-                                });
+                                if (emp.status === 'inactivo') {
+                                  onUpsertEmployee({
+                                    ...emp,
+                                    status: 'activo',
+                                    fechaBaja: undefined,
+                                    motivoBaja: undefined,
+                                    actualizadoEn: new Date().toISOString(),
+                                  });
+                                } else {
+                                  setBajaTargetEmp(emp);
+                                  setBajaDateMode('today');
+                                  setBajaCustomDate(new Date().toISOString().slice(0, 10));
+                                  setBajaMotivo('');
+                                }
                               }}
                               title={
                                 emp.status === 'inactivo'
@@ -1508,6 +1581,87 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 </div>
               </div>
 
+              {/* Datos fiscales, contacto y registro de baja (Kardex) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.06]">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">CURP</label>
+                  <input
+                    type="text"
+                    value={editingEmp.curp}
+                    onChange={e => setEditingEmp(p => ({ ...p, curp: e.target.value.toUpperCase() }))}
+                    placeholder="18 caracteres"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">RFC</label>
+                  <input
+                    type="text"
+                    value={editingEmp.rfc}
+                    onChange={e => setEditingEmp(p => ({ ...p, rfc: e.target.value.toUpperCase() }))}
+                    placeholder="13 caracteres"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">NSS / IMSS</label>
+                  <input
+                    type="text"
+                    value={editingEmp.nss}
+                    onChange={e => setEditingEmp(p => ({ ...p, nss: e.target.value }))}
+                    placeholder="11 dígitos"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">Teléfono / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={editingEmp.telefono}
+                    onChange={e => setEditingEmp(p => ({ ...p, telefono: e.target.value }))}
+                    placeholder="Ej. 3312345678"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">Correo Electrónico</label>
+                  <input
+                    type="email"
+                    value={editingEmp.correo}
+                    onChange={e => setEditingEmp(p => ({ ...p, correo: e.target.value }))}
+                    placeholder="colaborador@empresa.com"
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              {editingEmp.isEdit && empleadosDB[normalizeEmployeeId(editingEmp.id)]?.status === 'inactivo' && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-rose-300 block mb-1">Fecha de Baja</label>
+                    <input
+                      type="date"
+                      value={editingEmp.fechaBaja}
+                      onChange={e => setEditingEmp(p => ({ ...p, fechaBaja: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-rose-500/30 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-rose-300 block mb-1">Motivo de Baja</label>
+                    <input
+                      type="text"
+                      value={editingEmp.motivoBaja}
+                      onChange={e => setEditingEmp(p => ({ ...p, motivoBaja: e.target.value }))}
+                      placeholder="Ej. Renuncia voluntaria"
+                      className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-rose-500/30 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
                 <button
                   type="button"
@@ -1524,6 +1678,124 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE IMPORTACIÓN DE KARDEX CON MAPEO DE COLUMNAS */}
+      {showKardexModal && (
+        <KardexExcelImportModal
+          existingEmployees={empleadosDB}
+          onClose={() => setShowKardexModal(false)}
+          onImport={(imported, fname) => {
+            if (onImportKardexEmployees) {
+              onImportKardexEmployees(imported, fname);
+            } else {
+              imported.forEach(emp => onUpsertEmployee(emp));
+            }
+            setShowKardexModal(false);
+          }}
+        />
+      )}
+
+      {/* MODAL DE CONFIRMACIÓN DE BAJA CON SELECCIÓN DE FECHA */}
+      {bajaTargetEmp && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#21222D] border border-rose-500/30 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-white">Registrar Baja de Colaborador</h3>
+                <p className="text-xs text-[#87888C] mt-0.5">
+                  #{bajaTargetEmp.id} · <strong className="text-white">{bajaTargetEmp.nombre}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBajaTargetEmp(null)}
+                className="p-1.5 text-[#87888C] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <p className="font-bold text-slate-200">¿Con qué fecha deseas registrar la baja?</p>
+              <label className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                bajaDateMode === 'today' ? 'bg-rose-500/15 border-rose-500/40 text-white' : 'bg-[#171821] border-white/10 text-slate-300'
+              }`}>
+                <input
+                  type="radio"
+                  name="bajaDateMode"
+                  checked={bajaDateMode === 'today'}
+                  onChange={() => setBajaDateMode('today')}
+                />
+                <span>
+                  <strong>Día en curso (Hoy)</strong> — <code className="text-[#A9DFD8]">{todayIso}</code>
+                </span>
+              </label>
+
+              <label className={`flex flex-col gap-2 p-3 rounded-xl border cursor-pointer ${
+                bajaDateMode === 'custom' ? 'bg-rose-500/15 border-rose-500/40 text-white' : 'bg-[#171821] border-white/10 text-slate-300'
+              }`}>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="radio"
+                    name="bajaDateMode"
+                    checked={bajaDateMode === 'custom'}
+                    onChange={() => setBajaDateMode('custom')}
+                  />
+                  <strong>Elegir otra fecha específica</strong>
+                </div>
+                {bajaDateMode === 'custom' && (
+                  <input
+                    type="date"
+                    value={bajaCustomDate}
+                    onChange={e => setBajaCustomDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#171821] border border-white/15 text-xs text-white"
+                  />
+                )}
+              </label>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#87888C] mb-1">
+                  Motivo de baja (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={bajaMotivo}
+                  onChange={e => setBajaMotivo(e.target.value)}
+                  placeholder="Ej. Renuncia voluntaria, Término de contrato..."
+                  className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setBajaTargetEmp(null)}
+                className="px-4 py-2 rounded-xl bg-[#171821] text-xs font-bold text-[#87888C] hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const finalDate = bajaDateMode === 'today' ? todayIso : bajaCustomDate || todayIso;
+                  onUpsertEmployee({
+                    ...bajaTargetEmp,
+                    status: 'inactivo',
+                    fechaBaja: finalDate,
+                    motivoBaja: bajaMotivo.trim() || undefined,
+                    actualizadoEn: new Date().toISOString(),
+                  });
+                  setBajaTargetEmp(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Confirmar Baja
+              </button>
+            </div>
           </div>
         </div>
       )}
