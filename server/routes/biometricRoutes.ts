@@ -158,8 +158,42 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   const admsLastSeenMem = new Map<string, string>();
   const ADMS_TIMEZONE = String(process.env.ADMS_TIMEZONE || '-6').trim();
 
+  // Lector tolerante para cuerpos ADMS de relojes ZKTeco (evita BadRequestError: request aborted de raw-body
+  // cuando el firmware del reloj cierra el socket antes de completar Content-Length o usa HTTP/1.0)
+  function readAdmsTextBody(req: express.Request, maxBytes = 10 * 1024 * 1024): Promise<string> {
+    if (typeof req.body === 'string') return Promise.resolve(req.body);
+    return new Promise(resolve => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve(Buffer.concat(chunks).toString('utf-8'));
+      };
+      req.on('data', (chunk: Buffer | string) => {
+        if (done) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8');
+        if (total + buf.length <= maxBytes) {
+          chunks.push(buf);
+          total += buf.length;
+        }
+      });
+      req.on('end', finish);
+      req.on('aborted', finish);
+      req.on('close', finish);
+      req.on('error', finish);
+    });
+  }
+
   // --- PROTOCOLO ZKTECO ADMS / ICLOCK (HTTP directo desde el reloj) ---
-  app.get('/iclock/cdata', (req, res) => {
+  app.use('/iclock', (req, _res, next) => {
+    const ip = getClientIp(req);
+    console.log(`[ADMS] ${req.method} ${req.originalUrl} (ip=${ip})`);
+    next();
+  });
+
+  app.get(['/iclock/cdata', '/iclock/cdata.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
       admsLastSeenMem.set(sn, new Date().toISOString());
@@ -171,12 +205,15 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       }
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    // Respuesta estándar ADMS para inicializar el reloj en modo tiempo real
+    // Respuesta estándar ADMS (incluye Stamp=0 para firmwares UA860 y ATTLOGStamp=0 para Push v2+)
     return res.send(
       [
         `GET OPTION FROM: ${sn}`,
+        'Stamp=0',
         'ATTLOGStamp=0',
+        'OpStamp=9999',
         'OPERLOGStamp=9999',
+        'PhotoStamp=None',
         'ATTPHOTOStamp=None',
         'ErrorDelay=30',
         'Delay=10',
@@ -191,52 +228,48 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     );
   });
 
-  app.post(
-    '/iclock/cdata',
-    express.text({ type: '*/*', limit: '10mb' }),
-    (req, res) => {
-      const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
-      const table = String(req.query.table || '').trim().toUpperCase();
-      const rawBody = typeof req.body === 'string' ? req.body : '';
+  app.post(['/iclock/cdata', '/iclock/cdata.aspx'], async (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
+    const table = String(req.query.table || '').trim().toUpperCase();
+    const rawBody = await readAdmsTextBody(req, 10 * 1024 * 1024);
 
-      let added = 0;
-      if (sn) {
-        admsLastSeenMem.set(sn, new Date().toISOString());
-      }
-
-      if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
-        const store = readBiometricHub();
-        const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
-        const parsed = parseAdmsAttlogBody(rawBody, {
-          deviceSn: sn || undefined,
-          deviceId: dev?.id,
-          deviceName: dev?.name || (sn ? `ZKTeco ${sn}` : 'ZKTeco ADMS'),
-        });
-        added = upsertBiometricPunches(store, parsed);
-        if (sn) {
-          touchOrRegisterAdmsDevice(store, sn, added);
-        }
-        if (added > 0 || !dev) {
-          writeBiometricHub(store);
-        }
-        console.log(
-          `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} leídas=${parsed.length} nuevas=${added}`
-        );
-      } else if (sn) {
-        const store = readBiometricHub();
-        const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-        if (!exists) {
-          touchOrRegisterAdmsDevice(store, sn, 0);
-          writeBiometricHub(store);
-        }
-      }
-
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      return res.send(`OK: ${added}\n`);
+    let added = 0;
+    if (sn) {
+      admsLastSeenMem.set(sn, new Date().toISOString());
     }
-  );
 
-  app.get('/iclock/getrequest', (req, res) => {
+    if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
+      const store = readBiometricHub();
+      const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
+      const parsed = parseAdmsAttlogBody(rawBody, {
+        deviceSn: sn || undefined,
+        deviceId: dev?.id,
+        deviceName: dev?.name || (sn ? `ZKTeco ${sn}` : 'ZKTeco ADMS'),
+      });
+      added = upsertBiometricPunches(store, parsed);
+      if (sn) {
+        touchOrRegisterAdmsDevice(store, sn, added);
+      }
+      if (added > 0 || !dev) {
+        writeBiometricHub(store);
+      }
+      console.log(
+        `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} bytes=${rawBody.length} leídas=${parsed.length} nuevas=${added}`
+      );
+    } else if (sn) {
+      const store = readBiometricHub();
+      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+      if (!exists) {
+        touchOrRegisterAdmsDevice(store, sn, 0);
+        writeBiometricHub(store);
+      }
+    }
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.send(`OK: ${added}\n`);
+  });
+
+  app.get(['/iclock/getrequest', '/iclock/getrequest.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
       admsLastSeenMem.set(sn, new Date().toISOString());
@@ -251,7 +284,17 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return res.send('OK\n');
   });
 
-  app.post('/iclock/devicecmd', express.text({ type: '*/*', limit: '2mb' }), (_req, res) => {
+  app.post(['/iclock/devicecmd', '/iclock/devicecmd.aspx'], async (req, res) => {
+    await readAdmsTextBody(req, 2 * 1024 * 1024);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.send('OK\n');
+  });
+
+  app.all(['/iclock/ping', '/iclock/registry'], async (req, res) => {
+    const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
+    if (sn) {
+      admsLastSeenMem.set(sn, new Date().toISOString());
+    }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send('OK\n');
   });
