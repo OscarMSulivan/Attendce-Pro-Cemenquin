@@ -10,6 +10,8 @@ import {
   DEFAULT_CONTPAQI_CONFIG,
 } from '../src/services/contpaqiExportService';
 import {
+  createRateLimiter,
+  getClientIp,
   hashPassword,
   isPasswordHashed,
   sanitizePortalStateForUser,
@@ -197,3 +199,32 @@ test('zkProtocol: buildZkUdpPacket construye cabecera de 8 bytes con checksum vÃ
   assert.equal(pkt.readUInt16LE(6), 0x0001);
   assert.equal(pkt.readUInt16LE(2), computeZkChecksum(pkt));
 });
+
+test('serverSecurity: createRateLimiter bloquea fuerza bruta, respeta reset y ventana de tiempo', () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, maxAttempts: 3 });
+  const t0 = 1_000_000;
+
+  assert.equal(limiter.check('1.2.3.4', t0).allowed, true);
+  limiter.recordFailure('1.2.3.4', t0);
+  limiter.recordFailure('1.2.3.4', t0 + 1000);
+  assert.equal(limiter.check('1.2.3.4', t0 + 2000).allowed, true);
+  limiter.recordFailure('1.2.3.4', t0 + 3000);
+
+  const blocked = limiter.check('1.2.3.4', t0 + 4000);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 55);
+
+  // DespuÃ©s de vencer la ventana vuelve a permitir
+  assert.equal(limiter.check('1.2.3.4', t0 + 61_000).allowed, true);
+
+  // Reset libera de inmediato
+  limiter.consume('5.6.7.8', t0);
+  limiter.consume('5.6.7.8', t0);
+  limiter.consume('5.6.7.8', t0);
+  assert.equal(limiter.consume('5.6.7.8', t0).allowed, false);
+  limiter.reset('5.6.7.8');
+  assert.equal(limiter.consume('5.6.7.8', t0).allowed, true);
+
+  assert.equal(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.5, 10.0.0.1' } }), '203.0.113.5');
+});
+

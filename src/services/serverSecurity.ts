@@ -229,3 +229,88 @@ export function sanitizePortalStateForUser(
     evaluationRecords: sanitizedEvalRecords,
   };
 }
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSec: number;
+}
+
+export interface RateLimiter {
+  check(key: string, nowMs?: number): RateLimitResult;
+  recordFailure(key: string, nowMs?: number): RateLimitResult;
+  consume(key: string, nowMs?: number): RateLimitResult;
+  reset(key: string): void;
+}
+
+export function createRateLimiter(opts: { windowMs: number; maxAttempts: number }): RateLimiter {
+  // shortcut: almacenamiento en memoria por proceso; migrar a Redis solo si escalas a múltiples instancias PM2 en cluster
+  const store = new Map<string, { count: number; resetAt: number }>();
+
+  const prune = (now: number) => {
+    if (store.size < 500) return;
+    for (const [k, v] of store.entries()) {
+      if (v.resetAt <= now) store.delete(k);
+    }
+  };
+
+  const check = (key: string, nowMs = Date.now()): RateLimitResult => {
+    const entry = store.get(key);
+    if (!entry || entry.resetAt <= nowMs) {
+      if (entry) store.delete(key);
+      return { allowed: true, remaining: opts.maxAttempts, retryAfterSec: 0 };
+    }
+    const remaining = Math.max(0, opts.maxAttempts - entry.count);
+    const allowed = entry.count < opts.maxAttempts;
+    return {
+      allowed,
+      remaining,
+      retryAfterSec: allowed ? 0 : Math.max(1, Math.ceil((entry.resetAt - nowMs) / 1000)),
+    };
+  };
+
+  const recordFailure = (key: string, nowMs = Date.now()): RateLimitResult => {
+    prune(nowMs);
+    const entry = store.get(key);
+    if (!entry || entry.resetAt <= nowMs) {
+      const next = { count: 1, resetAt: nowMs + opts.windowMs };
+      store.set(key, next);
+      const allowed = next.count < opts.maxAttempts;
+      return {
+        allowed,
+        remaining: Math.max(0, opts.maxAttempts - next.count),
+        retryAfterSec: allowed ? 0 : Math.max(1, Math.ceil(opts.windowMs / 1000)),
+      };
+    }
+    entry.count += 1;
+    const allowed = entry.count < opts.maxAttempts;
+    return {
+      allowed,
+      remaining: Math.max(0, opts.maxAttempts - entry.count),
+      retryAfterSec: allowed ? 0 : Math.max(1, Math.ceil((entry.resetAt - nowMs) / 1000)),
+    };
+  };
+
+  const consume = (key: string, nowMs = Date.now()): RateLimitResult => {
+    const current = check(key, nowMs);
+    if (!current.allowed) return current;
+    recordFailure(key, nowMs);
+    return {
+      allowed: true,
+      remaining: Math.max(0, current.remaining - 1),
+      retryAfterSec: 0,
+    };
+  };
+
+  const reset = (key: string) => {
+    store.delete(key);
+  };
+
+  return { check, recordFailure, consume, reset };
+}
+
+export function getClientIp(req: { headers?: Record<string, any>; socket?: { remoteAddress?: string } }): string {
+  const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || String(req.socket?.remoteAddress || 'unknown').trim();
+}
+

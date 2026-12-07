@@ -23,6 +23,8 @@ import {
 } from './src/services/zkProtocol';
 import {
   canUserSeeSalaries,
+  createRateLimiter,
+  getClientIp,
   getStateCacheTier,
   hashPassword,
   isAdminOrRhUser,
@@ -1239,6 +1241,20 @@ function broadcastRealtimeEvent(payload: Record<string, unknown>) {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+
+  // Cabeceras básicas de endurecimiento HTTP (clickjacking, MIME sniffing y política de permisos)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    next();
+  });
+
+  // Protección anti fuerza bruta en autenticación y recuperación de contraseña
+  const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
+  const recoverLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 5 });
 
   // Soporte para subida de formatos firmados y Excels trabajados en base64 (hasta 50 MB)
   // y captura de rawBody para verificación HMAC de webhooks (Meta WhatsApp)
@@ -1527,7 +1543,7 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  // Endpoint de autenticación validado en servidor (con verificación scrypt + migración automática de plaintext)
+  // Endpoint de autenticación validado en servidor (con verificación scrypt + rate limit anti fuerza bruta)
   app.post('/api/auth/login', (req, res) => {
     try {
       const { identifier, password } = req.body || {};
@@ -1536,6 +1552,21 @@ async function startServer() {
       if (!cleanId || !cleanPass) {
         return res.status(400).json({ ok: false, error: 'Credenciales incompletas.' });
       }
+
+      const clientIp = getClientIp(req);
+      const userKey = `${clientIp}:${cleanId}`;
+      const ipLimit = loginLimiter.check(clientIp);
+      const userLimit = loginLimiter.check(userKey);
+      if (!ipLimit.allowed || !userLimit.allowed) {
+        const retrySec = Math.max(ipLimit.retryAfterSec, userLimit.retryAfterSec);
+        res.setHeader('Retry-After', String(retrySec));
+        const waitMin = Math.max(1, Math.ceil(retrySec / 60));
+        return res.status(429).json({
+          ok: false,
+          error: `Demasiados intentos fallidos. Espera ${waitMin} minuto(s) antes de volver a intentar.`,
+        });
+      }
+
       const db = readDatabase();
       const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
       const paddedId = /^\d+$/.test(cleanId) ? cleanId.padStart(5, '0') : cleanId;
@@ -1558,11 +1589,15 @@ async function startServer() {
       });
 
       if (!matched) {
+        loginLimiter.recordFailure(clientIp);
+        loginLimiter.recordFailure(userKey);
         return res.status(401).json({
           ok: false,
           error: 'Usuario, número de empleado o contraseña incorrectos.',
         });
       }
+
+      loginLimiter.reset(userKey);
 
       // Migrar automáticamente contraseña legada en texto plano a hash scrypt
       if (!isPasswordHashed(matched.password)) {
@@ -2365,6 +2400,15 @@ async function startServer() {
   // Endpoint para recuperación de contraseña por correo electrónico (sin exponer el código cuando el correo fue enviado)
   app.post('/api/auth/recover-password', async (req, res) => {
     try {
+      const rate = recoverLimiter.consume(`recover:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        const waitMin = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+        return res.status(429).json({
+          ok: false,
+          error: `Demasiadas solicitudes de recuperación. Espera ${waitMin} minuto(s) e intenta de nuevo.`,
+        });
+      }
       const { identifier, users: clientUsers } = req.body || {};
       const cleanId = String(identifier || '').trim().toLowerCase();
       if (!cleanId) {
@@ -2479,6 +2523,15 @@ async function startServer() {
   // Endpoint para verificar el código de 6 dígitos en el servidor y actualizar la contraseña de forma segura
   app.post('/api/auth/verify-reset-password', (req, res) => {
     try {
+      const rate = recoverLimiter.consume(`verify:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        const waitMin = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+        return res.status(429).json({
+          ok: false,
+          error: `Demasiados intentos de verificación. Espera ${waitMin} minuto(s) e intenta de nuevo.`,
+        });
+      }
       const { userId, code, newPassword, users: clientUsers } = req.body || {};
       const cleanUserId = String(userId || '').trim();
       const cleanCode = String(code || '').trim();
