@@ -25,7 +25,7 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
     }
   };
 
-  app.post('/api/field-checkin/token', requireAuth, (req, res) => {
+  app.post('/api/field-checkin/token', requireAdminOrRh, (req, res) => {
     try {
       cleanupExpiredFieldTokens();
       const body = req.body || {};
@@ -75,13 +75,41 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
     return res.json({ ok: true, session });
   });
 
-  app.get('/api/field-checkin/records', requireAuth, (_req, res) => {
+  app.get('/api/field-checkin/records', requireAuth, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any> | undefined;
+    const role = String(authUser?.role || '').toLowerCase();
     const db = readDatabase();
-    const records = Array.isArray(db.fieldCheckins) ? db.fieldCheckins : [];
+    const allRecords = Array.isArray(db.fieldCheckins) ? db.fieldCheckins : [];
+    if (role === 'admin' || role === 'rh') {
+      return res.json({ ok: true, records: allRecords });
+    }
+    const allowedSupervisors = new Set<string>(
+      [
+        authUser?.supervisorName,
+        authUser?.name,
+        ...(Array.isArray(authUser?.assignedLists) ? authUser.assignedLists : []),
+      ]
+        .filter(Boolean)
+        .map((s: any) => String(s).trim().toUpperCase())
+    );
+    const records = allRecords.filter((r: any) =>
+      allowedSupervisors.has(String(r?.supervisor || '').trim().toUpperCase())
+    );
     return res.json({ ok: true, records });
   });
 
-  app.post('/api/field-checkin/submit', (req, res) => {
+  const ALLOWED_PHOTO_DATA_URI = /^data:image\/(jpeg|jpg|png|webp);base64,/i;
+  const MAX_PHOTO_BASE64_CHARS = 2_000_000; // ~1.5 MB en base64
+
+  app.post(
+    '/api/field-checkin/submit',
+    (req, res, next) => {
+      if (req.body?.source === 'whatsapp_simulator') {
+        return requireAdminOrRh(req, res, next);
+      }
+      return next();
+    },
+    (req, res) => {
     try {
       cleanupExpiredFieldTokens();
       const body = req.body || {};
@@ -123,8 +151,24 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
 
       const lat = typeof body.latitude === 'number' && Number.isFinite(body.latitude) ? body.latitude : null;
       const lng = typeof body.longitude === 'number' && Number.isFinite(body.longitude) ? body.longitude : null;
+      if (typeof body.photoBase64 === 'string' && body.photoBase64.trim()) {
+        if (!ALLOWED_PHOTO_DATA_URI.test(body.photoBase64)) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Formato de fotografía no permitido. Usa únicamente imagen JPEG, PNG o WebP.',
+          });
+        }
+        if (body.photoBase64.length > MAX_PHOTO_BASE64_CHARS) {
+          return res.status(400).json({
+            ok: false,
+            error: 'La fotografía excede el tamaño máximo permitido (1.5 MB).',
+          });
+        }
+      }
       const photoBase64 =
-        typeof body.photoBase64 === 'string' && body.photoBase64.startsWith('data:image/')
+        typeof body.photoBase64 === 'string' &&
+        ALLOWED_PHOTO_DATA_URI.test(body.photoBase64) &&
+        body.photoBase64.length <= MAX_PHOTO_BASE64_CHARS
           ? body.photoBase64
           : undefined;
 
@@ -278,7 +322,7 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
     }
   });
 
-  app.post('/api/field-checkin/records/:id/mark-injected', requireAuth, (req, res) => {
+  app.post('/api/field-checkin/records/:id/mark-injected', requireAdminOrRh, (req, res) => {
     const id = String(req.params.id || '').trim();
     const db = readDatabase();
     const prev = Array.isArray(db.fieldCheckins) ? (db.fieldCheckins as any[]) : [];

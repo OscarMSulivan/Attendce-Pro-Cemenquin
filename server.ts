@@ -1445,27 +1445,88 @@ async function startServer() {
         allowAdminFields && body.config && typeof body.config === 'object' && body.config.emailServer
           ? (body.config.emailServer as ServerEmailConfig)
           : undefined;
+
+      // Evitar escalada de privilegios: solo un Administrador General puede crear o promover usuarios con role='admin'
+      const isStrictAdmin = String(authUser?.role || '').toLowerCase() === 'admin';
+      const existingAdmins = new Set<string>(
+        (Array.isArray(beforeDb.users) ? beforeDb.users : [])
+          .filter((u: any) => String(u?.role || '').toLowerCase() === 'admin')
+          .map((u: any) => String(u.id))
+      );
+      const sanitizedUsers =
+        allowAdminFields && Array.isArray(body.users)
+          ? body.users.map((u: any) => {
+              if (!u || typeof u !== 'object') return u;
+              if (!isStrictAdmin && String(u.role || '').toLowerCase() === 'admin' && !existingAdmins.has(String(u.id))) {
+                return { ...u, role: 'rh' };
+              }
+              return u;
+            })
+          : undefined;
+
+      // Validar cantidades numéricas en empleadosDB (sueldoDiario >= 0 y <= 1,000,000)
+      let sanitizedEmpleadosDB: Record<string, any> | undefined;
+      if (allowAdminFields && body.empleadosDB && typeof body.empleadosDB === 'object') {
+        sanitizedEmpleadosDB = {};
+        for (const [empKey, empVal] of Object.entries(body.empleadosDB as Record<string, any>)) {
+          if (!empVal || typeof empVal !== 'object') continue;
+          const cleanEmp = { ...empVal };
+          if (cleanEmp.sueldoDiario !== undefined) {
+            const num = Number(cleanEmp.sueldoDiario);
+            cleanEmp.sueldoDiario = Number.isFinite(num) && num >= 0 && num <= 1_000_000 ? num : 0;
+          }
+          sanitizedEmpleadosDB[empKey] = cleanEmp;
+        }
+      }
+
+      // Si el usuario no tiene permiso salarial, preservar campos de sueldo/incremento en evaluationRecords
+      let sanitizedEvalRecords: any[] | undefined;
+      if (Array.isArray(body.evaluationRecords)) {
+        if (canUserSeeSalaries(authUser)) {
+          sanitizedEvalRecords = body.evaluationRecords;
+        } else {
+          const prevById = new Map<string, Record<string, any>>();
+          if (Array.isArray(beforeDb.evaluationRecords)) {
+            for (const rec of beforeDb.evaluationRecords as Array<Record<string, any>>) {
+              if (rec?.id) prevById.set(String(rec.id), rec);
+            }
+          }
+          sanitizedEvalRecords = body.evaluationRecords.map((rec: any) => {
+            if (!rec || typeof rec !== 'object') return rec;
+            const prev = prevById.get(String(rec.id));
+            return {
+              ...rec,
+              sueldoActual: prev?.sueldoActual,
+              sueldoNuevo: prev?.sueldoNuevo,
+              incrementoPesos: prev?.incrementoPesos,
+              incrementoPorcentaje: prev?.incrementoPorcentaje,
+              presupuestoAsignado: prev?.presupuestoAsignado,
+            };
+          });
+        }
+      }
+
       const updated = writeDatabase({
-        ...(allowAdminFields && Array.isArray(body.users) ? { users: body.users } : {}),
+        ...(sanitizedUsers ? { users: sanitizedUsers } : {}),
         ...(allowAdminFields && Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
         ...(Array.isArray(body.incidents) ? { incidents: body.incidents } : {}),
         ...(body.releases && typeof body.releases === 'object' ? { releases: body.releases } : {}),
-        ...(Array.isArray(body.dispersals) ? { dispersals: body.dispersals } : {}),
+        ...(allowAdminFields && Array.isArray(body.dispersals) ? { dispersals: body.dispersals } : {}),
         ...(allowAdminFields && body.deleteDispersal ? { deleteDispersal: true } : {}),
         ...(Array.isArray(body.notifications) ? { notifications: body.notifications } : {}),
-        ...(body.empleadosDB && typeof body.empleadosDB === 'object' ? { empleadosDB: body.empleadosDB } : {}),
+        ...(sanitizedEmpleadosDB ? { empleadosDB: sanitizedEmpleadosDB } : {}),
         ...(allowAdminFields && Array.isArray(body.deletedEmployeeIds) ? { deletedEmployeeIds: body.deletedEmployeeIds } : {}),
         ...(allowAdminFields && body.replaceEmpleadosDB ? { replaceEmpleadosDB: true } : {}),
-        ...(body.eventosDB && typeof body.eventosDB === 'object' ? { eventosDB: body.eventosDB } : {}),
+        ...(allowAdminFields && body.eventosDB && typeof body.eventosDB === 'object' ? { eventosDB: body.eventosDB } : {}),
         ...(allowAdminFields && body.replaceEventosDB ? { replaceEventosDB: true } : {}),
-        ...(body.vacacionesDB && typeof body.vacacionesDB === 'object' ? { vacacionesDB: body.vacacionesDB } : {}),
-        ...(Array.isArray(body.reportes) ? { reportes: body.reportes } : {}),
+        ...(allowAdminFields && body.vacacionesDB && typeof body.vacacionesDB === 'object' ? { vacacionesDB: body.vacacionesDB } : {}),
+        ...(allowAdminFields && Array.isArray(body.reportes) ? { reportes: body.reportes } : {}),
         ...(allowAdminFields && body.clearReportes ? { clearReportes: true } : {}),
-        ...(body.resumen !== undefined ? { resumen: body.resumen } : {}),
+        ...(allowAdminFields && body.resumen !== undefined ? { resumen: body.resumen } : {}),
         ...(typeof body.selectedWeek === 'string' ? { selectedWeek: body.selectedWeek } : {}),
-        ...(body.horarios && typeof body.horarios === 'object' ? { horarios: body.horarios } : {}),
+        ...(allowAdminFields && body.horarios && typeof body.horarios === 'object' ? { horarios: body.horarios } : {}),
         ...(allowAdminFields && Array.isArray(body.deletedHorarioCodes) ? { deletedHorarioCodes: body.deletedHorarioCodes } : {}),
-        ...(body.asignaciones && typeof body.asignaciones === 'object' ? { asignaciones: body.asignaciones } : {}),
+        ...(allowAdminFields && body.asignaciones && typeof body.asignaciones === 'object' ? { asignaciones: body.asignaciones } : {}),
         ...(allowAdminFields && body.config && typeof body.config === 'object' ? { config: body.config } : {}),
         ...(allowAdminFields && body.emailConfig && typeof body.emailConfig === 'object'
           ? { emailConfig: body.emailConfig }
@@ -1475,18 +1536,14 @@ async function startServer() {
         ...(allowAdminFields && Array.isArray(body.evaluationCampaigns)
           ? { evaluationCampaigns: body.evaluationCampaigns }
           : {}),
-        ...(Array.isArray(body.evaluationRecords) && canUserSeeSalaries(authUser)
-          ? { evaluationRecords: body.evaluationRecords }
-          : Array.isArray(body.evaluationRecords)
-          ? { evaluationRecords: body.evaluationRecords }
-          : {}),
+        ...(sanitizedEvalRecords ? { evaluationRecords: sanitizedEvalRecords } : {}),
         ...(allowAdminFields && Array.isArray(body.departmentsCatalog)
           ? { departmentsCatalog: body.departmentsCatalog }
           : {}),
       } as Partial<ServerPortalDatabase>);
 
       const hasEmployeeChanges =
-        (body.empleadosDB && typeof body.empleadosDB === 'object') ||
+        Boolean(sanitizedEmpleadosDB) ||
         (allowAdminFields && Array.isArray(body.deletedEmployeeIds));
 
       const shouldBroadcastReportes =

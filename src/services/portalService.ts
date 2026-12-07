@@ -561,7 +561,6 @@ export class PortalService {
     if (updatedUser.id === 'user_sup_oscar') {
       updatedUser.employeeId = '00615';
       if (!updatedUser.username) updatedUser.username = '00615';
-      if (!updatedUser.password) updatedUser.password = '00615';
     }
     const isOmar =
       updatedUser.id === 'user_sup_omar' ||
@@ -573,7 +572,6 @@ export class PortalService {
         id: 'user_sup_eudis',
         name: 'Eudis Zenon (Supervisor)',
         username: '00053',
-        password: updatedUser.password || '00053',
         email: 'eudis.zenon@empresa.com',
         employeeId: '00053',
         supervisorName: 'EUDIS ZENON',
@@ -581,18 +579,12 @@ export class PortalService {
       };
     }
 
-    // Completar username y password por defecto para usuarios preexistentes
+    // Completar username por defecto para usuarios preexistentes (las contraseñas las valida el servidor)
     if (!updatedUser.username) {
       if (updatedUser.id === 'user_admin') updatedUser.username = 'admin';
       else if (updatedUser.id === 'user_rh') updatedUser.username = 'rh';
       else if (updatedUser.employeeId) updatedUser.username = normalizeEmployeeId(updatedUser.employeeId);
       else updatedUser.username = updatedUser.email.split('@')[0];
-    }
-    if (!updatedUser.password) {
-      if (updatedUser.id === 'user_admin') updatedUser.password = 'admin123';
-      else if (updatedUser.id === 'user_rh') updatedUser.password = 'rh123';
-      else if (updatedUser.employeeId) updatedUser.password = normalizeEmployeeId(updatedUser.employeeId);
-      else updatedUser.password = '12345';
     }
 
     if (updatedUser.supervisorName) {

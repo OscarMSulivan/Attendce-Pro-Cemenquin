@@ -367,10 +367,18 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     const longitude = Number(body.longitude);
     const radiusMeters = Math.max(20, Math.min(50000, Math.round(Number(body.radiusMeters) || 150)));
 
-    if (!name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    if (
+      !name ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
       return res.status(400).json({
         ok: false,
-        error: 'Ingresa nombre, latitud y longitud válidos para la geocerca.',
+        error: 'Ingresa nombre, latitud (-90 a 90) y longitud (-180 a 180) válidos para la geocerca.',
       });
     }
 
