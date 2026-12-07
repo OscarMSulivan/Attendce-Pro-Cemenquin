@@ -37,6 +37,12 @@ import {
   verifyPassword,
   verifySessionToken,
 } from './src/services/serverSecurity';
+import {
+  appendAuditEvent,
+  detectPortalSyncAuditEvents,
+  readAuditEvents,
+  type AuditEventInput,
+} from './src/services/serverAudit';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.CEMENQTIME_DATA_DIR
@@ -48,6 +54,7 @@ const BIOMETRIC_HUB_FILE = path.join(DATA_DIR, 'biometric_hub.json');
 const WHATSAPP_BOT_FILE = path.join(DATA_DIR, 'whatsapp_bot_config.json');
 const RUNTIME_TOKENS_FILE = path.join(DATA_DIR, 'runtime_tokens.json');
 const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session_secret');
+const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit_log.jsonl');
 
 // Espejo persistente fuera de la carpeta del repositorio git para que ningún git pull / rebuild borre usuarios ni datos
 const PERSISTENT_BACKUP_DIR = path.join(os.homedir(), '.cemenqtime_data');
@@ -56,6 +63,11 @@ const PERSISTENT_BACKUP_DB_FILE = path.join(PERSISTENT_BACKUP_DIR, 'portal_db.js
 const PERSISTENT_BACKUP_BIOMETRIC_FILE = path.join(PERSISTENT_BACKUP_DIR, 'biometric_hub.json');
 const PERSISTENT_BACKUP_WHATSAPP_FILE = path.join(PERSISTENT_BACKUP_DIR, 'whatsapp_bot_config.json');
 const PERSISTENT_BACKUP_SESSION_SECRET_FILE = path.join(PERSISTENT_BACKUP_DIR, '.session_secret');
+const PERSISTENT_BACKUP_AUDIT_FILE = path.join(PERSISTENT_BACKUP_DIR, 'audit_log.jsonl');
+
+function recordAudit(input: AuditEventInput): void {
+  appendAuditEvent(AUDIT_LOG_FILE, PERSISTENT_BACKUP_AUDIT_FILE, input);
+}
 const SESSION_COOKIE_NAME = 'cemenqtime_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
@@ -1427,6 +1439,13 @@ async function startServer() {
       const authUser = (req as any).authUser as Record<string, any>;
       const allowAdminFields = isAdminOrRhUser(authUser);
       const body = req.body || {};
+      const beforeDb = readDatabase();
+      const pendingAuditEvents = detectPortalSyncAuditEvents(
+        beforeDb as Record<string, any>,
+        body,
+        { id: authUser.id, name: authUser.name || authUser.username, role: authUser.role },
+        getClientIp(req)
+      );
       const emailServerFromConfig =
         allowAdminFields && body.config && typeof body.config === 'object' && body.config.emailServer
           ? (body.config.emailServer as ServerEmailConfig)
@@ -1523,10 +1542,23 @@ async function startServer() {
         });
       }
 
+      for (const ev of pendingAuditEvents) {
+        recordAudit(ev);
+      }
+
       res.json({ ok: true, updatedAt: updated.updatedAt });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message });
     }
+  });
+
+  // Consulta de bitácora de auditoría inmutable (solo lectura para Admin / RH)
+  app.get('/api/audit/logs', requireAdminOrRh, (req, res) => {
+    const category = String(req.query.category || '').trim();
+    const search = String(req.query.search || '').trim();
+    const limit = Number(req.query.limit) || 200;
+    const events = readAuditEvents(AUDIT_LOG_FILE, { category, search, limit });
+    return res.json({ ok: true, events });
   });
 
   // Endpoint para verificar sesión activa vía cookie HttpOnly
@@ -1538,7 +1570,19 @@ async function startServer() {
     return res.json({ ok: true, authenticated: true, user: sanitizeUserForClient(user) });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
+  app.post('/api/auth/logout', (req, res) => {
+    const user = getSessionUser(req);
+    if (user) {
+      recordAudit({
+        category: 'auth',
+        action: 'logout',
+        actorId: String(user.id),
+        actorName: String(user.name || user.username),
+        actorRole: String(user.role || ''),
+        ip: getClientIp(req),
+        summary: `Cerró sesión "${user.name || user.username}"`,
+      });
+    }
     clearSessionCookie(res);
     return res.json({ ok: true });
   });
@@ -1561,6 +1605,13 @@ async function startServer() {
         const retrySec = Math.max(ipLimit.retryAfterSec, userLimit.retryAfterSec);
         res.setHeader('Retry-After', String(retrySec));
         const waitMin = Math.max(1, Math.ceil(retrySec / 60));
+        recordAudit({
+          category: 'auth',
+          action: 'login_rate_limited',
+          ip: clientIp,
+          summary: `Intento bloqueado por límite de velocidad para "${cleanId}"`,
+          meta: { identifier: cleanId, retrySec },
+        });
         return res.status(429).json({
           ok: false,
           error: `Demasiados intentos fallidos. Espera ${waitMin} minuto(s) antes de volver a intentar.`,
@@ -1591,6 +1642,13 @@ async function startServer() {
       if (!matched) {
         loginLimiter.recordFailure(clientIp);
         loginLimiter.recordFailure(userKey);
+        recordAudit({
+          category: 'auth',
+          action: 'login_failed',
+          ip: clientIp,
+          summary: `Inicio de sesión fallido para "${cleanId}"`,
+          meta: { identifier: cleanId },
+        });
         return res.status(401).json({
           ok: false,
           error: 'Usuario, número de empleado o contraseña incorrectos.',
@@ -1606,6 +1664,16 @@ async function startServer() {
         );
         writeDatabase({ users: upgradedUsers });
       }
+
+      recordAudit({
+        category: 'auth',
+        action: 'login_success',
+        actorId: String(matched.id),
+        actorName: String(matched.name || matched.username),
+        actorRole: String(matched.role || ''),
+        ip: clientIp,
+        summary: `Inició sesión "${matched.name || matched.username}" (${matched.role})`,
+      });
 
       setSessionCookie(req, res, matched);
       res.json({ ok: true, user: sanitizeUserForClient(matched) });
@@ -2593,6 +2661,14 @@ async function startServer() {
         writeDatabase({ users: updatedUsers });
       }
 
+      recordAudit({
+        category: 'auth',
+        action: 'password_reset',
+        actorId: cleanUserId,
+        ip: getClientIp(req),
+        summary: `Restableció contraseña mediante código de verificación (usuario ${cleanUserId})`,
+      });
+
       return res.status(200).json({
         ok: true,
         userId: cleanUserId,
@@ -3078,13 +3154,36 @@ async function startServer() {
       store.devices.push(device);
     }
     writeBiometricHub(store);
+    const authUser = (req as any).authUser as Record<string, any>;
+    recordAudit({
+      category: 'biometric',
+      action: idx !== -1 ? 'biometric_device_updated' : 'biometric_device_created',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || ''),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `${idx !== -1 ? 'Actualizó' : 'Registró'} checador "${device.name}" (${device.model}, ${device.connectionMode})`,
+      meta: { deviceId: device.id, ip: device.ip, sn: device.serialNumber },
+    });
     return res.json({ ok: true, device, devices: store.devices });
   });
 
   app.delete('/api/biometric/devices/:id', requireAdminOrRh, (req, res) => {
     const store = readBiometricHub();
+    const target = store.devices.find(d => d.id === req.params.id);
     store.devices = store.devices.filter(d => d.id !== req.params.id);
     writeBiometricHub(store);
+    const authUser = (req as any).authUser as Record<string, any>;
+    recordAudit({
+      category: 'biometric',
+      action: 'biometric_device_deleted',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || ''),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Eliminó checador "${target?.name || req.params.id}"`,
+      meta: { deviceId: req.params.id },
+    });
     return res.json({ ok: true, devices: store.devices });
   });
 
@@ -3547,6 +3646,16 @@ async function startServer() {
       cfg.portalUrl = body.portalUrl.trim().replace(/\/+$/, '');
     }
     writeWhatsAppBotConfig(cfg);
+    const authUser = (req as any).authUser as Record<string, any>;
+    recordAudit({
+      category: 'whatsapp',
+      action: 'whatsapp_config_updated',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || ''),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Actualizó configuración de Bot WhatsApp (activo: ${cfg.enabled ? 'sí' : 'no'}, Phone ID: ${cfg.phoneNumberId || 'N/A'})`,
+    });
     return res.json({
       ok: true,
       enabled: cfg.enabled,

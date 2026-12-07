@@ -21,6 +21,14 @@ import {
   verifySessionToken,
 } from '../src/services/serverSecurity';
 import { buildZkUdpPacket, computeZkChecksum } from '../src/services/zkProtocol';
+import {
+  appendAuditEvent,
+  detectPortalSyncAuditEvents,
+  readAuditEvents,
+} from '../src/services/serverAudit';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Employee, EventsDB, ScheduleConfig } from '../src/types/attendance';
 
 const SHIFT_8_17 = { entrada: '08:00', salida: '17:00', comida: 60 };
@@ -227,4 +235,37 @@ test('serverSecurity: createRateLimiter bloquea fuerza bruta, respeta reset y ve
 
   assert.equal(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.5, 10.0.0.1' } }), '203.0.113.5');
 });
+
+test('serverAudit: detecta cambios de sueldo/incidencias/nómina y persiste JSONL filtrable', () => {
+  const beforeDb = {
+    users: [{ id: 'u1', name: 'Admin', role: 'admin', active: true }],
+    empleadosDB: { '00615': { id: '00615', nombre: 'OSCAR', sueldoDiario: 800 } },
+    incidents: [{ id: 'inc1', tipo: 'Vacaciones', empleadoId: '00615', empleadoNombre: 'OSCAR', status: 'pendiente' }],
+    releases: {},
+  };
+  const body = {
+    empleadosDB: { '00615': { id: '00615', nombre: 'OSCAR', sueldoDiario: 920 } },
+    incidents: [{ id: 'inc1', tipo: 'Vacaciones', empleadoId: '00615', empleadoNombre: 'OSCAR', status: 'aprobada' }],
+    releases: { '42_OSCAR': { supervisorNombre: 'OSCAR', semanaNumero: 42, status: 'liberada' } },
+  };
+  const detected = detectPortalSyncAuditEvents(beforeDb, body, { id: 'u1', name: 'Admin', role: 'admin' }, '127.0.0.1');
+  assert.equal(detected.length, 3);
+  assert.ok(detected.some(e => e.category === 'salaries' && e.summary.includes('800 → $920')));
+  assert.ok(detected.some(e => e.category === 'incidents' && e.action === 'incident_aprobada'));
+  assert.ok(detected.some(e => e.category === 'payroll' && e.action === 'payroll_released'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cemenq-audit-'));
+  const auditFile = path.join(tmpDir, 'audit_log.jsonl');
+  try {
+    for (const ev of detected) appendAuditEvent(auditFile, null, ev);
+    const all = readAuditEvents(auditFile);
+    assert.equal(all.length, 3);
+    assert.equal(all[0].category, 'payroll'); // más reciente primero
+    const onlySalaries = readAuditEvents(auditFile, { category: 'salaries', search: '920' });
+    assert.equal(onlySalaries.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

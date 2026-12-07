@@ -21,6 +21,7 @@ import {
 } from '../../types/portal';
 import { DEFAULT_OVERTIME_RULES, OvertimeRulesConfig } from '../../types/attendance';
 import { OvertimeConfigContent } from '../OvertimeConfigModal';
+import { AuditLogPanel } from './AuditLogPanel';
 import {
   Users,
   UserPlus,
@@ -86,7 +87,8 @@ type ConfigSectionId =
   | 'tiempo_limite'
   | 'plantillas_correo'
   | 'smtp_correo'
-  | 'vps_hostinger';
+  | 'vps_hostinger'
+  | 'auditoria';
 
 type UserFilterTab =
   | 'all'
@@ -1152,6 +1154,24 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     {serverStatus.connected ? 'Online' : 'Local'}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('auditoria')}
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-all cursor-pointer ${
+                    activeSection === 'auditoria'
+                      ? 'bg-[#A9DFD8] text-[#171821] shadow-md'
+                      : 'text-slate-300 hover:bg-[#171821] hover:text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ShieldCheck
+                      className={`w-4 h-4 shrink-0 ${
+                        activeSection === 'auditoria' ? 'text-[#171821]' : 'text-[#A9DFD8]'
+                      }`}
+                    />
+                    <span className="truncate">Bitácora de Auditoría</span>
+                  </div>
+                </button>
               </div>
             </div>
           )}
@@ -2162,6 +2182,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* ===================================================================== */}
+          {/* SECCIÓN 7: BITÁCORA DE AUDITORÍA INMUTABLE                            */}
+          {/* ===================================================================== */}
+          {activeSection === 'auditoria' && (canManageUsers || currentUser.role === 'rh') && (
+            <AuditLogPanel />
           )}
 
           {/* ===================================================================== */}
