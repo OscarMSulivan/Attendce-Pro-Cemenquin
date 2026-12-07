@@ -302,6 +302,23 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return res.send(`OK: ${added}\n`);
   });
 
+  // Cola de comandos remotos ADMS por número de serie (se entregan en el siguiente /iclock/getrequest del reloj)
+  let admsCmdSeq = Math.floor(Date.now() / 1000) % 100000;
+  const admsCommandQueue = new Map<string, Array<{ id: number; cmd: string }>>();
+
+  function enqueueAdmsCommands(sn: string, cmds: string[]): number[] {
+    const key = sn.trim().toUpperCase();
+    const list = admsCommandQueue.get(key) || [];
+    const ids: number[] = [];
+    for (const cmd of cmds) {
+      admsCmdSeq += 1;
+      list.push({ id: admsCmdSeq, cmd });
+      ids.push(admsCmdSeq);
+    }
+    admsCommandQueue.set(key, list.slice(-20));
+    return ids;
+  }
+
   app.get(['/iclock/getrequest', '/iclock/getrequest.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
@@ -312,13 +329,26 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         touchOrRegisterAdmsDevice(store, sn, 0);
         writeBiometricHub(store);
       }
+      const pending = admsCommandQueue.get(sn);
+      if (pending && pending.length > 0) {
+        admsCommandQueue.delete(sn);
+        const payload = pending.map(c => `C:${c.id}:${c.cmd}`).join('\n') + '\n';
+        console.log(`[ADMS-CMD] Enviando ${pending.length} comando(s) a SN=${sn}: ${pending.map(c => c.cmd).join(' | ')}`);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        return res.send(payload);
+      }
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send('OK\n');
   });
 
   app.post(['/iclock/devicecmd', '/iclock/devicecmd.aspx'], async (req, res) => {
-    await readAdmsTextBody(req, 2 * 1024 * 1024);
+    const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
+    const body = await readAdmsTextBody(req, 2 * 1024 * 1024);
+    if (sn) admsLastSeenMem.set(sn, new Date().toISOString());
+    if (body.trim()) {
+      console.log(`[ADMS-CMD-ACK] SN=${sn || 'N/A'} -> ${body.trim().slice(0, 200)}`);
+    }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send('OK\n');
   });
@@ -427,6 +457,59 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     if (!dev) {
       return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
     }
+    const nowIso = new Date().toISOString();
+
+    if (dev.connectionMode === 'adms') {
+      const snKey = (dev.serialNumber || '').trim().toUpperCase();
+      const memSeen = snKey ? admsLastSeenMem.get(snKey) : undefined;
+      const lastSeen = memSeen && (!dev.lastSeenAt || memSeen > dev.lastSeenAt) ? memSeen : dev.lastSeenAt;
+      if (snKey) {
+        enqueueAdmsCommands(snKey, ['INFO']);
+      }
+      if (!lastSeen) {
+        return res.json({
+          ok: false,
+          message: `Sin señal ADMS aún${snKey ? ` para SN ${snKey}` : ''}. Verifica la red del checador.`,
+          device: dev,
+        });
+      }
+      const ageSec = Math.max(0, Math.round((Date.now() - new Date(lastSeen).getTime()) / 1000));
+      const online = ageSec <= 180;
+      const ageLabel =
+        ageSec < 60 ? `${ageSec} seg` : ageSec < 3600 ? `${Math.round(ageSec / 60)} min` : `${Math.round(ageSec / 3600)} h`;
+      dev.lastSeenAt = lastSeen;
+      dev.lastError = online ? undefined : `Sin señal ADMS desde hace ${ageLabel}.`;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: online,
+        message: online
+          ? `Conexión ADMS activa (último pulso hace ${ageLabel}).`
+          : `Sin pulso ADMS reciente (última señal hace ${ageLabel}). Revisa internet del reloj.`,
+        device: dev,
+      });
+    }
+
+    if (dev.connectionMode === 'local_agent') {
+      const lastSeen = dev.lastSeenAt;
+      if (!lastSeen) {
+        return res.json({
+          ok: false,
+          message: 'El Agente LAN aún no ha reportado este reloj. Verifica que el agente esté corriendo en la red local.',
+          device: dev,
+        });
+      }
+      const ageMin = Math.max(0, Math.round((Date.now() - new Date(lastSeen).getTime()) / 60000));
+      const online = ageMin <= 30;
+      return res.json({
+        ok: online,
+        message: online
+          ? `Agente LAN conectado (último reporte hace ${ageMin < 1 ? 'menos de 1 min' : `${ageMin} min`}).`
+          : `Sin reporte del Agente LAN desde hace ${ageMin} min. Verifica que cemenqtime-zk-agent.mjs siga activo.`,
+        device: dev,
+      });
+    }
+
     if (!dev.ip) {
       return res.status(400).json({ ok: false, error: 'Este checador no tiene IP configurada.' });
     }
@@ -436,7 +519,6 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       commKey: dev.commKey || 0,
       timeoutMs: 8000,
     });
-    const nowIso = new Date().toISOString();
     if (result.ok) {
       dev.lastSeenAt = nowIso;
       dev.lastError = undefined;
@@ -454,10 +536,44 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     if (!dev) {
       return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
     }
+    const nowIso = new Date().toISOString();
+
+    if (dev.connectionMode === 'adms') {
+      const snKey = (dev.serialNumber || '').trim().toUpperCase();
+      if (!snKey) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Este reloj ADMS no tiene Número de Serie (SN) registrado.',
+        });
+      }
+      const cmdIds = enqueueAdmsCommands(snKey, [
+        'CHECK',
+        'DATA QUERY ATTLOG StartTime=2000-01-01 00:00:00\tEndTime=2099-12-31 23:59:59',
+      ]);
+      dev.lastError = undefined;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: true,
+        queued: true,
+        commandIds: cmdIds,
+        message: `Orden de descarga total enviada al reloj ${dev.name} (${snKey}). En ~10–30 segundos subirá todas sus checadas.`,
+        device: dev,
+      });
+    }
+
+    if (dev.connectionMode === 'local_agent') {
+      return res.json({
+        ok: true,
+        queued: true,
+        message: `El reloj "${dev.name}" sincroniza vía Agente LAN (cemenqtime-zk-agent.mjs). Si deseas descarga inmediata, ejecuta el agente en tu PC local.`,
+        device: dev,
+      });
+    }
+
     if (!dev.ip) {
       return res.status(400).json({ ok: false, error: 'Configura la IP y puerto del checador.' });
     }
-    const nowIso = new Date().toISOString();
     try {
       const logs = await fetchZKTecoAttendanceLogs({
         ip: dev.ip,

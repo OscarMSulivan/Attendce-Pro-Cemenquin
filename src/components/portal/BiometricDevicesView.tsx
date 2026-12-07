@@ -257,10 +257,19 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
       });
       const data = await res.json();
       if (data.ok) {
-        onShowToast?.(
-          `${dev.name}: ${data.readCount} checadas leídas (${data.addedCount} nuevas guardadas).`,
-          'success'
-        );
+        if (data.queued) {
+          onShowToast?.(
+            data.message || `${dev.name}: orden de descarga enviada. Actualizando en unos segundos...`,
+            'info'
+          );
+          setTimeout(() => fetchStatus(true), 8000);
+          setTimeout(() => fetchStatus(true), 20000);
+        } else {
+          onShowToast?.(
+            `${dev.name}: ${data.readCount} checadas leídas (${data.addedCount} nuevas guardadas).`,
+            'success'
+          );
+        }
       } else {
         onShowToast?.(data.error || 'No se pudieron descargar las checadas.', 'error');
       }
@@ -701,40 +710,27 @@ location /iclock/ {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-                    <div className="flex items-center gap-1.5">
-                      {dev.connectionMode === 'tcp_direct' && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleTestTcp(dev)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#21222D] hover:bg-white/10 text-[11px] font-bold text-sky-300 border border-sky-500/30 cursor-pointer disabled:opacity-40"
-                          >
-                            Probar
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleSyncTcpNow(dev)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                          >
-                            <Play className="w-3 h-3" />
-                            {isBusy ? 'Leyendo...' : 'Sincronizar'}
-                          </button>
-                        </>
-                      )}
-                      {dev.connectionMode === 'adms' && (
-                        <span className="text-[11px] text-emerald-300/80 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Automático
-                        </span>
-                      )}
-                      {dev.connectionMode === 'local_agent' && (
-                        <span className="text-[11px] text-amber-300/80 flex items-center gap-1">
-                          <HardDrive className="w-3.5 h-3.5" />
-                          Vía Agente LAN
-                        </span>
-                      )}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleTestTcp(dev)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#21222D] hover:bg-white/10 text-[11px] font-bold text-sky-300 border border-sky-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        title="Verificar si el checador tiene conexión activa"
+                      >
+                        <Activity className="w-3 h-3" />
+                        Probar conexión
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleSyncTcpNow(dev)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        title="Descargar todas las checadas almacenadas en el reloj"
+                      >
+                        <Download className="w-3 h-3" />
+                        {isBusy ? 'Descargando...' : 'Descargar checadas'}
+                      </button>
                     </div>
 
                     <div className="flex items-center gap-1">
