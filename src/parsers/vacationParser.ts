@@ -4,7 +4,7 @@
  */
 
 import * as XLSX from 'xlsx';
-import Papa from 'papaparse';
+import { parseCsvFileWithHeaders } from '../utils/csvParser';
 import { normalizeEmployeeId } from '../utils/calendarUtils';
 
 export interface ParseVacationsResult {
@@ -138,43 +138,30 @@ export async function parseVacationsFile(file: File): Promise<ParseVacationsResu
 
   } else {
     // Modo CSV
-    return new Promise((resolve, reject) => {
-      Papa.parse<any>(file, {
-        header: true,
-        skipEmptyLines: true,
-        encoding: "ISO-8859-1",
-        complete: (results) => {
-          try {
-            let lastId = '';
-            results.data.forEach(row => {
-              const idCol = row["DatatbReporte_CodigoEmpleado"] || row["CodigoEmpleado"] || row["Codigo"] || row["ID"];
-              if (idCol && !isNaN(parseInt(String(idCol), 10))) {
-                lastId = normalizeEmployeeId(idCol);
-              }
+    const { rows } = await parseCsvFileWithHeaders(file, 'ISO-8859-1');
+    let lastId = '';
+    rows.forEach(row => {
+      const idCol = row['DatatbReporte_CodigoEmpleado'] || row['CodigoEmpleado'] || row['Codigo'] || row['ID'];
+      if (idCol && !isNaN(parseInt(String(idCol), 10))) {
+        lastId = normalizeEmployeeId(idCol);
+      }
 
-              const f = String(row["DatatbReporte_FechaHoraRegistrada"] || row["Fecha"] || "").trim();
-              const desc = String(row["DatatbReporte_DescripcionEvento"] || row["Descripcion"] || row["Incidencia"] || "").trim();
+      const f = String(row['DatatbReporte_FechaHoraRegistrada'] || row['Fecha'] || '').trim();
+      const desc = String(row['DatatbReporte_DescripcionEvento'] || row['Descripcion'] || row['Incidencia'] || '').trim();
 
-              // Omitir completamente las faltas injustificadas
-              if (esFaltaInjustificada(desc)) return;
+      // Omitir completamente las faltas injustificadas
+      if (esFaltaInjustificada(desc)) return;
 
-              if (lastId && f && desc) {
-                const iso = parseVacationDateToISO(f);
-                if (iso) {
-                  if (!vacacionesDB[lastId]) vacacionesDB[lastId] = {};
-                  vacacionesDB[lastId][iso] = desc;
-                  totalRegistros++;
-                }
-              }
-            });
-
-            resolve({ vacacionesDB, totalRegistros });
-          } catch (err) {
-            reject(err);
-          }
-        },
-        error: reject
-      });
+      if (lastId && f && desc) {
+        const iso = parseVacationDateToISO(f);
+        if (iso) {
+          if (!vacacionesDB[lastId]) vacacionesDB[lastId] = {};
+          vacacionesDB[lastId][iso] = desc;
+          totalRegistros++;
+        }
+      }
     });
+
+    return { vacacionesDB, totalRegistros };
   }
 }

@@ -4,7 +4,6 @@
  */
 
 import React, { useState, useMemo, useRef } from 'react';
-import * as XLSX from 'xlsx';
 import {
   Users,
   Search,
@@ -447,7 +446,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     setBulkCustomGerencia('');
   };
 
-  const handleExportDirectoryExcel = () => {
+  const handleExportDirectoryExcel = async () => {
+    const XLSX = await import('xlsx');
     const rows = filteredEmployees.map(emp => ({
       Codigo_ID: emp.id,
       Nombre_Colaborador: emp.nombre,

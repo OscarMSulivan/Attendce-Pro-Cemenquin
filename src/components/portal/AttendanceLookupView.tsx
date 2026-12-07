@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   Calendar,
@@ -560,8 +559,9 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
     setEndDate(toIsoDate(today));
   };
 
-  const handleExportSelectedExcel = () => {
+  const handleExportSelectedExcel = async () => {
     if (!selectedEmployee) return;
+    const XLSX = await import('xlsx');
     const rows = buildEmployeeAuditRows(selectedEmployee).map(r => ({
       ID_Empleado: selectedEmployee.id,
       Colaborador: selectedEmployee.nombre,

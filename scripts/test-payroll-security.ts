@@ -26,6 +26,7 @@ import {
   detectPortalSyncAuditEvents,
   readAuditEvents,
 } from '../src/services/serverAudit';
+import { parseCsvTextWithHeaders } from '../src/utils/csvParser';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -267,5 +268,17 @@ test('serverAudit: detecta cambios de sueldo/incidencias/nómina y persiste JSON
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('csvParser: parseCsvTextWithHeaders soporta comillas, comas internas, CRLF y filas vacías', () => {
+  const csv = '\uFEFFCodigo,Nombre,Supervisor\r\n00615,"VALENZUELA, OSCAR","OSCAR ""JEFE"""\r\n\r\n00053,SILVA JOSE,EUDIS\n';
+  const { headers, rows } = parseCsvTextWithHeaders(csv);
+  assert.deepEqual(headers, ['Codigo', 'Nombre', 'Supervisor']);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].Codigo, '00615');
+  assert.equal(rows[0].Nombre, 'VALENZUELA, OSCAR');
+  assert.equal(rows[0].Supervisor, 'OSCAR "JEFE"');
+  assert.equal(rows[1].Codigo, '00053');
+});
+
 
 

@@ -4,7 +4,7 @@
  */
 
 import * as XLSX from 'xlsx';
-import Papa from 'papaparse';
+import { parseCsvFileWithHeaders } from '../utils/csvParser';
 import { Employee } from '../types/attendance';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../utils/calendarUtils';
 
@@ -366,73 +366,59 @@ export async function parseEmployeesFile(
     if (!detectedCompany) {
       detectedCompany = inferCompanyNameFromFilename(file.name);
     }
-    // Modo CSV con PapaParse
-    return new Promise((resolve, reject) => {
-      Papa.parse<any>(file, {
-        header: true,
-        skipEmptyLines: true,
-        encoding: "ISO-8859-1",
-        complete: (results) => {
-          try {
-            const fields = results.meta?.fields || [];
-            const detectedStatusKey = fields.find(isStatusHeader);
-            if (detectedStatusKey) {
-              hasStatusColumn = true;
-            }
+    // Modo CSV nativo (sin papaparse)
+    const { headers: fields, rows } = await parseCsvFileWithHeaders(file, 'ISO-8859-1');
+    const detectedStatusKey = fields.find(isStatusHeader);
+    if (detectedStatusKey) {
+      hasStatusColumn = true;
+    }
 
-            results.data.forEach(row => {
-              // Buscar IDs por columnas del checador o genéricas
-              const id = normalizeEmployeeId(
-                row["DatatbReporte_FechaHoraRegistrada"] ||
-                row["CodigoEmpleado"] ||
-                row["Codigo"] ||
-                row["ID"] ||
-                row["id"]
-              );
-              const nombre = String(row["Text7"] || row["Nombre"] || row["NombreEmpleado"] || "").trim();
-              const jefe = normalizeSupervisorName(String(row["Text9"] || row["Supervisor"] || row["Jefe"] || row["Area"] || row["Lista"] || "").trim());
-              const rowEmpresa = String(row["Empresa"] || row["empresa"] || "").trim().toUpperCase();
+    rows.forEach(row => {
+      // Buscar IDs por columnas del checador o genéricas
+      const id = normalizeEmployeeId(
+        row['DatatbReporte_FechaHoraRegistrada'] ||
+        row['CodigoEmpleado'] ||
+        row['Codigo'] ||
+        row['ID'] ||
+        row['id']
+      );
+      const nombre = String(row['Text7'] || row['Nombre'] || row['NombreEmpleado'] || '').trim();
+      const jefe = normalizeSupervisorName(String(row['Text9'] || row['Supervisor'] || row['Jefe'] || row['Area'] || row['Lista'] || '').trim());
+      const rowEmpresa = String(row['Empresa'] || row['empresa'] || '').trim().toUpperCase();
 
-              const statusKey = detectedStatusKey || Object.keys(row).find(isStatusHeader);
-              const parsedStatus = statusKey ? parseEmployeeStatus(row[statusKey]) : undefined;
-              if (parsedStatus) hasStatusColumn = true;
-              const isInactive = parsedStatus === 'inactivo';
+      const statusKey = detectedStatusKey || Object.keys(row).find(isStatusHeader);
+      const parsedStatus = statusKey ? parseEmployeeStatus(row[statusKey]) : undefined;
+      if (parsedStatus) hasStatusColumn = true;
+      const isInactive = parsedStatus === 'inactivo';
 
-              if (id && (isInactive || (nombre && jefe && !jefe.includes("SEMANAL")))) {
-                empleados[id] = {
-                  id,
-                  nombre,
-                  jefe: jefe || 'GENERAL',
-                  horario: '',
-                  empresa: rowEmpresa || detectedCompany,
-                  origenArchivo: file.name,
-                  actualizadoEn: nowISO,
-                  ...(parsedStatus ? { status: parsedStatus } : {}),
-                  ...(isInactive ? { fechaBaja: nowISO } : {}),
-                };
-              }
-            });
-
-            const allList = Object.values(empleados);
-            const activeCount = allList.filter(e => (e.status || 'activo') !== 'inactivo').length;
-            const inactiveCount = allList.filter(e => e.status === 'inactivo').length;
-            const jefes = [...new Set(allList.filter(e => (e.status || 'activo') !== 'inactivo').map(e => e.jefe))].filter(Boolean).sort();
-            resolve({
-              empleados,
-              count: allList.length,
-              activeCount,
-              inactiveCount,
-              hasStatusColumn,
-              jefes,
-              empresaDetectada: detectedCompany,
-              modo: 'csv_estandar'
-            });
-          } catch (err) {
-            reject(err);
-          }
-        },
-        error: reject
-      });
+      if (id && (isInactive || (nombre && jefe && !jefe.includes('SEMANAL')))) {
+        empleados[id] = {
+          id,
+          nombre,
+          jefe: jefe || 'GENERAL',
+          horario: '',
+          empresa: rowEmpresa || detectedCompany,
+          origenArchivo: file.name,
+          actualizadoEn: nowISO,
+          ...(parsedStatus ? { status: parsedStatus } : {}),
+          ...(isInactive ? { fechaBaja: nowISO } : {}),
+        };
+      }
     });
+
+    const allList = Object.values(empleados);
+    const activeCount = allList.filter(e => (e.status || 'activo') !== 'inactivo').length;
+    const inactiveCount = allList.filter(e => e.status === 'inactivo').length;
+    const jefes = [...new Set(allList.filter(e => (e.status || 'activo') !== 'inactivo').map(e => e.jefe))].filter(Boolean).sort();
+    return {
+      empleados,
+      count: allList.length,
+      activeCount,
+      inactiveCount,
+      hasStatusColumn,
+      jefes,
+      empresaDetectada: detectedCompany,
+      modo: 'csv_estandar'
+    };
   }
 }
