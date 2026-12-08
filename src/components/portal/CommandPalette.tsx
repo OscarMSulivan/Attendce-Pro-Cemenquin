@@ -299,7 +299,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             exit={{ opacity: 0, scale: 0.97, y: -6 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-xl rounded-2xl bg-[#1B1D27] border border-white/12 shadow-2xl overflow-hidden"
+            className="ground-inverse w-full max-w-xl rounded-2xl bg-[#141824] border border-white/15 shadow-2xl overflow-hidden text-slate-100"
           >
             {/* Input superior */}
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/10">

@@ -115,6 +115,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [authStepIndex, setAuthStepIndex] = useState(0);
   const [logoError, setLogoError] = useState(false);
   const [focusedField, setFocusedField] = useState<'id' | 'pass' | 'rec' | null>(null);
+  const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/health', { cache: 'no-store' })
+      .then(res => {
+        if (!cancelled) setServerStatus(res.ok ? 'online' : 'offline');
+      })
+      .catch(() => {
+        if (!cancelled) setServerStatus('offline');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Estado del loop interactivo del showcase biométrico (3.2s cadence per motion.md)
   const [activeSampleIndex, setActiveSampleIndex] = useState(0);
@@ -773,26 +788,53 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
               </div>
 
-              {onToggleTheme && (
-                <button
-                  type="button"
-                  onClick={onToggleTheme}
-                  className="px-3 py-1.5 rounded-xl bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.08] text-white flex items-center gap-1.5 text-xs font-semibold transition-all cursor-pointer shrink-0 shadow-xs"
-                  title={isLight ? 'Cambiar a Modo Oscuro' : 'Cambiar a Modo Claro Técnico'}
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-bold border ${
+                    serverStatus === 'online'
+                      ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/30'
+                      : serverStatus === 'offline'
+                      ? 'bg-amber-500/12 text-amber-400 border-amber-500/30'
+                      : 'bg-white/[0.04] text-slate-400 border-white/10'
+                  }`}
+                  title="Estado de conexión con el servidor CemenQtime"
                 >
-                  {isLight ? (
-                    <>
-                      <Moon className="w-3.5 h-3.5 text-[#87888C]" />
-                      <span>Oscuro</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sun className="w-3.5 h-3.5 text-[#FEB95A]" />
-                      <span>Claro</span>
-                    </>
-                  )}
-                </button>
-              )}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      serverStatus === 'online'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : serverStatus === 'offline'
+                        ? 'bg-amber-400'
+                        : 'bg-slate-400'
+                    }`}
+                  />
+                  {serverStatus === 'online'
+                    ? 'En línea'
+                    : serverStatus === 'offline'
+                    ? 'Sin conexión'
+                    : 'Conectando…'}
+                </span>
+                {onToggleTheme && (
+                  <button
+                    type="button"
+                    onClick={onToggleTheme}
+                    className="px-3 py-1.5 rounded-xl bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.08] text-white flex items-center gap-1.5 text-xs font-semibold transition-all cursor-pointer shrink-0 shadow-xs"
+                    title={isLight ? 'Cambiar a Modo Oscuro' : 'Cambiar a Modo Claro Técnico'}
+                  >
+                    {isLight ? (
+                      <>
+                        <Moon className="w-3.5 h-3.5 text-[#87888C]" />
+                        <span>Oscuro</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sun className="w-3.5 h-3.5 text-[#FEB95A]" />
+                        <span>Claro</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Transición animada entre Login y Recuperación de Contraseña */}

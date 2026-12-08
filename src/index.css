@@ -854,6 +854,45 @@ body.light-mode .eval-futuristic-modal {
   animation: eval-orbit-spin-reverse 3.4s linear infinite;
 }
 
+/* ============================================================================
+ * TOKENS SEMÁNTICOS REUTILIZABLES Y SCROLLBARS DISCRETOS (CLARO + OSCURO)
+ * ============================================================================ */
+.surface-card {
+  background-color: var(--bg-card);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.surface-subtle {
+  background-color: var(--bg-card-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.text-ink {
+  color: var(--text-primary);
+}
+.text-muted-ink {
+  color: var(--text-muted);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.32);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.55);
+}
+
 @media print {
   .no-print {
     display: none !important;
