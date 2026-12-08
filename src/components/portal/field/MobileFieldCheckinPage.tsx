@@ -258,8 +258,14 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try { navigator.vibrate([60, 40, 60]); } catch { /* ignore */ }
+        }
         setSubmitError(data.error || 'No se pudo registrar la checada.');
       } else {
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try { navigator.vibrate([35, 45, 70]); } catch { /* ignore */ }
+        }
         stopCamera();
         setSubmittedRecord(data.record);
       }
@@ -335,19 +341,28 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
 
           {!loading && submittedRecord && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={{ opacity: 0, scale: 0.94, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ type: 'spring', stiffness: 320, damping: 24 }}
               className="py-6 text-center space-y-4"
             >
-              <div className="w-16 h-16 rounded-full bg-emerald-500/15 border-2 border-emerald-400 text-emerald-300 flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-9 h-9" />
+              <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                <span className="absolute inset-0 rounded-full bg-emerald-400/20 animate-ping" />
+                <motion.div
+                  initial={{ scale: 0.5, rotate: -15 }}
+                  animate={{ scale: 1, rotate: 0 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 18, delay: 0.08 }}
+                  className="relative w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 text-emerald-300 flex items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.35)]"
+                >
+                  <CheckCircle2 className="w-9 h-9" />
+                </motion.div>
               </div>
               <div>
                 <h2 className="text-lg font-black text-white">
                   ¡{submittedRecord.tipo === 'entrada' ? 'Entrada' : 'Salida'} Registrada!
                 </h2>
                 <p className="text-xs text-slate-300 mt-1">
-                  {submittedRecord.employeeName} · <strong>{submittedRecord.hora}</strong>
+                  {submittedRecord.employeeName} · <strong className="font-mono">{submittedRecord.hora}</strong>
                 </p>
               </div>
               <div className="p-3.5 rounded-2xl bg-[#181d30] border border-white/[0.08] text-left text-xs space-y-1.5">
@@ -357,12 +372,21 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Ubicación GPS:</span>
-                  <strong className="text-teal-300">
+                  <strong className="text-teal-300 font-mono">
                     {submittedRecord.latitude !== null
                       ? `${submittedRecord.latitude}, ${submittedRecord.longitude}`
                       : 'Sin GPS'}
                   </strong>
                 </div>
+                {submittedRecord.geofenceName && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Geocerca:</span>
+                    <strong className="text-emerald-300">
+                      {submittedRecord.geofenceName}
+                      {submittedRecord.geofenceDistanceMeters != null ? ` (${submittedRecord.geofenceDistanceMeters} m)` : ''}
+                    </strong>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">Evidencia foto:</span>
                   <strong className="text-emerald-300">
@@ -399,11 +423,34 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                 </span>
               </div>
 
-              {/* Step 1: GPS */}
-              <div className="p-3.5 rounded-2xl bg-[#181d30] border border-white/[0.08] space-y-2">
+              {/* Step 1: GPS con radar animado */}
+              <div className="p-3.5 rounded-2xl bg-[#181d30] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5 flex-wrap">
-                    <MapPin className="w-4 h-4 text-teal-400" />
+                  <span className="text-xs font-extrabold text-white flex items-center gap-2 flex-wrap">
+                    <span className="relative flex h-3 w-3 shrink-0">
+                      <span
+                        className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                          outsideGeofence
+                            ? 'bg-rose-400'
+                            : gpsStatus === 'ok'
+                            ? 'bg-emerald-400'
+                            : gpsStatus === 'loading'
+                            ? 'bg-sky-400'
+                            : 'bg-amber-400'
+                        }`}
+                      />
+                      <span
+                        className={`relative inline-flex rounded-full h-3 w-3 ${
+                          outsideGeofence
+                            ? 'bg-rose-500'
+                            : gpsStatus === 'ok'
+                            ? 'bg-emerald-400'
+                            : gpsStatus === 'loading'
+                            ? 'bg-sky-400'
+                            : 'bg-amber-400'
+                        }`}
+                      />
+                    </span>
                     1. Ubicación GPS
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -418,9 +465,9 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                   <button
                     type="button"
                     onClick={requestGps}
-                    className="text-[11px] font-bold text-teal-300 hover:underline flex items-center gap-1 shrink-0"
+                    className="text-[11px] font-bold text-teal-300 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw className={`w-3 h-3 ${gpsStatus === 'loading' ? 'animate-spin' : ''}`} />
                     Actualizar
                   </button>
                 </div>
@@ -447,7 +494,7 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                 )}
                 {session.geofence && (
                   <div
-                    className={`p-2 rounded-xl border text-[11px] font-semibold ${
+                    className={`p-2.5 rounded-xl border text-[11px] font-semibold space-y-1.5 ${
                       geofenceDistance === null
                         ? 'bg-slate-800/60 border-white/10 text-slate-300'
                         : outsideGeofence
@@ -455,13 +502,35 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                         : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
                     }`}
                   >
-                    Geocerca asignada: <strong>{session.geofence.name}</strong> (radio {session.geofence.radiusMeters} m)
-                    {geofenceDistance !== null && (
-                      <span className="block mt-0.5 font-mono">
-                        {outsideGeofence
-                          ? `⛔ Fuera de rango: estás a ${geofenceDistance} m`
-                          : `✓ Dentro de geocerca (${geofenceDistance} m del centro)`}
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        Geocerca: <strong>{session.geofence.name}</strong>
                       </span>
+                      <span className="font-mono text-[10px] opacity-85">
+                        Radio {session.geofence.radiusMeters} m
+                      </span>
+                    </div>
+                    {geofenceDistance !== null && (
+                      <>
+                        <div className="h-1.5 rounded-full bg-black/30 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${
+                              outsideGeofence ? 'bg-rose-400' : 'bg-emerald-400'
+                            }`}
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(8, Math.round((geofenceDistance / Math.max(1, session.geofence.radiusMeters)) * 100))
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="block font-mono">
+                          {outsideGeofence
+                            ? `⛔ Fuera de rango: estás a ${geofenceDistance} m`
+                            : `✓ Dentro de geocerca (${geofenceDistance} m del centro)`}
+                        </span>
+                      </>
                     )}
                   </div>
                 )}
@@ -578,18 +647,62 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                 </div>
               )}
 
+              {/* Checklist rápido de requisitos antes de confirmar */}
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
+                <div
+                  className={`px-2 py-1.5 rounded-xl border text-center ${
+                    outsideGeofence
+                      ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                      : coords
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : mustHaveLocation
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      : 'bg-white/[0.04] border-white/10 text-slate-400'
+                  }`}
+                >
+                  {outsideGeofence ? 'Geocerca ✕' : coords ? 'GPS ✓' : mustHaveLocation ? 'GPS req.' : 'GPS opc.'}
+                </div>
+                <div
+                  className={`px-2 py-1.5 rounded-xl border text-center ${
+                    photoBase64
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : mustHavePhoto
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      : 'bg-white/[0.04] border-white/10 text-slate-400'
+                  }`}
+                >
+                  {photoBase64 ? 'Foto ✓' : mustHavePhoto ? 'Foto req.' : 'Foto opc.'}
+                </div>
+                <div
+                  className={`px-2 py-1.5 rounded-xl border text-center ${
+                    puntoVenta.trim()
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  }`}
+                >
+                  {puntoVenta.trim() ? 'Punto ✓' : 'Punto req.'}
+                </div>
+              </div>
+
               <button
                 type="submit"
-                disabled={submitting}
-                className="w-full py-3.5 rounded-2xl text-sm font-black text-white shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                disabled={submitting || outsideGeofence}
+                className="btn-lift w-full py-3.5 rounded-2xl text-sm font-black text-white shadow-lg flex items-center justify-center gap-2 disabled:opacity-45 cursor-pointer"
                 style={{
-                  background: 'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
+                  background: outsideGeofence
+                    ? 'linear-gradient(135deg, #be123c 0%, #9f1239 100%)'
+                    : 'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
                 }}
               >
                 {submitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Registrando checada...
+                  </>
+                ) : outsideGeofence ? (
+                  <>
+                    <AlertTriangle className="w-4 h-4" />
+                    Fuera de Geocerca Autorizada
                   </>
                 ) : (
                   <>
