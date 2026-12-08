@@ -1259,6 +1259,18 @@ async function startServer() {
     next();
   });
 
+  // Cuando el servidor opera como puente ADMS dedicado (ADMS_FORWARD_URL configurado en VPS),
+  // redirige cualquier visita web al portal principal y deja solo /iclock/* y /api/health locales.
+  const admsForwardTarget = String(process.env.ADMS_FORWARD_URL || '').trim().replace(/\/+$/, '');
+  if (admsForwardTarget) {
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/iclock') || req.path === '/api/health') {
+        return next();
+      }
+      return res.redirect(302, `${admsForwardTarget}${req.originalUrl}`);
+    });
+  }
+
   // Protección anti fuerza bruta en autenticación y recuperación de contraseña
   const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
   const recoverLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 5 });
