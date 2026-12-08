@@ -2307,6 +2307,114 @@ export default function App() {
     [empleadosDB, handleBulkUpdateEmployees]
   );
 
+  // Eliminar una o varias listas de supervisor (reasignando colaboradores o eliminándolos si eran duplicados)
+  const handleDeleteSupervisorLists = useCallback(
+    (listNames: string[], mode: 'unassign' | 'delete_employees', targetList = 'SIN ASIGNAR') => {
+      const cleanSet = new Set(
+        listNames.map(n => n.trim().toUpperCase()).filter(Boolean)
+      );
+      if (cleanSet.size === 0) return;
+
+      const matchingIds = Object.values(empleadosDB)
+        .filter(e => cleanSet.has((e.jefe || 'SIN ASIGNAR').trim().toUpperCase()))
+        .map(e => e.id);
+
+      // Limpiar referencias a esas listas en usuarios del portal
+      const nextUsers = portalUsers.map(u => {
+        const prevAssigned = Array.isArray(u.assignedLists) ? u.assignedLists : [];
+        const filteredAssigned = prevAssigned.filter(l => !cleanSet.has(l.trim().toUpperCase()));
+        const supChanged = u.supervisorName && cleanSet.has(u.supervisorName.trim().toUpperCase());
+        if (filteredAssigned.length !== prevAssigned.length || supChanged) {
+          return {
+            ...u,
+            assignedLists: filteredAssigned,
+            ...(supChanged ? { supervisorName: filteredAssigned[0] || '' } : {}),
+          };
+        }
+        return u;
+      });
+      const usersChanged = nextUsers.some((u, idx) => u !== portalUsers[idx]);
+      if (usersChanged) {
+        setPortalUsers(nextUsers);
+        PortalService.saveUsers(nextUsers);
+      }
+
+      if (mode === 'unassign') {
+        const dest = normalizeSupervisorName(targetList) || 'SIN ASIGNAR';
+        if (matchingIds.length > 0) {
+          handleBulkUpdateEmployees(matchingIds, {
+            jefe: dest,
+            listaPersonalizada: true,
+          });
+        }
+        if (usersChanged) {
+          PortalService.pushToServer({ users: nextUsers });
+        }
+        showToast(
+          `${cleanSet.size} lista(s) eliminada(s). ${matchingIds.length} colaborador(es) reasignado(s) a "${dest}".`,
+          'success',
+          'Listas Actualizadas'
+        );
+        return;
+      }
+
+      // mode === 'delete_employees': borrar permanentemente los colaboradores de esas listas
+      const nextEmpleados = { ...empleadosDB };
+      const deletedIds: string[] = [];
+      for (const empId of matchingIds) {
+        const normId = normalizeEmployeeId(empId) || empId;
+        delete nextEmpleados[normId];
+        delete nextEmpleados[empId];
+        deletedIds.push(normId);
+      }
+
+      setEmpleadosDB(nextEmpleados);
+      StorageService.saveEmployees(nextEmpleados);
+      setSavedEmployeesInfo({
+        count: Object.keys(nextEmpleados).length,
+        savedAt: new Date().toISOString(),
+      });
+
+      if (reportes.length > 0 && deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        setReportes(prev => {
+          const nextRep = prev.filter(
+            r => !deletedSet.has(normalizeEmployeeId(r.empleado.id) || r.empleado.id)
+          );
+          const nextRes = recomputeSummaryFromReports(nextRep);
+          setResumen(nextRes);
+          StorageService.saveReportesState({
+            reportes: nextRep,
+            resumen: nextRes,
+            selectedWeek,
+          });
+          return nextRep;
+        });
+      }
+
+      PortalService.pushToServer({
+        empleadosDB: nextEmpleados,
+        deletedEmployeeIds: deletedIds,
+        ...(usersChanged ? { users: nextUsers } : {}),
+      });
+
+      showToast(
+        `${cleanSet.size} lista(s) y ${deletedIds.length} colaborador(es) eliminados permanentemente.`,
+        'info',
+        'Listas Eliminadas'
+      );
+    },
+    [
+      empleadosDB,
+      portalUsers,
+      handleBulkUpdateEmployees,
+      recomputeSummaryFromReports,
+      reportes.length,
+      selectedWeek,
+      showToast,
+    ]
+  );
+
   // Usar base guardada
   const handleUseSavedEmployees = () => {
     const saved = StorageService.loadSavedEmployees();
@@ -5601,6 +5709,7 @@ export default function App() {
                     onBulkUpdateEmployees={handleBulkUpdateEmployees}
                     onDeleteEmployee={handleDeleteEmployee}
                     onRenameSupervisorList={handleRenameSupervisorList}
+                    onDeleteSupervisorLists={handleDeleteSupervisorLists}
                   />
                 )}
 

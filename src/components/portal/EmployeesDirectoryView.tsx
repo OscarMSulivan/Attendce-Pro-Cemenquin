@@ -56,6 +56,11 @@ interface EmployeesDirectoryViewProps {
   ) => void;
   onDeleteEmployee: (empId: string) => void;
   onRenameSupervisorList: (oldListName: string, newListName: string) => void;
+  onDeleteSupervisorLists?: (
+    listNames: string[],
+    mode: 'unassign' | 'delete_employees',
+    targetList?: string
+  ) => void;
 }
 
 export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
@@ -70,6 +75,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   onBulkUpdateEmployees,
   onDeleteEmployee,
   onRenameSupervisorList,
+  onDeleteSupervisorLists,
 }) => {
   const [viewMode, setViewMode] = useState<'by_employee' | 'by_list'>('by_employee');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -146,6 +152,15 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
 
   // Modal para renombrar una lista completa
   const [renamingList, setRenamingList] = useState<{ oldName: string; newName: string } | null>(null);
+
+  // Selección múltiple y modal para eliminar una o varias listas de supervisor
+  const [selectedListNames, setSelectedListNames] = useState<string[]>([]);
+  const [deletingListsModal, setDeletingListsModal] = useState<{
+    listNames: string[];
+    empCount: number;
+    mode: 'unassign' | 'delete_employees';
+    targetList: string;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1259,8 +1274,69 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
 
       {/* 4B. VISTA 2: AGRUPADO POR LISTA DE SUPERVISOR */}
       {viewMode === 'by_list' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          {onDeleteSupervisorLists && employeesByList.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#21222D] border border-white/[0.08]">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedListNames.length === employeesByList.length) {
+                      setSelectedListNames([]);
+                    } else {
+                      setSelectedListNames(employeesByList.map(([name]) => name));
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
+                >
+                  {selectedListNames.length === employeesByList.length && employeesByList.length > 0 ? (
+                    <CheckSquare className="w-4 h-4 text-[#A9DFD8]" />
+                  ) : (
+                    <Square className="w-4 h-4 text-[#87888C]" />
+                  )}
+                  <span>
+                    {selectedListNames.length > 0
+                      ? `${selectedListNames.length} lista(s) seleccionada(s)`
+                      : `Seleccionar listas (${employeesByList.length})`}
+                  </span>
+                </button>
+                {selectedListNames.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedListNames([])}
+                    className="text-[11px] font-semibold text-[#87888C] hover:text-white cursor-pointer"
+                  >
+                    Limpiar selección
+                  </button>
+                )}
+              </div>
+
+              {selectedListNames.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const empCount = employeesByList
+                      .filter(([name]) => selectedListNames.includes(name))
+                      .reduce((acc, [, emps]) => acc + emps.length, 0);
+                    setDeletingListsModal({
+                      listNames: [...selectedListNames],
+                      empCount,
+                      mode: 'unassign',
+                      targetList: 'SIN ASIGNAR',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-extrabold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Eliminar seleccionadas ({selectedListNames.length})
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {employeesByList.map(([listName, listEmps]) => {
+            const isListSelected = selectedListNames.includes(listName);
             const linkedUsers = portalUsers.filter(u => {
               const sup = (u.supervisorName || '').trim().toUpperCase();
               const assigned = (u.assignedLists || []).map(x => x.trim().toUpperCase());
@@ -1273,12 +1349,34 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
             return (
               <div
                 key={listName}
-                className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] shadow-sm flex flex-col justify-between space-y-4"
+                className={`p-5 rounded-2xl bg-[#21222D] border shadow-sm flex flex-col justify-between space-y-4 transition-colors ${
+                  isListSelected ? 'border-rose-500/45 ring-1 ring-rose-500/25' : 'border-white/[0.07]'
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
+                        {onDeleteSupervisorLists && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedListNames(prev =>
+                                prev.includes(listName)
+                                  ? prev.filter(x => x !== listName)
+                                  : [...prev, listName]
+                              )
+                            }
+                            title={isListSelected ? 'Quitar selección' : 'Seleccionar lista para borrar'}
+                            className="text-[#87888C] hover:text-white cursor-pointer"
+                          >
+                            {isListSelected ? (
+                              <CheckSquare className="w-4 h-4 text-rose-400" />
+                            ) : (
+                              <Square className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
                         <span className="px-2.5 py-0.5 rounded-md bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 text-[#A9DFD8] font-mono text-[10px] font-extrabold uppercase">
                           LISTA DE NÓMINA
                         </span>
@@ -1299,7 +1397,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="px-3 py-1 rounded-xl bg-[#171821] border border-white/10 font-mono text-xs font-extrabold text-white">
                         {listEmps.length} colab.
                       </span>
@@ -1311,6 +1409,23 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                       >
                         <ArrowRightLeft className="w-3.5 h-3.5" />
                       </button>
+                      {onDeleteSupervisorLists && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletingListsModal({
+                              listNames: [listName],
+                              empCount: listEmps.length,
+                              mode: 'unassign',
+                              targetList: 'SIN ASIGNAR',
+                            })
+                          }
+                          title="Eliminar esta lista"
+                          className="p-2 rounded-xl bg-[#171821] hover:bg-rose-500/15 text-[#87888C] hover:text-rose-400 border border-white/[0.08] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1359,6 +1474,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -1853,6 +1969,156 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 className="px-4 py-2 rounded-xl bg-[#A9DFD8] text-[#171821] text-xs font-extrabold cursor-pointer"
               >
                 Aplicar Cambio
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ELIMINAR UNA O VARIAS LISTAS DE SUPERVISOR */}
+      {deletingListsModal && onDeleteSupervisorLists && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-[#21222D] border border-white/10 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-rose-400" />
+                  Eliminar {deletingListsModal.listNames.length === 1 ? 'Lista' : `${deletingListsModal.listNames.length} Listas`}
+                </h3>
+                <p className="text-xs text-[#87888C] mt-1">
+                  Listas seleccionadas ({deletingListsModal.empCount} colaborador(es) en total):
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeletingListsModal(null)}
+                className="p-1.5 rounded-lg text-[#87888C] hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2.5 rounded-xl bg-[#171821] border border-white/[0.06]">
+              {deletingListsModal.listNames.map(name => (
+                <span
+                  key={name}
+                  className="px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold"
+                >
+                  {name}
+                </span>
+              ))}
+            </div>
+
+            <div className="space-y-2.5">
+              <label
+                className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                  deletingListsModal.mode === 'unassign'
+                    ? 'bg-emerald-500/10 border-emerald-500/40'
+                    : 'bg-[#171821] border-white/[0.08]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="deleteListMode"
+                    checked={deletingListsModal.mode === 'unassign'}
+                    onChange={() =>
+                      setDeletingListsModal(prev => (prev ? { ...prev, mode: 'unassign' } : null))
+                    }
+                    className="mt-1 accent-emerald-400"
+                  />
+                  <div className="flex-1 space-y-2">
+                    <div className="text-xs font-extrabold text-white">
+                      Solo eliminar lista(s) y reasignar colaboradores (Recomendado)
+                    </div>
+                    <p className="text-[11px] text-[#87888C]">
+                      No borra a ningún empleado; mueve los {deletingListsModal.empCount} colaborador(es) a la lista destino:
+                    </p>
+                    {deletingListsModal.mode === 'unassign' && (
+                      <select
+                        value={deletingListsModal.targetList}
+                        onChange={e =>
+                          setDeletingListsModal(prev =>
+                            prev ? { ...prev, targetList: e.target.value } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-[#21222D] border border-white/15 text-xs text-white"
+                      >
+                        <option value="SIN ASIGNAR">SIN ASIGNAR</option>
+                        {allLists
+                          .filter(l => !deletingListsModal.listNames.includes(l) && l !== 'SIN ASIGNAR')
+                          .map(l => (
+                            <option key={l} value={l}>
+                              Unificar en: {l}
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                  deletingListsModal.mode === 'delete_employees'
+                    ? 'bg-rose-500/12 border-rose-500/45'
+                    : 'bg-[#171821] border-white/[0.08]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="deleteListMode"
+                    checked={deletingListsModal.mode === 'delete_employees'}
+                    onChange={() =>
+                      setDeletingListsModal(prev =>
+                        prev ? { ...prev, mode: 'delete_employees' } : null
+                      )
+                    }
+                    className="mt-1 accent-rose-500"
+                  />
+                  <div className="flex-1">
+                    <div className="text-xs font-extrabold text-rose-300">
+                      Eliminar lista(s) y borrar permanentemente a sus {deletingListsModal.empCount} colaborador(es)
+                    </div>
+                    <p className="text-[11px] text-[#87888C] mt-0.5">
+                      Úsalo solo si se trata de registros duplicados o inconsistentes que deseas eliminar del padrón.
+                    </p>
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingListsModal(null)}
+                className="px-4 py-2 rounded-xl bg-[#171821] text-xs font-bold text-[#87888C] hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteSupervisorLists(
+                    deletingListsModal.listNames,
+                    deletingListsModal.mode,
+                    deletingListsModal.targetList
+                  );
+                  setSelectedListNames(prev =>
+                    prev.filter(n => !deletingListsModal.listNames.includes(n))
+                  );
+                  setDeletingListsModal(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer ${
+                  deletingListsModal.mode === 'delete_employees'
+                    ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                    : 'bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821]'
+                }`}
+              >
+                {deletingListsModal.mode === 'delete_employees'
+                  ? 'Eliminar Listas y Colaboradores'
+                  : 'Confirmar Eliminación de Lista(s)'}
               </button>
             </div>
           </div>
