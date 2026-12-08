@@ -4,8 +4,9 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { SidebarNav } from './components/SidebarNav';
+import { CommandPalette } from './components/portal/CommandPalette';
 import { StatsPanel } from './components/StatsPanel';
 import { ExecutiveSummary } from './components/ExecutiveSummary';
 import { FileDropzoneSection } from './components/FileDropzoneSection';
@@ -248,6 +249,18 @@ export default function App() {
   const [isConfigOpen, setIsConfigOpen] = useState<boolean>(false);
   const [isOvertimeConfigOpen, setIsOvertimeConfigOpen] = useState<boolean>(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Estado del Portal Multirrol (Admin, RH, Supervisores)
   const [portalUsers, setPortalUsers] = useState<PortalUser[]>(() => PortalService.loadUsers());
@@ -5386,6 +5399,7 @@ export default function App() {
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[#171821] text-slate-100 flex font-sans transition-colors">
       {/* Barra Lateral de Navegación Inspirada en el Dashboard */}
       <SidebarNav
@@ -5410,6 +5424,7 @@ export default function App() {
         hasEvents={Object.keys(eventosDB).length > 0}
         mobileOpen={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -5438,10 +5453,26 @@ export default function App() {
         <main className="flex-1 max-w-[1600px] mx-auto w-full px-3 sm:px-5 lg:px-6 py-5 sm:py-6 overflow-x-hidden">
           <React.Suspense
             fallback={
-              <div className="flex items-center justify-center py-20">
-                <div className="flex items-center gap-3 px-5 py-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-300 text-sm font-semibold">
-                  <div className="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-                  Cargando módulo...
+              <div className="space-y-5 py-2" aria-label="Cargando módulo">
+                <div className="h-16 rounded-2xl border border-white/[0.06] bg-[#21222D] p-4 flex items-center justify-between">
+                  <div className="space-y-2 w-1/3">
+                    <div className="h-4 w-48 rounded-lg skeleton-shimmer" />
+                    <div className="h-2.5 w-32 rounded-lg skeleton-shimmer" />
+                  </div>
+                  <div className="h-8 w-28 rounded-xl skeleton-shimmer" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {[0, 1, 2, 3].map(i => (
+                    <div key={i} className="h-24 rounded-2xl border border-white/[0.06] bg-[#21222D] p-4 space-y-3">
+                      <div className="h-3 w-24 rounded skeleton-shimmer" />
+                      <div className="h-7 w-20 rounded-lg skeleton-shimmer" />
+                    </div>
+                  ))}
+                </div>
+                <div className="rounded-2xl border border-white/[0.06] bg-[#21222D] p-5 space-y-3">
+                  {[0, 1, 2, 3, 4].map(i => (
+                    <div key={i} className="h-10 w-full rounded-xl skeleton-shimmer" />
+                  ))}
                 </div>
               </div>
             }
@@ -6111,9 +6142,25 @@ export default function App() {
         />
       )}
 
+      {/* Paleta de comandos global (Ctrl+K / ⌘K) */}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        currentUser={currentUser}
+        empleadosDB={empleadosDB}
+        theme={config.theme}
+        onNavigateTab={handleNavigatePortalTab}
+        onOpenSchedules={() => setIsSchedulesOpen(true)}
+        onOpenAssign={() => setIsAssignOpen(true)}
+        onOpenRawPunches={() => setIsRawPunchesOpen(true)}
+        onOpenSettings={() => setIsConfigOpen(true)}
+        onToggleTheme={handleToggleTheme}
+      />
+
       {/* Notificaciones flotantes Toast para acciones masivas y feedback visual */}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
     </div>
+    </MotionConfig>
   );
 }
 

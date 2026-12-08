@@ -4,16 +4,13 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { 
   CheckCircle2, 
   AlertTriangle, 
   Info, 
   XCircle, 
   X, 
-  Sparkles,
-  Send,
-  Save,
-  Check
 } from 'lucide-react';
 
 export type ToastType = 'success' | 'info' | 'warning' | 'error';
@@ -36,8 +33,6 @@ interface ToastContainerProps {
 }
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
-  if (toasts.length === 0) return null;
-
   return (
     <div 
       className="fixed bottom-5 right-5 z-[99999] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0"
@@ -45,9 +40,11 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
       aria-live="polite"
       aria-label="Notificaciones del sistema"
     >
-      {toasts.map(toast => (
-        <SingleToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
-      ))}
+      <AnimatePresence initial={false}>
+        {toasts.map(toast => (
+          <SingleToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
+        ))}
+      </AnimatePresence>
     </div>
   );
 };
@@ -129,10 +126,15 @@ const SingleToastItem: React.FC<SingleToastProps> = ({ toast, onDismiss }) => {
   const IconComponent = typeConfig.icon;
 
   return (
-    <div
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 18, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, x: 36, scale: 0.95 }}
+      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
-      className={`pointer-events-auto relative overflow-hidden bg-[#21222D]/95 backdrop-blur-md border ${typeConfig.border} ${typeConfig.glow} text-slate-100 rounded-2xl p-3.5 shadow-2xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-3`}
+      className={`pointer-events-auto relative overflow-hidden bg-[#21222D]/95 backdrop-blur-md border ${typeConfig.border} ${typeConfig.glow} text-slate-100 rounded-2xl p-3.5 shadow-2xl`}
     >
       <div className="flex items-start gap-3">
         <div className={`p-2 rounded-xl shrink-0 ${typeConfig.iconBg}`}>
@@ -180,6 +182,6 @@ const SingleToastItem: React.FC<SingleToastProps> = ({ toast, onDismiss }) => {
           />
         </div>
       )}
-    </div>
+    </motion.div>
   );
 };

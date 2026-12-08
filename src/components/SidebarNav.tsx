@@ -31,6 +31,7 @@ import {
   Award,
   Building2,
   Cpu,
+  Search,
 } from 'lucide-react';
 import { UserRole, PortalUser, PortalModule, userHasModuleAccess, userHasAnyAdminPanelAccess } from '../types/portal';
 
@@ -56,6 +57,7 @@ interface SidebarNavProps {
   hasEvents: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
@@ -80,6 +82,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   hasEvents,
   mobileOpen = false,
   onCloseMobile,
+  onOpenCommandPalette,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -105,6 +108,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const primaryItems = [
     {
       id: 'inicio',
+      section: 'Operación',
       label: 'Inicio (Bienvenida)',
       icon: Home,
       onClick: () => handleAction(() => onTabChange('inicio')),
@@ -114,6 +118,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'oficina_live',
+      section: 'Operación',
       label: 'The Office (En Vivo)',
       icon: Radio,
       onClick: () => handleAction(() => onTabChange('oficina_live')),
@@ -123,6 +128,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'checador_whatsapp',
+      section: 'Operación',
       label: 'Checador WhatsApp',
       icon: MessageCircle,
       onClick: () => handleAction(() => onTabChange('checador_whatsapp')),
@@ -131,7 +137,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       show: isAdminOnly || currentUser?.role === 'rh',
     },
     {
+      id: 'checadores',
+      section: 'Operación',
+      label: 'Relojes Checadores',
+      icon: Cpu,
+      onClick: () => handleAction(() => onTabChange('checadores')),
+      isActive: activeTab === 'checadores',
+      badge: 0,
+      show: checkAccess('checadores') || checkAccess('nomina'),
+    },
+    {
       id: 'nomina',
+      section: 'Nómina y Asistencia',
       label: 'Dispersión de Nómina',
       icon: Send,
       onClick: () => handleAction(() => onTabChange('nomina')),
@@ -141,6 +158,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     },
     {
       id: 'trabajar_listas',
+      section: 'Nómina y Asistencia',
       label: 'Trabajar Listas',
       icon: ListChecks,
       onClick: () => handleAction(() => onTabChange('trabajar_listas')),
@@ -149,34 +167,28 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       show: checkAccess('trabajar_listas'),
     },
     {
-      id: 'empleados',
-      label: 'Empleados y Listas',
-      icon: UserCheck,
-      onClick: () => handleAction(() => onTabChange('empleados')),
-      isActive: activeTab === 'empleados',
-      badge: 0,
-      show: checkAccess('empleados') || checkAccess('nomina'),
+      id: 'semaforo',
+      section: 'Nómina y Asistencia',
+      label: 'Semáforo de Nóminas',
+      icon: Activity,
+      onClick: () => handleAction(() => onTabChange('semaforo')),
+      isActive: activeTab === 'semaforo',
+      badge: pendingReleasesCount,
+      show: checkAccess('semaforo'),
     },
     {
-      id: 'departamentos',
-      label: 'Departamentos y Gerencias',
-      icon: Building2,
-      onClick: () => handleAction(() => onTabChange('departamentos')),
-      isActive: activeTab === 'departamentos',
-      badge: 0,
-      show: checkAccess('departamentos') || checkAccess('empleados'),
-    },
-    {
-      id: 'checadores',
-      label: 'Relojes Checadores',
-      icon: Cpu,
-      onClick: () => handleAction(() => onTabChange('checadores')),
-      isActive: activeTab === 'checadores',
-      badge: 0,
-      show: checkAccess('checadores') || checkAccess('nomina'),
+      id: 'incidencias',
+      section: 'Nómina y Asistencia',
+      label: isSupervisor ? 'Mis Solicitudes' : 'Bandeja Incidencias',
+      icon: FileText,
+      onClick: () => handleAction(() => onTabChange('incidencias')),
+      isActive: activeTab === 'incidencias',
+      badge: pendingIncidentsCount,
+      show: checkAccess('incidencias'),
     },
     {
       id: 'consulta_asistencias',
+      section: 'Nómina y Asistencia',
       label: 'Consulta de Asistencias',
       icon: Clock,
       onClick: () => handleAction(() => onTabChange('consulta_asistencias')),
@@ -188,25 +200,38 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         checkAccess('empleados'),
     },
     {
-      id: 'semaforo',
-      label: 'Semáforo de Nóminas',
-      icon: Activity,
-      onClick: () => handleAction(() => onTabChange('semaforo')),
-      isActive: activeTab === 'semaforo',
-      badge: pendingReleasesCount,
-      show: checkAccess('semaforo'),
+      id: 'contpaqi',
+      section: 'Nómina y Asistencia',
+      label: 'CONTPAQi® Nóminas',
+      icon: FileSpreadsheet,
+      onClick: () => handleAction(() => onTabChange('contpaqi')),
+      isActive: activeTab === 'contpaqi',
+      badge: 0,
+      show: checkAccess('contpaqi'),
     },
     {
-      id: 'incidencias',
-      label: isSupervisor ? 'Mis Solicitudes' : 'Bandeja Incidencias',
-      icon: FileText,
-      onClick: () => handleAction(() => onTabChange('incidencias')),
-      isActive: activeTab === 'incidencias',
-      badge: pendingIncidentsCount,
-      show: checkAccess('incidencias'),
+      id: 'empleados',
+      section: 'Talento y Padrón',
+      label: 'Empleados y Listas',
+      icon: UserCheck,
+      onClick: () => handleAction(() => onTabChange('empleados')),
+      isActive: activeTab === 'empleados',
+      badge: 0,
+      show: checkAccess('empleados') || checkAccess('nomina'),
+    },
+    {
+      id: 'departamentos',
+      section: 'Talento y Padrón',
+      label: 'Departamentos y Gerencias',
+      icon: Building2,
+      onClick: () => handleAction(() => onTabChange('departamentos')),
+      isActive: activeTab === 'departamentos',
+      badge: 0,
+      show: checkAccess('departamentos') || checkAccess('empleados'),
     },
     {
       id: 'evaluaciones',
+      section: 'Talento y Padrón',
       label:
         !checkAccess('evaluaciones') && !checkAccess('evaluaciones_admin') && checkAccess('calibracion')
           ? 'Calibración Salarial'
@@ -221,16 +246,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         checkAccess('calibracion'),
     },
     {
-      id: 'contpaqi',
-      label: 'CONTPAQi® Nóminas',
-      icon: FileSpreadsheet,
-      onClick: () => handleAction(() => onTabChange('contpaqi')),
-      isActive: activeTab === 'contpaqi',
-      badge: 0,
-      show: checkAccess('contpaqi'),
-    },
-    {
       id: 'usuarios',
+      section: 'Administración',
       label: adminTabLabel,
       icon: Users,
       onClick: () => handleAction(() => onTabChange('usuarios')),
@@ -239,6 +256,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       show: hasAdminPanelAccess,
     },
   ].filter(item => item.show);
+
+  const groupedSections = (() => {
+    const map = new Map<string, typeof primaryItems>();
+    for (const item of primaryItems) {
+      const list = map.get(item.section) || [];
+      list.push(item);
+      map.set(item.section, list);
+    }
+    return Array.from(map.entries());
+  })();
 
   const canAccessBackupAndPortable =
     !currentUser ||
@@ -340,71 +367,99 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           )}
         </div>
 
-        {/* Main Navigation */}
-        <div className="flex-1 overflow-y-auto py-5 px-3 space-y-6">
-          <div className="space-y-1.5">
-            {!isCompact && (
-              <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-[#87888C]/80 mb-2">
-                Navegación
-              </p>
-            )}
-            {primaryItems.map(item => {
-              const Icon = item.icon;
-              const pillLayoutId = isMobileDrawer ? 'sidebar-active-pill-mobile' : 'sidebar-active-pill-desktop';
-              const barLayoutId = isMobileDrawer ? 'sidebar-active-bar-mobile' : 'sidebar-active-bar-desktop';
-              return (
-                <div key={item.id} className="relative flex items-center">
-                  {/* Indicador vertical deslizante con layoutId */}
-                  {item.isActive && (
-                    <motion.span
-                      layoutId={barLayoutId}
-                      transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                      className="absolute -left-3 w-1 h-7 rounded-r-full bg-[#A9DFD8] shadow-[0_0_10px_#A9DFD8] z-20"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={item.onClick}
-                    title={isCompact ? item.label : undefined}
-                    className={`relative w-full flex items-center ${
-                      isCompact ? 'justify-center px-2' : 'justify-between px-3.5'
-                    } py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer overflow-hidden ${
-                      item.isActive
-                        ? 'text-[#0B0F17] font-bold'
-                        : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    {item.isActive && (
-                      <motion.div
-                        layoutId={pillLayoutId}
-                        transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                        className="absolute inset-0 rounded-xl bg-gradient-to-r from-[#A9DFD8] to-[#8CD4CB] shadow-[0_6px_20px_rgba(169,223,216,0.22)] z-0"
-                      />
-                    )}
-                    <div className="relative z-10 flex items-center gap-3 min-w-0">
-                      <Icon
-                        className={`w-4 h-4 shrink-0 transition-colors ${
-                          item.isActive ? 'text-[#0B0F17] stroke-[2.4]' : 'text-slate-400'
-                        }`}
-                      />
-                      {!isCompact && <span className="truncate">{item.label}</span>}
-                    </div>
-                    {!isCompact && item.badge > 0 && (
-                      <span
-                        className={`relative z-10 px-1.5 py-0.2 rounded-md text-[10px] font-extrabold font-mono tabular-nums ${
-                          item.isActive
-                            ? 'bg-[#0B0F17] text-[#A9DFD8]'
-                            : 'bg-[#FEB95A]/20 text-[#FEB95A] border border-[#FEB95A]/30'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                </div>
-              );
-            })}
+        {/* Buscador Rápido (Ctrl+K / ⌘K) */}
+        {onOpenCommandPalette && (
+          <div className="px-3 pt-3 pb-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleAction(onOpenCommandPalette)}
+              title="Búsqueda rápida (Ctrl+K)"
+              className={`w-full flex items-center ${
+                isCompact ? 'justify-center px-2' : 'justify-between px-3'
+              } py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-400 hover:text-white text-xs transition-colors cursor-pointer`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#A9DFD8] shrink-0" />
+                {!isCompact && <span className="truncate">Buscar rápido…</span>}
+              </span>
+              {!isCompact && (
+                <kbd className="px-1.5 py-0.5 rounded bg-white/[0.07] border border-white/10 text-[10px] font-mono text-slate-300 shrink-0">
+                  Ctrl K
+                </kbd>
+              )}
+            </button>
           </div>
+        )}
+
+        {/* Main Navigation */}
+        <div className="flex-1 overflow-y-auto py-4 px-3 space-y-4">
+          {groupedSections.map(([sectionTitle, sectionItems], secIdx) => (
+            <div
+              key={sectionTitle}
+              className={`space-y-1 ${secIdx > 0 ? 'pt-3 border-t border-white/[0.06]' : ''}`}
+            >
+              {!isCompact && (
+                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-[#87888C]/80 mb-1.5">
+                  {sectionTitle}
+                </p>
+              )}
+              {sectionItems.map(item => {
+                const Icon = item.icon;
+                const pillLayoutId = isMobileDrawer ? 'sidebar-active-pill-mobile' : 'sidebar-active-pill-desktop';
+                const barLayoutId = isMobileDrawer ? 'sidebar-active-bar-mobile' : 'sidebar-active-bar-desktop';
+                return (
+                  <div key={item.id} className="relative flex items-center">
+                    {item.isActive && (
+                      <motion.span
+                        layoutId={barLayoutId}
+                        transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                        className="absolute -left-3 w-1 h-7 rounded-r-full bg-[#A9DFD8] shadow-[0_0_10px_#A9DFD8] z-20"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={item.onClick}
+                      title={isCompact ? item.label : undefined}
+                      className={`relative w-full flex items-center ${
+                        isCompact ? 'justify-center px-2' : 'justify-between px-3.5'
+                      } py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer overflow-hidden ${
+                        item.isActive
+                          ? 'text-[#0B0F17] font-bold'
+                          : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      {item.isActive && (
+                        <motion.div
+                          layoutId={pillLayoutId}
+                          transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-gradient-to-r from-[#A9DFD8] to-[#8CD4CB] shadow-[0_6px_20px_rgba(169,223,216,0.22)] z-0"
+                        />
+                      )}
+                      <div className="relative z-10 flex items-center gap-3 min-w-0">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 transition-colors ${
+                            item.isActive ? 'text-[#0B0F17] stroke-[2.4]' : 'text-slate-400'
+                          }`}
+                        />
+                        {!isCompact && <span className="truncate">{item.label}</span>}
+                      </div>
+                      {!isCompact && item.badge > 0 && (
+                        <span
+                          className={`relative z-10 px-1.5 py-0.2 rounded-md text-[10px] font-extrabold font-mono tabular-nums ${
+                            item.isActive
+                              ? 'bg-[#0B0F17] text-[#A9DFD8]'
+                              : 'bg-[#FEB95A]/20 text-[#FEB95A] border border-[#FEB95A]/30'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
 
           {/* Herramientas y Catálogos (Oculto para supervisores sin accesos de configuración/administración) */}
           {(toolItems.length > 0 || canAccessBackupAndPortable) && (

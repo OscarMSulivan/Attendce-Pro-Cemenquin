@@ -72,19 +72,44 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Micro-interacción táctil en botones y tarjetas (design-taste-frontend Rule 5) */
+  /* Micro-interacción táctil sobria (sin saltos en íconos/tablas; elevación solo con .btn-lift) */
   button:not(:disabled) {
-    transition: transform 0.15s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1),
       background-color 0.15s ease,
       border-color 0.15s ease,
       color 0.15s ease,
       box-shadow 0.15s ease;
   }
-  button:not(:disabled):hover {
+  button.btn-lift:not(:disabled):hover {
     transform: translateY(-1px);
   }
   button:not(:disabled):active {
-    transform: translateY(1px) scale(0.985);
+    transform: scale(0.985);
+  }
+
+  @keyframes cemenqShimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  .skeleton-shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(148, 163, 184, 0.10) 25%,
+      rgba(148, 163, 184, 0.22) 50%,
+      rgba(148, 163, 184, 0.10) 75%
+    );
+    background-size: 200% 100%;
+    animation: cemenqShimmer 1.4s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   /* ============================================================================
