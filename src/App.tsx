@@ -2533,14 +2533,11 @@ export default function App() {
     }
   };
 
-  // Generar Reporte de Asistencia (preservando ediciones previas de supervisores si ya había reportes trabajados)
-  const handleGenerateReport = () => {
+  // Generar Reporte de Asistencia (consulta automáticamente checadas biométricas del servidor,
+  // complementa con Excel/WhatsApp en eventosDB y registra el borrador "Pendiente de dispersar" en historial)
+  const handleGenerateReport = async () => {
     if (Object.keys(empleadosDB).length === 0) {
       alert('Debes cargar primero la base de empleados.');
-      return;
-    }
-    if (Object.keys(eventosDB).length === 0) {
-      alert('Debes cargar los eventos del checador biométrico.');
       return;
     }
     if (!selectedWeek) {
@@ -2549,111 +2546,163 @@ export default function App() {
     }
 
     setIsGenerating(true);
-    setStatusMessage('Calculando jornadas, emparejando checadas RST y turnos nocturnos...');
+    setStatusMessage('Consultando checadas biométricas del servidor y calculando jornadas...');
     setStatusType('info');
 
-    setTimeout(() => {
+    try {
+      const [startISO, endISO] = selectedWeek.split('|');
+
+      // 1. Consultar automáticamente si ya existen checadas descargadas en Relojes Biométricos para esta semana
+      let combinedEvents = eventosDB;
+      let biometricMatchedCount = 0;
       try {
-        const [startISO, endISO] = selectedWeek.split('|');
-        const empleadosConHorario = mergeAsignaciones(empleadosDB, asignaciones);
-        setEmpleadosDB(empleadosConHorario);
-        const todosLosEmpleados = Object.values(empleadosConHorario);
+        const bioRes = await fetch(
+          `/api/biometric/events?startDate=${encodeURIComponent(startISO)}&endDate=${encodeURIComponent(endISO)}`
+        );
+        if (bioRes.ok) {
+          const bioData = await bioRes.json();
+          if (bioData?.ok && bioData.eventsDB && Object.keys(bioData.eventsDB).length > 0) {
+            const { mergeEventsDB } = await import('./parsers/biometricParser');
+            combinedEvents = mergeEventsDB(combinedEvents, bioData.eventsDB);
+            biometricMatchedCount = Number(bioData.matchedCount || 0);
+          }
+        }
+      } catch (bioErr) {
+        console.warn('[Nomina] No se pudo consultar /api/biometric/events:', bioErr);
+      }
 
-        const reconsolidado = consolidarEventosConHorarios(eventosDB, empleadosConHorario, horarios, {
+      if (Object.keys(combinedEvents).length === 0) {
+        setIsGenerating(false);
+        setStatusMessage('No se encontraron checadas en los relojes biométricos ni en Excel para esta semana.');
+        setStatusType('warning');
+        alert('No se encontraron checadas en los relojes biométricos para este periodo. Sube un archivo Excel o descarga las checadas desde Relojes Checadores.');
+        return;
+      }
+
+      const empleadosConHorario = mergeAsignaciones(empleadosDB, asignaciones);
+      setEmpleadosDB(empleadosConHorario);
+      const todosLosEmpleados = Object.values(empleadosConHorario);
+
+      const reconsolidado = consolidarEventosConHorarios(combinedEvents, empleadosConHorario, horarios, {
+        modoLectura: config.modoLectura,
+        minutosRebote: config.minutosRebote,
+      });
+      setEventosDB(reconsolidado);
+
+      const { reportes: calculados, resumen: sum } = generarReporteAsistencia(
+        todosLosEmpleados,
+        reconsolidado,
+        vacacionesDB,
+        horarios,
+        startISO,
+        endISO,
+        {
+          jornadaBase: config.jornadaBase,
           modoLectura: config.modoLectura,
-          minutosRebote: config.minutosRebote
+          minutosRebote: config.minutosRebote,
+          overtimeRules: config.overtimeRules,
+          toleranciaAntes: config.toleranciaAntes,
+          toleranciaDespues: config.toleranciaDespues,
+          comidaDefault: config.comidaDefault,
+        }
+      );
+
+      // Si ya había días trabajados por supervisores en esta semana, preservarlos al regenerar
+      const preservedCalculados = calculados.map(newRep => {
+        const normId = normalizeEmployeeId(newRep.empleado.id);
+        const prevRep = reportes.find(r => normalizeEmployeeId(r.empleado.id) === normId);
+        if (!prevRep) return newRep;
+        const diasMerged = newRep.dias.map(nd => {
+          const pd = prevRep.dias.find(d => d.isoDate === nd.isoDate);
+          const wasEdited =
+            pd &&
+            (Boolean(pd.modificadoPorSupervisor) ||
+              Boolean(pd.notaSupervisorDia) ||
+              pd.horasExtrasAutorizadas !== undefined ||
+              Boolean(pd.formatoSubidoNombre));
+          return wasEdited ? { ...pd, horarioProgramado: nd.horarioProgramado } : nd;
         });
-        setEventosDB(reconsolidado);
+        return { ...newRep, dias: diasMerged };
+      });
 
-        const { reportes: calculados, resumen: sum } = generarReporteAsistencia(
-          todosLosEmpleados,
-          reconsolidado,
-          vacacionesDB,
-          horarios,
-          startISO,
-          endISO,
-          {
-            jornadaBase: config.jornadaBase,
-            modoLectura: config.modoLectura,
-            minutosRebote: config.minutosRebote,
-            overtimeRules: config.overtimeRules,
-            toleranciaAntes: config.toleranciaAntes,
-            toleranciaDespues: config.toleranciaDespues,
-            comidaDefault: config.comidaDefault,
-          }
-        );
+      const syncedCalculados = sincronizarReportesConHorarios(
+        preservedCalculados,
+        horarios,
+        asignaciones,
+        empleadosConHorario,
+        vacacionesDB,
+        {
+          jornadaBase: config.jornadaBase,
+          modoLectura: config.modoLectura,
+          minutosRebote: config.minutosRebote,
+          overtimeRules: config.overtimeRules,
+          toleranciaAntes: config.toleranciaAntes,
+          toleranciaDespues: config.toleranciaDespues,
+          comidaDefault: config.comidaDefault,
+        }
+      );
 
-        // Si ya había días trabajados por supervisores en esta semana, preservarlos al regenerar
-        const preservedCalculados = calculados.map(newRep => {
-          const normId = normalizeEmployeeId(newRep.empleado.id);
-          const prevRep = reportes.find(r => normalizeEmployeeId(r.empleado.id) === normId);
-          if (!prevRep) return newRep;
-          const diasMerged = newRep.dias.map(nd => {
-            const pd = prevRep.dias.find(d => d.isoDate === nd.isoDate);
-            const wasEdited =
-              pd &&
-              (Boolean(pd.modificadoPorSupervisor) ||
-                Boolean(pd.notaSupervisorDia) ||
-                pd.horasExtrasAutorizadas !== undefined ||
-                Boolean(pd.formatoSubidoNombre));
-            return wasEdited ? { ...pd, horarioProgramado: nd.horarioProgramado } : nd;
-          });
-          return { ...newRep, dias: diasMerged };
-        });
+      const nextSum = recomputeSummaryFromReports(syncedCalculados) || sum;
+      setReportes(syncedCalculados);
+      setResumen(nextSum);
 
-        const syncedCalculados = sincronizarReportesConHorarios(
-          preservedCalculados,
-          horarios,
-          asignaciones,
-          empleadosConHorario,
-          vacacionesDB,
-          {
-            jornadaBase: config.jornadaBase,
-            modoLectura: config.modoLectura,
-            minutosRebote: config.minutosRebote,
-            overtimeRules: config.overtimeRules,
-            toleranciaAntes: config.toleranciaAntes,
-            toleranciaDespues: config.toleranciaDespues,
-            comidaDefault: config.comidaDefault,
-          }
-        );
+      // Registrar o actualizar la semana en el historial (si no se ha dispersado, queda como "Pendiente de dispersar")
+      const targetWeekObj = payrollWeeks.find(w => w.value === selectedWeek);
+      const targetWeekNum = targetWeekObj?.weekNumber || 1;
+      const totalNorm = syncedCalculados.reduce((s, r) => s + r.totalNormal, 0);
+      const totalExt = syncedCalculados.reduce((s, r) => s + r.totalExtra, 0);
 
-        const nextSum = recomputeSummaryFromReports(syncedCalculados) || sum;
-        setReportes(syncedCalculados);
-        setResumen(nextSum);
-
-        // Si ya existía una dispersión activa para esta semana, sincronizar su snapshot con el reporte actualizado
-        const targetWeekObj = payrollWeeks.find(w => w.value === selectedWeek);
-        const targetWeekNum = targetWeekObj?.weekNumber || 1;
-        setDispersals(prev => {
-          const existingIdx = prev.findIndex(d => d.semanaNumero === targetWeekNum && !d.cancelada);
-          if (existingIdx < 0) return prev;
-          const totalNorm = syncedCalculados.reduce((s, r) => s + r.totalNormal, 0);
-          const totalExt = syncedCalculados.reduce((s, r) => s + r.totalExtra, 0);
-          const next = [...prev];
+      setDispersals(prev => {
+        const existingIdx = prev.findIndex(d => d.semanaNumero === targetWeekNum && !d.cancelada);
+        let next: PayrollDispersal[];
+        if (existingIdx >= 0) {
+          next = [...prev];
           next[existingIdx] = {
             ...next[existingIdx],
+            semanaPeriodo: selectedWeek,
             empleadosCount: syncedCalculados.length,
             totalHorasNormales: totalNorm,
             totalHorasExtras: totalExt,
             reportesSnapshot: syncedCalculados,
           };
-          PortalService.saveDispersals(next);
-          return next;
-        });
+        } else {
+          const draftDispersal: PayrollDispersal = {
+            id: `disp_semana_${targetWeekNum}_${Date.now()}`,
+            semanaNumero: targetWeekNum,
+            semanaPeriodo: selectedWeek,
+            dispersadoPor: currentUser.name,
+            fechaDispersion: new Date().toISOString(),
+            supervisoresNotificados: [],
+            cancelada: false,
+            cerrada: false,
+            pendienteDispersar: true,
+            empleadosCount: syncedCalculados.length,
+            totalHorasNormales: totalNorm,
+            totalHorasExtras: totalExt,
+            reportesSnapshot: syncedCalculados,
+          };
+          next = [draftDispersal, ...prev];
+        }
+        PortalService.saveDispersals(next);
+        PortalService.pushToServer({ dispersals: next, eventosDB: reconsolidado });
+        return next;
+      });
 
-        setStatusMessage(
-          `✓ Reporte generado para Nóminas/RH (${syncedCalculados.length} colaboradores). Haz clic en "Dispersar" para enviar las nóminas a cada supervisor.`
-        );
-        setStatusType('success');
-      } catch (err: any) {
-        console.error(err);
-        setStatusMessage(`✗ Error en cálculo: ${err.message}`);
-        setStatusType('error');
-      } finally {
-        setIsGenerating(false);
-      }
-    }, 150);
+      const bioHint =
+        biometricMatchedCount > 0
+          ? ` (incluye ${biometricMatchedCount} checadas biométricas automáticas)`
+          : '';
+      setStatusMessage(
+        `✓ Reporte Semana ${targetWeekNum} generado (${syncedCalculados.length} colaboradores${bioHint}). Guardado en historial como "Pendiente de dispersar".`
+      );
+      setStatusType('success');
+    } catch (err: any) {
+      console.error(err);
+      setStatusMessage(`✗ Error en cálculo: ${err.message}`);
+      setStatusType('error');
+    } finally {
+      setIsGenerating(false);
+    }
   };
 
   // Sincronizar snapshot de la dispersión activa y persistir inmediatamente reportes en el servidor cada vez que se modifica algún día
@@ -4690,13 +4739,16 @@ export default function App() {
   const currentWeekDispersalObj = useMemo(() => {
     const isPayrollAdmin = userHasModuleAccess(currentUser, 'nomina');
     const exactMatch = dispersals.find(d => d.semanaNumero === currentWeekNumber);
-    if (exactMatch && (isPayrollAdmin || !exactMatch.cerrada)) return exactMatch;
+    if (exactMatch && (isPayrollAdmin || (!exactMatch.cerrada && !exactMatch.pendienteDispersar))) {
+      return exactMatch;
+    }
     // Para supervisores (o si la semana en pantalla no coincide aún con la última dispersión abierta),
     // resolver la dispersión abierta vigente que incluya alguna de sus listas
     return dispersals.find(
       d =>
         !d.cancelada &&
         !d.cerrada &&
+        !d.pendienteDispersar &&
         (isPayrollAdmin ||
           d.supervisoresNotificados.some(s =>
             workListSupervisors.includes(s.trim().toUpperCase())
@@ -4709,7 +4761,8 @@ export default function App() {
     if (
       currentWeekDispersalObj &&
       !currentWeekDispersalObj.cancelada &&
-      (userHasModuleAccess(currentUser, 'nomina') || !currentWeekDispersalObj.cerrada) &&
+      (userHasModuleAccess(currentUser, 'nomina') ||
+        (!currentWeekDispersalObj.cerrada && !currentWeekDispersalObj.pendienteDispersar)) &&
       Array.isArray(currentWeekDispersalObj.reportesSnapshot) &&
       currentWeekDispersalObj.reportesSnapshot.length > 0
     ) {
@@ -4727,6 +4780,7 @@ export default function App() {
       currentWeekDispersalObj &&
       !currentWeekDispersalObj.cancelada &&
       !currentWeekDispersalObj.cerrada &&
+      !currentWeekDispersalObj.pendienteDispersar &&
       Array.isArray(currentWeekDispersalObj.reportesSnapshot) &&
       currentWeekDispersalObj.reportesSnapshot.length > 0
     ) {
@@ -4746,7 +4800,8 @@ export default function App() {
       Boolean(
         currentWeekDispersalObj &&
           !currentWeekDispersalObj.cancelada &&
-          !currentWeekDispersalObj.cerrada
+          !currentWeekDispersalObj.cerrada &&
+          !currentWeekDispersalObj.pendienteDispersar
       )
     );
   }, [activeReportesOrSnapshot.length, currentWeekDispersalObj]);
@@ -5452,10 +5507,10 @@ export default function App() {
         setResumen(sum);
       }
 
-      setDispersionMode('existing');
+      setDispersionMode(disp.pendienteDispersar ? 'new' : 'existing');
       setPortalTab('nomina');
       setStatusMessage(
-        `✓ Consultando nómina dispersada: Semana ${disp.semanaNumero} (${disp.semanaPeriodo.replace(
+        `✓ ${disp.pendienteDispersar ? 'Auditando borrador pendiente de dispersar' : 'Consultando nómina dispersada'}: Semana ${disp.semanaNumero} (${disp.semanaPeriodo.replace(
           '|',
           ' al '
         )})`
@@ -5933,7 +5988,7 @@ export default function App() {
                           onExportAllExcel={handleExportAllExcel}
                           onSendEmail={handleSendEmail}
                           onPrint={handlePrint}
-                          canGenerate={Object.keys(empleadosDB).length > 0 && Object.keys(eventosDB).length > 0}
+                          canGenerate={Object.keys(empleadosDB).length > 0 && Boolean(selectedWeek)}
                           canDisperse={reportes.length > 0}
                           isWeekDispersed={isCurrentWeekDispersed}
                           canExport={filteredReports.length > 0}

@@ -66,7 +66,7 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
   onCancelAndDeletePayroll,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'closed' | 'cancelled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'closed' | 'cancelled'>('all');
   const [cancelModalTarget, setCancelModalTarget] = useState<{
     semanaNumero: number;
     semanaPeriodo: string;
@@ -82,7 +82,8 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
   });
 
   const filteredDispersals = sortedDispersals.filter((d) => {
-    if (statusFilter === 'active' && (d.cancelada || d.cerrada)) return false;
+    if (statusFilter === 'pending' && (!d.pendienteDispersar || d.cancelada || d.cerrada)) return false;
+    if (statusFilter === 'active' && (d.cancelada || d.cerrada || d.pendienteDispersar)) return false;
     if (statusFilter === 'closed' && (!d.cerrada || d.cancelada)) return false;
     if (statusFilter === 'cancelled' && !d.cancelada) return false;
     if (!searchQuery.trim()) return true;
@@ -223,14 +224,22 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
                       className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
                         activeDispersalObj.cerrada
                           ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
+                          : activeDispersalObj.pendienteDispersar
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35'
                           : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
                       }`}
                     >
-                      {activeDispersalObj.cerrada ? '🔒 Cerrada (Oculta a supervisores)' : '● Abierta'}
+                      {activeDispersalObj.cerrada
+                        ? '🔒 Cerrada (Oculta a supervisores)'
+                        : activeDispersalObj.pendienteDispersar
+                        ? '⏳ Pendiente de dispersar'
+                        : '● Dispersada / Abierta'}
                     </span>
-                    <span className="text-xs font-bold text-teal-600 dark:text-[#A9DFD8]">
-                      · {activeDispersalObj.supervisoresNotificados.length} listas dispersadas
-                    </span>
+                    {!activeDispersalObj.pendienteDispersar && (
+                      <span className="text-xs font-bold text-teal-600 dark:text-[#A9DFD8]">
+                        · {activeDispersalObj.supervisoresNotificados.length} listas dispersadas
+                      </span>
+                    )}
                   </>
                 )}
               </div>
@@ -542,7 +551,8 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
             <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#171821]">
               {[
                 { id: 'all', label: 'Todas' },
-                { id: 'active', label: 'Abiertas' },
+                { id: 'pending', label: 'Pendientes' },
+                { id: 'active', label: 'Dispersadas' },
                 { id: 'closed', label: 'Cerradas' },
                 { id: 'cancelled', label: 'Canceladas' },
               ].map((t) => (
@@ -578,11 +588,11 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
           <div className="p-10 text-center space-y-3">
             <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
               {dispersals.length === 0
-                ? 'Todavía no se ha dispersado ninguna nómina'
-                : 'No se encontraron nóminas dispersadas con ese filtro'}
+                ? 'Todavía no se ha generado ni dispersado ninguna nómina'
+                : 'No se encontraron nóminas con ese filtro'}
             </p>
             <p className="text-xs text-slate-500 dark:text-[#87888C] max-w-md mx-auto">
-              Cuando disperses una nómina semanal a los supervisores, quedará guardada aquí con su respaldo para que puedas consultarla, cerrarla o trabajarla en cualquier momento.
+              Cuando previsualices o disperses una nómina semanal, quedará guardada aquí con su estatus (Pendiente de dispersar, Dispersada, Cerrada o Cancelada) para auditarla o cerrarla en cualquier momento.
             </p>
             <button
               type="button"
@@ -630,13 +640,18 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
                           <Lock className="w-3 h-3" />
                           Cerrada (Oculta a supervisores)
                         </span>
+                      ) : disp.pendienteDispersar ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/35 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          Pendiente de dispersar
+                        </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35">
-                          ● Abierta
+                          ● Dispersada
                         </span>
                       )}
 
-                      {!disp.cancelada && !disp.cerrada && (
+                      {!disp.cancelada && !disp.cerrada && !disp.pendienteDispersar && (
                         allReleased ? (
                           <span className="text-xs font-bold text-teal-600 dark:text-[#A9DFD8]">
                             · 100% Liberada
@@ -648,7 +663,7 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
                         )
                       )}
 
-                      {!disp.cancelada && !disp.cerrada && disp.limiteLiberacion && (
+                      {!disp.cancelada && !disp.cerrada && !disp.pendienteDispersar && disp.limiteLiberacion && (
                         <DispersalCountdownTimer
                           limiteLiberacion={disp.limiteLiberacion}
                           isReleased={allReleased}
@@ -660,7 +675,8 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
 
                     <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#87888C] flex-wrap font-mono tabular-nums">
                       <span>
-                        Dispersada por: <strong className="text-slate-700 dark:text-slate-200">{disp.dispersadoPor}</strong>
+                        {disp.pendienteDispersar ? 'Previsualizada por:' : 'Dispersada por:'}{' '}
+                        <strong className="text-slate-700 dark:text-slate-200">{disp.dispersadoPor}</strong>
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
@@ -706,10 +722,18 @@ export const DispersionModeSelector: React.FC<DispersionModeSelectorProps> = ({
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-[#87888C] truncate max-w-3xl">
-                      Listas notificadas ({totalNotified}):{' '}
-                      <span className="text-slate-700 dark:text-slate-300 font-semibold">
-                        {disp.supervisoresNotificados.join(' · ')}
-                      </span>
+                      {disp.pendienteDispersar ? (
+                        <span className="text-sky-600 dark:text-sky-300 font-semibold">
+                          Borrador en auditoría de RH — aún no visible para supervisores hasta que hagas clic en Dispersar.
+                        </span>
+                      ) : (
+                        <>
+                          Listas notificadas ({totalNotified}):{' '}
+                          <span className="text-slate-700 dark:text-slate-300 font-semibold">
+                            {disp.supervisoresNotificados.join(' · ')}
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 

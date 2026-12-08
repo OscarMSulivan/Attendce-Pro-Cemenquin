@@ -1161,6 +1161,8 @@ export class PortalService {
         s => !normalizedTargets.includes(s.toUpperCase())
       ),
       cancelada: false,
+      cerrada: false,
+      pendienteDispersar: false,
       supervisoresCancelados: (existingDispersal?.supervisoresCancelados || []).filter(
         s => !normalizedTargets.includes(s.toUpperCase())
       ),
