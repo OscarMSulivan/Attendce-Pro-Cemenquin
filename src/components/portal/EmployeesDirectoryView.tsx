@@ -1003,10 +1003,10 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-auto max-h-[72vh]">
               <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#171821] border-b border-white/[0.07] text-[11px] font-extrabold uppercase tracking-wider text-[#87888C]">
+                <thead className="sticky top-0 z-10 backdrop-blur-md">
+                  <tr className="bg-[#171821]/95 border-b border-white/[0.07] text-[11px] font-extrabold uppercase tracking-wider text-[#87888C]">
                     <th className="py-3 px-4 w-10">
                       <button
                         type="button"

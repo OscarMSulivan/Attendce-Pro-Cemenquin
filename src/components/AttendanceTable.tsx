@@ -833,8 +833,8 @@ const EmployeeCard: React.FC<EmployeeCardProps> = ({
       {/* Tabla de días */}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
-          <thead>
-            <tr className="bg-slate-950/40 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <thead className="sticky top-0 z-10 backdrop-blur-md">
+            <tr className="bg-slate-950/85 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
               <th className="p-3 pl-4">Fecha</th>
               <th className="p-3">Día</th>
               <th className="p-3 text-center">Horario Prog.</th>

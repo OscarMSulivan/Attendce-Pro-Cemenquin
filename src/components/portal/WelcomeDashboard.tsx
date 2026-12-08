@@ -31,6 +31,7 @@ import {
   getUserAllowedModules,
 } from '../../types/portal';
 import { DispersalCountdownTimer } from './DispersalCountdownTimer';
+import { AnimatedNumber } from '../ui/AnimatedNumber';
 
 const CEMENQUIN_LOGO_URL =
   '/assets/aistudio/623410255_1517285780403715_965041871524205859_n_cf013194.jpg';
@@ -248,11 +249,146 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
         </div>
       </motion.div>
 
+      {/* 1.5. TIRA EJECUTIVA DE KPIs CON CONTADORES ANIMADOS */}
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.36, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+        className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
+      >
+        {/* KPI 1: Colaboradores en cálculo */}
+        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#A9DFD8]/30 transition-colors">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
+              En Cálculo (Sem. {currentWeekNumber})
+            </span>
+            <span className="w-7 h-7 rounded-lg bg-[#A9DFD8]/12 text-[#A9DFD8] flex items-center justify-center">
+              <Users className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <AnimatedNumber value={reportesCount} className="text-2xl font-extrabold text-white" />
+            <span className="text-[11px] text-[#87888C]">colaboradores</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#A9DFD8] to-emerald-400 transition-all duration-700"
+              style={{ width: `${hasEmployees && hasEvents ? 100 : hasEmployees ? 50 : 12}%` }}
+            />
+          </div>
+        </div>
+
+        {/* KPI 2: Semáforo / Pendientes */}
+        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#FEB95A]/30 transition-colors">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
+              {isSupervisor ? 'Tareas Pendientes' : 'Listas por Liberar'}
+            </span>
+            <span className="w-7 h-7 rounded-lg bg-[#FEB95A]/12 text-[#FEB95A] flex items-center justify-center">
+              <Activity className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <AnimatedNumber
+              value={isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount}
+              className={`text-2xl font-extrabold ${
+                (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) > 0
+                  ? 'text-[#FEB95A]'
+                  : 'text-emerald-400'
+              }`}
+            />
+            <span className="text-[11px] text-[#87888C]">
+              {(isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) === 0 ? 'al corriente' : 'pendientes'}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ${
+                (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) > 0
+                  ? 'bg-[#FEB95A]'
+                  : 'bg-emerald-400'
+              }`}
+              style={{
+                width: `${
+                  (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) === 0
+                    ? 100
+                    : Math.max(18, 100 - Math.min(80, (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) * 12))
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* KPI 3: Incidencias por dictaminar */}
+        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#20AEF3]/30 transition-colors">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
+              Incidencias Abiertas
+            </span>
+            <span className="w-7 h-7 rounded-lg bg-[#20AEF3]/12 text-[#20AEF3] flex items-center justify-center">
+              <FileText className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <AnimatedNumber
+              value={pendingIncidentsCount}
+              className={`text-2xl font-extrabold ${pendingIncidentsCount > 0 ? 'text-[#20AEF3]' : 'text-emerald-400'}`}
+            />
+            <span className="text-[11px] text-[#87888C]">solicitudes</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ${
+                pendingIncidentsCount > 0 ? 'bg-[#20AEF3]' : 'bg-emerald-400'
+              }`}
+              style={{ width: `${pendingIncidentsCount === 0 ? 100 : Math.min(92, 25 + pendingIncidentsCount * 10)}%` }}
+            />
+          </div>
+        </div>
+
+        {/* KPI 4: Avance semanal */}
+        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-emerald-400/30 transition-colors">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
+              Preparación Semanal
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Vivo
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <AnimatedNumber
+              value={
+                (hasEmployees ? 35 : 0) +
+                (hasEvents ? 35 : 0) +
+                ((isSupervisor ? isPayrollReleased : pendingReleasesCount === 0 && reportesCount > 0) ? 30 : 0)
+              }
+              suffix="%"
+              className="text-2xl font-extrabold text-white"
+            />
+            <span className="text-[11px] text-[#87888C]">completado</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-[#A9DFD8] transition-all duration-700"
+              style={{
+                width: `${
+                  (hasEmployees ? 35 : 0) +
+                  (hasEvents ? 35 : 0) +
+                  ((isSupervisor ? isPayrollReleased : pendingReleasesCount === 0 && reportesCount > 0) ? 30 : 0)
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      </motion.div>
+
       {/* 2. PANEL BENTO DE ACCIONES PRIORITARIAS — ENTRADA ESCALONADA */}
       <motion.div
         initial={{ opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.4, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
         className="p-6 rounded-2xl bg-[#21222D] border border-white/[0.07] space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between border-b border-white/[0.06] pb-3.5">
