@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -13,7 +13,9 @@ import {
   MessageCircle,
   RefreshCw,
   Search,
+  Upload,
   UserCheck,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -33,6 +35,8 @@ interface AttendanceLookupViewProps {
   currentWeekNumber: number;
   toleranciaMin?: number;
   onRefreshFieldCheckins?: () => void;
+  onUploadHistoricalEvents?: (file: File) => void | Promise<void>;
+  isUploadingEvents?: boolean;
   onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -128,8 +132,12 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
   currentWeekNumber,
   toleranciaMin = 10,
   onRefreshFieldCheckins,
+  onUploadHistoricalEvents,
+  isUploadingEvents = false,
   onShowToast,
 }) => {
+  const historicalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isExportingTeam, setIsExportingTeam] = useState<boolean>(false);
   const [weekStart, weekEnd] = useMemo(() => {
     const parts = (selectedWeek || '').split('|');
     if (parts[0] && parts[1]) return [parts[0], parts[1]];
@@ -546,13 +554,20 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
     return { cumple, retardos, incompletas, sinChecada, zk, wa, archivo };
   }, [selectedEmployee, buildEmployeeAuditRows]);
 
-  const handleQuickRange = (preset: 'semana' | '7d' | '15d') => {
+  const handleQuickRange = (preset: 'semana' | '7d' | '15d' | 'mes_anterior') => {
     if (preset === 'semana') {
       setStartDate(weekStart);
       setEndDate(weekEnd);
       return;
     }
     const today = new Date();
+    if (preset === 'mes_anterior') {
+      const firstPrev = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+      const lastPrev = new Date(today.getFullYear(), today.getMonth(), 0);
+      setStartDate(toIsoDate(firstPrev));
+      setEndDate(toIsoDate(lastPrev));
+      return;
+    }
     const start = new Date(today);
     start.setDate(today.getDate() - (preset === '7d' ? 6 : 14));
     setStartDate(toIsoDate(start));
@@ -585,6 +600,94 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
       `Asistencias_${selectedEmployee.id}_${startDate}_a_${endDate}.xlsx`
     );
     onShowToast?.(`Excel descargado para #${selectedEmployee.id}.`, 'success');
+  };
+
+  const handleExportSupervisorTeamExcel = async () => {
+    if (filteredEmployees.length === 0) {
+      onShowToast?.('No hay colaboradores en el filtro actual para exportar.', 'info');
+      return;
+    }
+    setIsExportingTeam(true);
+    try {
+      const XLSX = await import('xlsx');
+      const summaryRows: Array<Record<string, string | number>> = [];
+      const detailRows: Array<Record<string, string | number>> = [];
+
+      for (const { emp } of filteredEmployees) {
+        const auditRows = buildEmployeeAuditRows(emp);
+        let cumple = 0;
+        let retardos = 0;
+        let salidasAnt = 0;
+        let incompletas = 0;
+        let sinChecada = 0;
+        let descansoLab = 0;
+        let zkCount = 0;
+        let waCount = 0;
+        let fileCount = 0;
+
+        for (const r of auditRows) {
+          if (r.status === 'cumple' || r.status === 'tiempo_extra') cumple += 1;
+          else if (r.status === 'retardo') retardos += 1;
+          else if (r.status === 'salida_anticipada') salidasAnt += 1;
+          else if (r.status === 'incompleta') incompletas += 1;
+          else if (r.status === 'sin_checada') sinChecada += 1;
+          else if (r.status === 'descanso_laborado') descansoLab += 1;
+
+          for (const p of r.punches) {
+            if (p.source === 'zkteco') zkCount += 1;
+            else if (p.source === 'whatsapp') waCount += 1;
+            else fileCount += 1;
+          }
+
+          detailRows.push({
+            ID_Empleado: emp.id,
+            Colaborador: emp.nombre,
+            Supervisor: emp.jefe || '',
+            Departamento: emp.departamento || '',
+            Fecha: r.isoDate,
+            Dia: r.dayName,
+            Horario_Programado: r.isRestDay
+              ? 'DESCANSO'
+              : `${r.scheduledEntry || ''} - ${r.scheduledExit || ''}`,
+            Checadas_Registradas: r.punches.map(p => `${p.hora} (${p.label})`).join(' | '),
+            Primera_Checada: r.firstPunch || '',
+            Ultima_Checada: r.lastPunch || '',
+            Validacion_vs_Horario: r.statusText,
+          });
+        }
+
+        summaryRows.push({
+          ID_Empleado: emp.id,
+          Colaborador: emp.nombre,
+          Supervisor: emp.jefe || '',
+          Departamento: emp.departamento || '',
+          Dias_Cumple: cumple,
+          Retardos: retardos,
+          Salidas_Anticipadas: salidasAnt,
+          Checadas_Incompletas: incompletas,
+          Sin_Checada: sinChecada,
+          Descanso_Laborado: descansoLab,
+          Checadas_ZKTeco: zkCount,
+          Checadas_WhatsApp: waCount,
+          Checadas_Archivo: fileCount,
+        });
+      }
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Resumen_Equipo');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), 'Detalle_Diario');
+
+      const safeTag = (supervisorFilter || deptFilter || 'Equipo')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .slice(0, 32);
+      XLSX.writeFile(wb, `Kardex_${safeTag}_${startDate}_a_${endDate}.xlsx`);
+      onShowToast?.(
+        `Kárdex exportado: ${filteredEmployees.length} colaborador(es) (${detailRows.length} días).`,
+        'success'
+      );
+    } finally {
+      setIsExportingTeam(false);
+    }
   };
 
   const renderStatusBadge = (row: DayAuditRow) => {
@@ -632,11 +735,38 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
             Consulta de Asistencias por Colaborador
           </h1>
           <p className="text-xs sm:text-sm text-slate-300/85 max-w-2xl">
-            Busca cualquier número de empleado (ej. <strong>00615</strong>), revisa sus checadas día por día desde relojes ZKTeco o el Bot de WhatsApp y verifica al instante si coinciden con su horario programado.
+            Busca cualquier número de empleado (ej. <strong>00615</strong>), sube archivos históricos de meses anteriores, revisa checadas día por día y exporta el Kárdex individual o de toda la lista de un supervisor.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onUploadHistoricalEvents && (
+            <>
+              <input
+                ref={historicalFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv,.txt,.dat"
+                className="hidden"
+                onChange={async e => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    await onUploadHistoricalEvents(file);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={isUploadingEvents}
+                onClick={() => historicalFileInputRef.current?.click()}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-extrabold text-amber-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title="Subir archivo Excel/CSV/TXT de meses anteriores (se fusiona al histórico sin dispersar nómina)"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {isUploadingEvents ? 'Cargando histórico...' : 'Subir Histórico Checadas'}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -649,6 +779,22 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBio ? 'animate-spin' : ''}`} />
             Refrescar Datos
           </button>
+          {filteredEmployees.length > 0 && (
+            <button
+              type="button"
+              disabled={isExportingTeam}
+              onClick={handleExportSupervisorTeamExcel}
+              className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-extrabold text-sky-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Exporta un Excel con Resumen + Detalle Diario de todos los colaboradores del supervisor/filtro activo"
+            >
+              <Users className="w-3.5 h-3.5" />
+              {isExportingTeam
+                ? 'Generando...'
+                : supervisorFilter
+                ? `Kárdex Supervisor (${filteredEmployees.length})`
+                : `Kárdex Lista (${filteredEmployees.length})`}
+            </button>
+          )}
           {selectedEmployee && (
             <button
               type="button"
@@ -656,7 +802,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
               className="px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Exportar Kárdex Excel
+              Kárdex Individual
             </button>
           )}
         </div>
@@ -670,6 +816,13 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
             Filtros de Consulta
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleQuickRange('mes_anterior')}
+              className="px-2.5 py-1 rounded-lg bg-[#171821] hover:bg-white/10 border border-amber-400/30 text-[11px] font-bold text-amber-200 cursor-pointer"
+            >
+              Mes anterior
+            </button>
             <button
               type="button"
               onClick={() => handleQuickRange('semana')}

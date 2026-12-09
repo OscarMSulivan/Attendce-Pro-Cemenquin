@@ -5874,6 +5874,8 @@ export default function App() {
                     currentWeekNumber={currentWeekNumber}
                     toleranciaMin={10}
                     onRefreshFieldCheckins={fetchFieldCheckins}
+                    onUploadHistoricalEvents={handleLoadEvents}
+                    isUploadingEvents={isLoadingEvents}
                     onShowToast={(msg, type = 'info') => showToast(msg, type)}
                   />
                 )}
