@@ -701,7 +701,15 @@ export class PortalService {
   static async loginWithServer(
     identifier: string,
     passwordInput: string
-  ): Promise<{ ok: boolean; user?: PortalUser; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    user?: PortalUser;
+    requiresTwoFactor?: boolean;
+    method?: 'totp' | 'email';
+    challengeToken?: string;
+    maskedEmail?: string;
+    error?: string;
+  }> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') {
       return { ok: false, error: 'Servidor de autenticación no disponible en modo archivo local.' };
     }
@@ -712,6 +720,15 @@ export class PortalService {
         body: JSON.stringify({ identifier, password: passwordInput }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.requiresTwoFactor && data?.challengeToken) {
+        return {
+          ok: true,
+          requiresTwoFactor: true,
+          method: data.method === 'email' ? 'email' : 'totp',
+          challengeToken: String(data.challengeToken),
+          maskedEmail: data.maskedEmail ? String(data.maskedEmail) : undefined,
+        };
+      }
       if (!res.ok || !data?.ok || !data?.user) {
         return {
           ok: false,
@@ -721,6 +738,26 @@ export class PortalService {
       return { ok: true, user: this.normalizeUserRecord(data.user) };
     } catch {
       return { ok: false, error: 'No se pudo conectar con el servidor de CemenQtime.' };
+    }
+  }
+
+  static async verifyTwoFactorLogin(
+    challengeToken: string,
+    code: string
+  ): Promise<{ ok: boolean; user?: PortalUser; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/verify-2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeToken, code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.user) {
+        return { ok: false, error: data?.error || 'Código 2FA inválido.' };
+      }
+      return { ok: true, user: this.normalizeUserRecord(data.user) };
+    } catch {
+      return { ok: false, error: 'No se pudo verificar el código con el servidor.' };
     }
   }
 

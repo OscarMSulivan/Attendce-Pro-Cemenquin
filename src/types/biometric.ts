@@ -37,12 +37,31 @@ export const BIOMETRIC_MODE_LABELS: Record<
   },
 };
 
+export type BiometricSyncMode = 'manual' | 'realtime';
+
+export const BIOMETRIC_TIMEZONE_OPTIONS: Array<{ offset: number; label: string }> = [
+  { offset: -6, label: 'UTC-6 · Centro de México (CDMX, GDL, MTY, Bajío)' },
+  { offset: -7, label: 'UTC-7 · Pacífico / Montaña (Chihuahua, Sinaloa, Sonora)' },
+  { offset: -8, label: 'UTC-8 · Noroeste (Tijuana, Mexicali, B.C.)' },
+  { offset: -5, label: 'UTC-5 · Sureste (Cancún, Quintana Roo)' },
+];
+
 export interface BiometricDevice {
   id: string;
   name: string;
   location: string;
   model: BiometricDeviceModel;
   connectionMode: BiometricConnectionMode;
+  /** Modo de descarga ADMS: 'manual' (bajo demanda por admin, por defecto) o 'realtime' (automático) */
+  syncMode?: BiometricSyncMode;
+  /** Zona horaria del checador en horas respecto a UTC (ej. -6 México Centro) */
+  timezoneOffset?: number;
+  /** Última fecha/hora leída o reportada del reloj (YYYY-MM-DD HH:MM:SS) */
+  deviceTime?: string;
+  /** ISO de cuándo se verificó o sincronizó la hora del reloj */
+  deviceTimeCheckedAt?: string;
+  /** Desfase estimado en segundos respecto a la hora esperada de su zona horaria */
+  deviceTimeDriftSec?: number;
   /** Número de serie del reloj (clave principal para identificar equipos ADMS) */
   serialNumber?: string;
   /** IP pública (tcp_direct) o IP local (local_agent) */

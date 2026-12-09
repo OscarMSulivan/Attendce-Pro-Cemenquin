@@ -89,6 +89,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
 
+  // Paso 2 de Login (2FA / OTP)
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
+    token: string;
+    method: 'totp' | 'email';
+    maskedEmail?: string;
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [isVerifying2FA, setIsVerifying2FA] = useState(false);
+
   useEffect(() => {
     try {
       const savedUser = localStorage.getItem(REMEMBER_USER_KEY);
@@ -127,6 +136,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setErrorMsg(null);
 
     const result = await PortalService.loginWithServer(identifier, password);
+    if (result.ok && result.requiresTwoFactor && result.challengeToken) {
+      setTwoFactorChallenge({
+        token: result.challengeToken,
+        method: result.method === 'email' ? 'email' : 'totp',
+        maskedEmail: result.maskedEmail,
+      });
+      setTwoFactorCode('');
+      return;
+    }
     if (!result.ok || !result.user) {
       setErrorMsg(
         result.error ||
@@ -137,6 +155,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
 
     triggerAnimatedLogin(result.user);
+  };
+
+  const handleVerifyTwoFactor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!twoFactorChallenge) return;
+    setErrorMsg(null);
+    setIsVerifying2FA(true);
+    try {
+      const result = await PortalService.verifyTwoFactorLogin(
+        twoFactorChallenge.token,
+        twoFactorCode.trim()
+      );
+      if (!result.ok || !result.user) {
+        setErrorMsg(result.error || 'Código de 6 dígitos incorrecto.');
+        setErrorShakeKey((prev) => prev + 1);
+        return;
+      }
+      setTwoFactorChallenge(null);
+      triggerAnimatedLogin(result.user);
+    } finally {
+      setIsVerifying2FA(false);
+    }
   };
 
   const handleRequestRecoveryCode = async (e: React.FormEvent) => {
@@ -293,7 +333,82 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setConfirmNewPassword('');
   };
 
-  const renderLoginForm = () => (
+  const renderLoginForm = () => {
+    if (twoFactorChallenge) {
+      return (
+        <form onSubmit={handleVerifyTwoFactor} className="space-y-4">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-[#A9DFD8]">
+              <KeyRound className="w-3 h-3" />
+              Verificación en 2 Pasos (2FA)
+            </span>
+            <h2 className="text-2xl font-black tracking-tight text-white">
+              Ingresa tu código OTP
+            </h2>
+            <p className="text-xs text-slate-300/80 leading-relaxed">
+              {twoFactorChallenge.method === 'email'
+                ? `Enviamos un código de 6 dígitos a ${twoFactorChallenge.maskedEmail || 'tu correo'}.`
+                : 'Abre tu App Autenticadora (Google / Microsoft Authenticator) e ingresa el código de 6 dígitos.'}
+            </p>
+          </div>
+
+          <div>
+            <label
+              htmlFor="login-2fa-code"
+              className="text-[11px] font-semibold text-slate-300 block mb-1.5"
+            >
+              Código de 6 dígitos
+            </label>
+            <input
+              id="login-2fa-code"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              autoFocus
+              required
+              value={twoFactorCode}
+              onChange={(e) => {
+                setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                setErrorMsg(null);
+              }}
+              placeholder="000000"
+              className="w-full rounded-full px-5 py-3 bg-white/[0.06] border border-white/15 focus:border-[#A9DFD8]/70 text-center font-mono text-lg font-black tracking-[0.35em] text-white placeholder-slate-500 outline-none"
+            />
+          </div>
+
+          {errorMsg && (
+            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={isVerifying2FA || twoFactorCode.length !== 6}
+            className="btn-lift w-full py-3 px-5 rounded-full bg-gradient-to-r from-[#A9DFD8] via-[#7BD3C7] to-[#20AEF3] text-[#0B0F17] font-black text-xs tracking-wide flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            <span>{isVerifying2FA ? 'Verificando código...' : 'Verificar y Entrar'}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setTwoFactorChallenge(null);
+              setTwoFactorCode('');
+              setErrorMsg(null);
+            }}
+            className="w-full py-2 text-xs font-semibold text-slate-400 hover:text-white flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Volver al inicio de sesión
+          </button>
+        </form>
+      );
+    }
+
+    return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="space-y-1">
         <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-[#A9DFD8]">
@@ -429,7 +544,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         ¿No tienes cuenta? Solicita tu alta con <strong>Recursos Humanos</strong>.
       </p>
     </form>
-  );
+    );
+  };
 
   const renderRecoveryForm = () => (
     <div className="space-y-4">

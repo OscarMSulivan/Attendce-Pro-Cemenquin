@@ -116,9 +116,9 @@ export function verifyMetaWebhookSignature(
   return safeEqualStrings(signatureHeader.trim(), expected);
 }
 
-export function sanitizeUserForClient<T extends Record<string, any>>(user: T): Omit<T, 'password'> {
+export function sanitizeUserForClient<T extends Record<string, any>>(user: T): Omit<T, 'password' | 'twoFactorSecret'> {
   if (!user || typeof user !== 'object') return user;
-  const { password: _omitted, ...safe } = user;
+  const { password: _omitted, twoFactorSecret: _secret, ...safe } = user;
   return safe;
 }
 

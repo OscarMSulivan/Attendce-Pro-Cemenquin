@@ -20,7 +20,18 @@ import {
   verifyPassword,
   verifySessionToken,
 } from '../src/services/serverSecurity';
-import { buildZkUdpPacket, computeZkChecksum } from '../src/services/zkProtocol';
+import {
+  buildZkUdpPacket,
+  computeZkChecksum,
+  decodeZkTime,
+  getClockPartsForUtcOffset,
+} from '../src/services/zkProtocol';
+import {
+  buildOtpAuthUri,
+  generateTotpCode,
+  generateTotpSecret,
+  verifyTotpCode,
+} from '../src/services/totpService';
 import {
   appendAuditEvent,
   detectPortalSyncAuditEvents,
@@ -293,3 +304,29 @@ test('geofence: calculateDistanceMeters calcula 0m mismo punto, dentro y fuera d
   const far = calculateDistanceMeters(25.6866, -100.3161, 25.6966, -100.3161);
   assert.ok(far > 1000 && far < 1200, `Se esperaba ~1112m, obtuvo ${far}m`);
 });
+
+test('totpService: genera secreto Base32, URI otpauth:// y valida códigos RFC 6238 con ventana ±30s', () => {
+  const secret = generateTotpSecret();
+  assert.ok(/^[A-Z2-7]{32}$/.test(secret), `Secreto Base32 inválido: ${secret}`);
+
+  const uri = buildOtpAuthUri({ secret, accountName: 'oscar@cemenquin.com', issuer: 'CemenQtime' });
+  assert.ok(uri.startsWith('otpauth://totp/CemenQtime%3Aoscar%40cemenquin.com?'));
+  assert.ok(uri.includes(`secret=${secret}`));
+
+  const now = 1_765_000_000_000;
+  const codeNow = generateTotpCode(secret, now);
+  assert.equal(codeNow.length, 6);
+  assert.equal(verifyTotpCode(secret, codeNow, now), true);
+  assert.equal(verifyTotpCode(secret, codeNow, now + 29_000), true);
+  assert.equal(verifyTotpCode(secret, '000000', now + 300_000), false);
+});
+
+test('zkProtocol: getClockPartsForUtcOffset codifica y decodifica exactamente la hora de UTC-6', () => {
+  // 2026-12-09 20:30:15 UTC -> en UTC-6 debe ser 2026-12-09 14:30:15
+  const fixedUtc = Date.UTC(2026, 11, 9, 20, 30, 15);
+  const parts = getClockPartsForUtcOffset(-6, fixedUtc);
+  assert.equal(parts.timestamp, '2026-12-09 14:30:15');
+  const decoded = decodeZkTime(parts.zkEncoded);
+  assert.equal(decoded?.timestamp, '2026-12-09 14:30:15');
+});
+

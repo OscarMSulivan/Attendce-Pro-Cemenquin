@@ -6,9 +6,12 @@ import {
   convertBiometricPunchesToEventsDB,
   fetchZKTecoAttendanceLogs,
   generateLocalSyncAgentScript,
+  getClockPartsForUtcOffset,
+  getZKTecoDeviceTime,
   makeBiometricPunchId,
   normalizeBiometricEmpId,
   parseAdmsAttlogBody,
+  setZKTecoDeviceTime,
   testZKTecoTcpConnection,
 } from '../../src/services/zkProtocol';
 import { getClientIp, isAdminOrRhUser } from '../../src/services/serverSecurity';
@@ -154,9 +157,34 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return dev;
   }
 
-  // Rastreo en memoria del último heartbeat ADMS para evitar reescribir biometric_hub.json en cada poll /iclock/getrequest
+  // Rastreo en memoria del último heartbeat ADMS y ventanas de descarga manual (5 min tras clic de admin)
   const admsLastSeenMem = new Map<string, string>();
-  const ADMS_TIMEZONE = String(process.env.ADMS_TIMEZONE || '-6').trim();
+  const admsManualSyncWindow = new Map<string, number>();
+  const DEFAULT_ADMS_TZ = Number.isFinite(Number(process.env.ADMS_TIMEZONE))
+    ? Number(process.env.ADMS_TIMEZONE)
+    : -6;
+
+  function parseDeviceTimestampToMs(ts: string): number | null {
+    const m = ts.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    return Date.UTC(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5]),
+      Number(m[6] || 0)
+    );
+  }
+
+  function computeDriftSeconds(deviceTimestamp: string, timezoneOffset: number): number | undefined {
+    const devMs = parseDeviceTimestampToMs(deviceTimestamp);
+    if (devMs === null) return undefined;
+    const expected = getClockPartsForUtcOffset(timezoneOffset);
+    const expMs = parseDeviceTimestampToMs(expected.timestamp);
+    if (expMs === null) return undefined;
+    return Math.round((devMs - expMs) / 1000);
+  }
 
   // Lector tolerante para cuerpos ADMS de relojes ZKTeco (evita BadRequestError: request aborted de raw-body
   // cuando el firmware del reloj cierra el socket antes de completar Content-Length o usa HTTP/1.0)
@@ -228,33 +256,42 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
 
   app.get(['/iclock/cdata', '/iclock/cdata.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
+    let dev: BiometricDevice | undefined;
     if (sn) {
       admsLastSeenMem.set(sn, new Date().toISOString());
       const store = readBiometricHub();
-      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-      if (!exists) {
-        touchOrRegisterAdmsDevice(store, sn, 0);
+      dev = store.devices.find(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+      if (!dev) {
+        dev = touchOrRegisterAdmsDevice(store, sn, 0);
+        dev.syncMode = 'manual';
+        dev.timezoneOffset = DEFAULT_ADMS_TZ;
         writeBiometricHub(store);
       }
     }
+    const isRealtime = dev?.syncMode === 'realtime';
+    const tzOffset = Number.isFinite(Number(dev?.timezoneOffset))
+      ? Number(dev?.timezoneOffset)
+      : DEFAULT_ADMS_TZ;
+
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    // Respuesta estándar ADMS (incluye Stamp=0 para firmwares UA860 y ATTLOGStamp=0 para Push v2+)
+    // En modo 'manual' (por defecto), Realtime=0 y Stamp=9999 evitan la subida automática en vivo;
+    // las checadas se descargan solo cuando el admin presiona "Descargar checadas" (DATA QUERY ATTLOG).
     return res.send(
       [
         `GET OPTION FROM: ${sn}`,
-        'Stamp=0',
-        'ATTLOGStamp=0',
+        isRealtime ? 'Stamp=0' : 'Stamp=9999',
+        isRealtime ? 'ATTLOGStamp=0' : 'ATTLOGStamp=9999',
         'OpStamp=9999',
         'OPERLOGStamp=9999',
         'PhotoStamp=None',
         'ATTPHOTOStamp=None',
         'ErrorDelay=30',
-        'Delay=10',
-        'TransTimes=00:00;14:05',
-        'TransInterval=1',
-        'TransFlag=1111000000',
-        `TimeZone=${ADMS_TIMEZONE}`,
-        'Realtime=1',
+        'Delay=15',
+        isRealtime ? 'TransTimes=00:00;14:05' : 'TransTimes=00:00',
+        isRealtime ? 'TransInterval=1' : 'TransInterval=9999',
+        isRealtime ? 'TransFlag=1111000000' : 'TransFlag=0000000000',
+        `TimeZone=${tzOffset}`,
+        `Realtime=${isRealtime ? '1' : '0'}`,
         'Encrypt=0',
         '',
       ].join('\n')
@@ -274,6 +311,18 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
       const store = readBiometricHub();
       const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
+      const isRealtime = dev?.syncMode === 'realtime';
+      const manualWindowUntil = sn ? admsManualSyncWindow.get(sn) || 0 : 0;
+      const isManualAllowed = Date.now() <= manualWindowUntil;
+
+      if (dev && !isRealtime && !isManualAllowed) {
+        console.log(
+          `[ADMS] SN=${sn} en modo manual: se omitió envío automático en vivo (${rawBody.length}B). Usa "Descargar checadas" para importar.`
+        );
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        return res.send('OK: 0\n');
+      }
+
       const parsed = parseAdmsAttlogBody(rawBody, {
         deviceSn: sn || undefined,
         deviceId: dev?.id,
@@ -293,7 +342,9 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       const store = readBiometricHub();
       const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
       if (!exists) {
-        touchOrRegisterAdmsDevice(store, sn, 0);
+        const created = touchOrRegisterAdmsDevice(store, sn, 0);
+        created.syncMode = 'manual';
+        created.timezoneOffset = DEFAULT_ADMS_TZ;
         writeBiometricHub(store);
       }
     }
@@ -348,6 +399,19 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     if (sn) admsLastSeenMem.set(sn, new Date().toISOString());
     if (body.trim()) {
       console.log(`[ADMS-CMD-ACK] SN=${sn || 'N/A'} -> ${body.trim().slice(0, 200)}`);
+      const dtMatch = body.match(/(?:DateTime|DeviceTime|~DeviceTime)\s*=\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})/i);
+      if (sn && dtMatch?.[1]) {
+        const store = readBiometricHub();
+        const dev = store.devices.find(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+        if (dev) {
+          const reportedTs = dtMatch[1].replace('T', ' ');
+          const tz = Number.isFinite(Number(dev.timezoneOffset)) ? Number(dev.timezoneOffset) : DEFAULT_ADMS_TZ;
+          dev.deviceTime = reportedTs;
+          dev.deviceTimeCheckedAt = new Date().toISOString();
+          dev.deviceTimeDriftSec = computeDriftSeconds(reportedTs, tz);
+          writeBiometricHub(store);
+        }
+      }
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send('OK\n');
@@ -396,6 +460,14 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const id = String(body.id || '').trim() || `zk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     const idx = store.devices.findIndex(d => d.id === id);
 
+    const parsedTz = Number(body.timezoneOffset);
+    const timezoneOffset =
+      Number.isFinite(parsedTz) && parsedTz >= -12 && parsedTz <= 14
+        ? parsedTz
+        : idx !== -1 && Number.isFinite(Number(store.devices[idx].timezoneOffset))
+          ? Number(store.devices[idx].timezoneOffset)
+          : DEFAULT_ADMS_TZ;
+
     const device: BiometricDevice = {
       ...(idx !== -1 ? store.devices[idx] : {}),
       id,
@@ -403,6 +475,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       location: String(body.location || '').trim() || 'Planta Principal',
       model: body.model || 'K40',
       connectionMode: body.connectionMode || 'adms',
+      syncMode: body.syncMode === 'realtime' ? 'realtime' : 'manual',
+      timezoneOffset,
       serialNumber: String(body.serialNumber || '').trim().toUpperCase() || undefined,
       ip: String(body.ip || '').trim() || undefined,
       port: Number(body.port) > 0 ? Number(body.port) : 4370,
@@ -546,6 +620,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
           error: 'Este reloj ADMS no tiene Número de Serie (SN) registrado.',
         });
       }
+      // Abrir ventana de 5 minutos para aceptar la descarga solicitada por el administrador
+      admsManualSyncWindow.set(snKey, Date.now() + 5 * 60 * 1000);
       const cmdIds = enqueueAdmsCommands(snKey, [
         'CHECK',
         'DATA QUERY ATTLOG StartTime=2000-01-01 00:00:00\tEndTime=2099-12-31 23:59:59',
@@ -557,7 +633,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         ok: true,
         queued: true,
         commandIds: cmdIds,
-        message: `Orden de descarga total enviada al reloj ${dev.name} (${snKey}). En ~10–30 segundos subirá todas sus checadas.`,
+        message: `Descarga manual iniciada para ${dev.name} (${snKey}). En ~10–30 segundos subirá sus checadas.`,
         device: dev,
       });
     }
@@ -606,6 +682,173 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       writeBiometricHub(store);
       return res.status(502).json({ ok: false, error: msg, device: dev });
     }
+  });
+
+  // Consultar la hora actual y zona horaria del checador
+  app.post('/api/biometric/devices/:id/time-check', requireAdminOrRh, async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find(d => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
+    }
+    const tz = Number.isFinite(Number(dev.timezoneOffset)) ? Number(dev.timezoneOffset) : DEFAULT_ADMS_TZ;
+    const expected = getClockPartsForUtcOffset(tz);
+    const nowIso = new Date().toISOString();
+
+    if (dev.connectionMode === 'tcp_direct') {
+      if (!dev.ip) {
+        return res.status(400).json({ ok: false, error: 'Este checador no tiene IP configurada.' });
+      }
+      const result = await getZKTecoDeviceTime({
+        ip: dev.ip,
+        port: dev.port || 4370,
+        commKey: dev.commKey || 0,
+        timeoutMs: 8000,
+      });
+      if (result.ok && result.deviceTime) {
+        const driftSec = computeDriftSeconds(result.deviceTime, tz);
+        dev.deviceTime = result.deviceTime;
+        dev.deviceTimeCheckedAt = nowIso;
+        dev.deviceTimeDriftSec = driftSec;
+        dev.lastSeenAt = nowIso;
+        dev.lastError = undefined;
+        dev.updatedAt = nowIso;
+        writeBiometricHub(store);
+        return res.json({
+          ok: true,
+          deviceTime: result.deviceTime,
+          expectedTime: expected.timestamp,
+          timezoneOffset: tz,
+          driftSec,
+          message:
+            driftSec !== undefined && Math.abs(driftSec) > 120
+              ? `Reloj desfasado (${Math.round(driftSec / 60)} min). Reloj: ${result.deviceTime} vs Esperada: ${expected.timestamp}.`
+              : `Reloj en hora correcta (${result.deviceTime}, UTC${tz >= 0 ? `+${tz}` : tz}).`,
+          device: dev,
+        });
+      }
+      return res.status(502).json({ ok: false, error: result.message, device: dev });
+    }
+
+    if (dev.connectionMode === 'adms') {
+      const snKey = (dev.serialNumber || '').trim().toUpperCase();
+      if (snKey) {
+        enqueueAdmsCommands(snKey, ['INFO', 'CHECK']);
+      }
+      const driftSec = dev.deviceTime ? computeDriftSeconds(dev.deviceTime, tz) : undefined;
+      return res.json({
+        ok: true,
+        queued: true,
+        deviceTime: dev.deviceTime || null,
+        expectedTime: expected.timestamp,
+        timezoneOffset: tz,
+        driftSec,
+        message: dev.deviceTime
+          ? `Última hora reportada: ${dev.deviceTime}. Se solicitó actualización (INFO) al reloj; hora esperada: ${expected.timestamp} (UTC${tz >= 0 ? `+${tz}` : tz}).`
+          : `Se solicitó lectura de hora (INFO) al reloj ADMS. Hora esperada en UTC${tz >= 0 ? `+${tz}` : tz}: ${expected.timestamp}.`,
+        device: dev,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      deviceTime: dev.deviceTime || null,
+      expectedTime: expected.timestamp,
+      timezoneOffset: tz,
+      message: `Hora esperada para zona UTC${tz >= 0 ? `+${tz}` : tz}: ${expected.timestamp}.`,
+      device: dev,
+    });
+  });
+
+  // Sincronizar fecha/hora y zona horaria correcta al checador
+  app.post('/api/biometric/devices/:id/sync-time', requireAdminOrRh, async (req, res) => {
+    const store = readBiometricHub();
+    const dev = store.devices.find(d => d.id === req.params.id);
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: 'Checador no encontrado.' });
+    }
+    const reqTz = Number(req.body?.timezoneOffset);
+    const tz =
+      Number.isFinite(reqTz) && reqTz >= -12 && reqTz <= 14
+        ? reqTz
+        : Number.isFinite(Number(dev.timezoneOffset))
+          ? Number(dev.timezoneOffset)
+          : DEFAULT_ADMS_TZ;
+
+    dev.timezoneOffset = tz;
+    const target = getClockPartsForUtcOffset(tz);
+    const nowIso = new Date().toISOString();
+
+    if (dev.connectionMode === 'tcp_direct') {
+      if (!dev.ip) {
+        return res.status(400).json({ ok: false, error: 'Este checador no tiene IP configurada.' });
+      }
+      const result = await setZKTecoDeviceTime({
+        ip: dev.ip,
+        port: dev.port || 4370,
+        commKey: dev.commKey || 0,
+        timeoutMs: 8000,
+        timezoneOffset: tz,
+      });
+      if (!result.ok) {
+        return res.status(502).json({ ok: false, error: result.message, device: dev });
+      }
+      dev.deviceTime = target.timestamp;
+      dev.deviceTimeCheckedAt = nowIso;
+      dev.deviceTimeDriftSec = 0;
+      dev.lastSeenAt = nowIso;
+      dev.lastError = undefined;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: true,
+        deviceTime: target.timestamp,
+        timezoneOffset: tz,
+        message: result.message,
+        device: dev,
+      });
+    }
+
+    if (dev.connectionMode === 'adms') {
+      const snKey = (dev.serialNumber || '').trim().toUpperCase();
+      if (!snKey) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Este reloj ADMS no tiene Número de Serie (SN) registrado.',
+        });
+      }
+      // En ZKTeco ADMS, fijar TimeZone y DateTime explícitamente evita que el reloj tome UTC+0
+      const cmdIds = enqueueAdmsCommands(snKey, [
+        `SET OPTION TimeZone=${tz}`,
+        `SET OPTION DateTime=${target.zkEncoded}`,
+        'CHECK',
+        'INFO',
+      ]);
+      dev.deviceTime = target.timestamp;
+      dev.deviceTimeCheckedAt = nowIso;
+      dev.deviceTimeDriftSec = 0;
+      dev.lastError = undefined;
+      dev.updatedAt = nowIso;
+      writeBiometricHub(store);
+      return res.json({
+        ok: true,
+        queued: true,
+        commandIds: cmdIds,
+        deviceTime: target.timestamp,
+        timezoneOffset: tz,
+        message: `Sincronización de hora enviada a ${dev.name} (${target.timestamp}, UTC${tz >= 0 ? `+${tz}` : tz}). El reloj la aplicará en ~15 segundos.`,
+        device: dev,
+      });
+    }
+
+    writeBiometricHub(store);
+    return res.json({
+      ok: true,
+      deviceTime: target.timestamp,
+      timezoneOffset: tz,
+      message: `Zona horaria UTC${tz >= 0 ? `+${tz}` : tz} guardada para ${dev.name}.`,
+      device: dev,
+    });
   });
 
   // Endpoint seguro para que el Agente Local (LAN K40) empuje checadas a Hostinger

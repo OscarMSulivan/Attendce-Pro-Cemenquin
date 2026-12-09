@@ -20,6 +20,8 @@ const CMD_DATA = 1501;
 const CMD_FREE_DATA = 1502;
 const CMD_ACK_OK = 2000;
 const CMD_ACK_UNAUTH = 2005;
+const CMD_GET_TIME = 201;
+const CMD_SET_TIME = 202;
 
 const TCP_MAGIC = Buffer.from([0x50, 0x50, 0x82, 0x7d]);
 
@@ -157,6 +159,54 @@ export function decodeZkTime(t: number): { date: string; time: string; timestamp
   const time = `${pad(hour)}:${pad(minute)}`;
   const timestamp = `${date} ${time}:${pad(second)}`;
   return { date, time, timestamp };
+}
+
+/**
+ * Codifica componentes de fecha/hora local (YYYY, M 1-12, D 1-31, h, m, s) al entero de 32 bits de ZKTeco.
+ */
+export function encodeZkTimeParts(parts: {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}): number {
+  const y = Math.max(2000, Math.min(2099, parts.year)) - 2000;
+  return (
+    ((((y * 12 + (parts.month - 1)) * 31 + (parts.day - 1)) * 24 + parts.hour) * 60 +
+      parts.minute) *
+      60 +
+    parts.second
+  ) >>> 0;
+}
+
+/**
+ * Calcula fecha y hora exacta para un desplazamiento UTC en horas (ej. -6 para México Centro)
+ * sin depender de la zona horaria del sistema operativo del servidor.
+ */
+export function getClockPartsForUtcOffset(offsetHours: number, nowMs = Date.now()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  timestamp: string;
+  zkEncoded: number;
+} {
+  const safeOffset = Number.isFinite(offsetHours) ? offsetHours : -6;
+  const shifted = new Date(nowMs + safeOffset * 3600 * 1000);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const second = shifted.getUTCSeconds();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const timestamp = `${year}-${pad(month)}-${pad(day)} ${pad(hour)}:${pad(minute)}:${pad(second)}`;
+  const zkEncoded = encodeZkTimeParts({ year, month, day, hour, minute, second });
+  return { year, month, day, hour, minute, second, timestamp, zkEncoded };
 }
 
 /**
@@ -809,6 +859,70 @@ export async function fetchZKTecoAttendanceLogs(params: {
     deviceSn: params.deviceSn,
     source: params.source || 'tcp_direct',
   });
+}
+
+export async function getZKTecoDeviceTime(params: {
+  ip: string;
+  port?: number;
+  commKey?: number;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; deviceTime?: string; message: string }> {
+  try {
+    const { result } = await withZkSession(
+      { ...params, timeoutMs: params.timeoutMs || 8000 },
+      async (session) => {
+        const res = await session.sendCommand(CMD_GET_TIME);
+        if (res.command !== CMD_ACK_OK || res.payload.length < 4) {
+          throw new Error(`El checador no devolvió una hora válida (código ${res.command}).`);
+        }
+        const raw = res.payload.readUInt32LE(0);
+        const decoded = decodeZkTime(raw);
+        if (!decoded) {
+          throw new Error('No se pudo decodificar la hora devuelta por el reloj.');
+        }
+        return decoded.timestamp;
+      }
+    );
+    return { ok: true, deviceTime: result, message: `Hora del reloj: ${result}` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Error consultando la hora del checador.',
+    };
+  }
+}
+
+export async function setZKTecoDeviceTime(params: {
+  ip: string;
+  port?: number;
+  commKey?: number;
+  timeoutMs?: number;
+  timezoneOffset: number;
+}): Promise<{ ok: boolean; deviceTime?: string; message: string }> {
+  try {
+    const target = getClockPartsForUtcOffset(params.timezoneOffset);
+    const payload = Buffer.alloc(4);
+    payload.writeUInt32LE(target.zkEncoded, 0);
+    await withZkSession(
+      { ...params, timeoutMs: params.timeoutMs || 8000 },
+      async (session) => {
+        const res = await session.sendCommand(CMD_SET_TIME, payload);
+        if (res.command !== CMD_ACK_OK) {
+          throw new Error(`El reloj rechazó el cambio de hora (código ${res.command}).`);
+        }
+      }
+    );
+    return {
+      ok: true,
+      deviceTime: target.timestamp,
+      message: `Hora sincronizada a ${target.timestamp} (UTC${params.timezoneOffset >= 0 ? `+${params.timezoneOffset}` : params.timezoneOffset}).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Error sincronizando la hora del checador.',
+    };
+  }
 }
 
 /**

@@ -65,6 +65,7 @@ import { NewIncidentModal } from './components/portal/NewIncidentModal';
 import { SupervisorReleaseModal } from './components/portal/SupervisorReleaseModal';
 import { SendPayrollEmailModal } from './components/portal/SendPayrollEmailModal';
 import { LoginView } from './components/portal/LoginView';
+import { ForcePasswordChangeModal } from './components/portal/ForcePasswordChangeModal';
 import { DisperseByListModal } from './components/portal/DisperseByListModal';
 import {
   DayResolutionPayload,
@@ -5595,6 +5596,20 @@ export default function App() {
     );
   }
 
+  // Si el usuario ingresó por primera vez con contraseña temporal de invitación, exigir cambio de clave
+  if (currentUser?.mustChangePassword) {
+    return (
+      <ForcePasswordChangeModal
+        user={currentUser}
+        onPasswordChanged={(updated) => {
+          setPortalUsers(prev => prev.map(u => (u.id === updated.id ? { ...u, ...updated } : u)));
+          showToast('Contraseña personal guardada. ¡Bienvenido a CemenQtime!', 'success');
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   return (
     <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[#171821] text-slate-100 flex font-sans transition-colors">
@@ -6164,6 +6179,10 @@ export default function App() {
                   overtimeRules={config.overtimeRules}
                   jornadaBase={config.jornadaBase}
                   onSaveOvertimeRules={handleSaveOvertimeRules}
+                  onUserPatched={(updated) => {
+                    setPortalUsers(prev => prev.map(u => (u.id === updated.id ? { ...u, ...updated } : u)));
+                  }}
+                  onShowToast={(msg, type = 'info') => showToast(msg, type)}
                 />
               )}
             </motion.div>

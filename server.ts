@@ -33,6 +33,11 @@ import {
   readAuditEvents,
   type AuditEventInput,
 } from './src/services/serverAudit';
+import {
+  buildOtpAuthUri,
+  generateTotpSecret,
+  verifyTotpCode,
+} from './src/services/totpService';
 import type { ServerRouteContext } from './server/routes/types';
 import { registerPresenceRoutes } from './server/routes/presenceRoutes';
 import { registerFieldCheckinRoutes } from './server/routes/fieldCheckinRoutes';
@@ -696,6 +701,8 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
           ...existingU,
           ...incU,
           password: resolveHashedUserPassword(incU.password, existingU.password, incU.employeeId || existingU.employeeId),
+          twoFactorSecret:
+            incU.twoFactorSecret !== undefined ? incU.twoFactorSecret : existingU.twoFactorSecret,
         });
       } else {
         userMap.set(uid, {
@@ -1694,8 +1701,30 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  // Endpoint de autenticación validado en servidor (con verificación scrypt + rate limit anti fuerza bruta)
-  app.post('/api/auth/login', (req, res) => {
+  interface TwoFactorChallenge {
+    userId: string;
+    method: 'totp' | 'email';
+    emailCode?: string;
+    expiresAt: number;
+    attempts: number;
+  }
+  const twoFactorLoginChallenges = new Map<string, TwoFactorChallenge>();
+  const twoFactorSetupPending = new Map<
+    string,
+    { method: 'totp' | 'email'; secret?: string; emailCode?: string; expiresAt: number }
+  >();
+
+  function maskEmailAddress(email: string): string {
+    const clean = String(email || '').trim();
+    const parts = clean.split('@');
+    if (parts.length !== 2) return '***';
+    const name = parts[0];
+    const visible = name.length <= 2 ? name[0] || '*' : `${name.slice(0, 2)}***`;
+    return `${visible}@${parts[1]}`;
+  }
+
+  // Endpoint de autenticación validado en servidor (con verificación scrypt + 2FA OTP + rate limit anti fuerza bruta)
+  app.post('/api/auth/login', async (req, res) => {
     try {
       const { identifier, password } = req.body || {};
       const cleanId = String(identifier || '').trim().toLowerCase();
@@ -1772,6 +1801,58 @@ async function startServer() {
         writeDatabase({ users: upgradedUsers });
       }
 
+      // Si el usuario tiene 2FA activo, requerir código OTP de 6 dígitos antes de emitir cookie de sesión
+      if (matched.twoFactorEnabled === true) {
+        const method: 'totp' | 'email' =
+          matched.twoFactorMethod === 'email' || !matched.twoFactorSecret ? 'email' : 'totp';
+        const challengeToken = crypto.randomBytes(24).toString('hex');
+        let emailCode: string | undefined;
+        let emailSent = false;
+
+        if (method === 'email') {
+          emailCode = String(crypto.randomInt(100000, 1000000));
+          const targetEmail = String(matched.email || '').trim();
+          const emailCfg = resolveEmailConfig();
+          if (emailCfg.smtpUser && emailCfg.smtpPass && targetEmail.includes('@')) {
+            try {
+              const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8000);
+              await transporter.sendMail({
+                from: `"${emailCfg.smtpFromName || 'CemenQtime Seguridad'}" <${cleanUser}>`,
+                to: targetEmail,
+                subject: `🔐 [CemenQtime] Tu código de acceso 2FA: ${emailCode}`,
+                text: `Hola ${matched.name},\n\nTu código de verificación de 2 factores para iniciar sesión en CemenQtime es: ${emailCode}\n\nEste código expira en 5 minutos.\nSi no intentaste iniciar sesión, cambia tu contraseña de inmediato.`,
+                html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;"><div style="background:#171821;padding:16px 20px;color:#fff;"><div style="color:#a9dfd8;font-size:11px;font-weight:bold;text-transform:uppercase;">CemenQtime · Verificación 2FA</div><h2 style="margin:4px 0 0;font-size:17px;">Código de Acceso</h2></div><div style="padding:20px;color:#334155;font-size:14px;"><p>Hola <strong>${String(matched.name || '').replace(/[<>&"]/g, '')}</strong>,</p><p>Ingresa este código de 6 dígitos para completar tu inicio de sesión (válido 5 minutos):</p><div style="background:#f8fafc;border:2px dashed #0f172a;border-radius:10px;padding:14px;text-align:center;font-size:28px;font-family:monospace;font-weight:900;letter-spacing:6px;color:#0f172a;margin:16px 0;">${emailCode}</div></div></div>`,
+              });
+              emailSent = true;
+            } catch (mailErr) {
+              console.warn('[2FA] Error enviando OTP por correo:', mailErr);
+            }
+          }
+          if (!emailSent) {
+            return res.status(503).json({
+              ok: false,
+              error: 'No se pudo enviar el código OTP a tu correo. Verifica la configuración SMTP o pide a un administrador restablecer tu 2FA.',
+            });
+          }
+        }
+
+        twoFactorLoginChallenges.set(challengeToken, {
+          userId: String(matched.id),
+          method,
+          emailCode,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+          attempts: 0,
+        });
+
+        return res.json({
+          ok: true,
+          requiresTwoFactor: true,
+          method,
+          challengeToken,
+          maskedEmail: maskEmailAddress(String(matched.email || '')),
+        });
+      }
+
       recordAudit({
         category: 'auth',
         action: 'login_success',
@@ -1786,6 +1867,424 @@ async function startServer() {
       res.json({ ok: true, user: sanitizeUserForClient(matched) });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Paso 2 del login cuando el usuario tiene 2FA (TOTP o OTP por correo)
+  app.post('/api/auth/verify-2fa', (req, res) => {
+    try {
+      const { challengeToken, code } = req.body || {};
+      const token = String(challengeToken || '').trim();
+      const cleanCode = String(code || '').replace(/\s+/g, '');
+      if (!token || !/^\d{6}$/.test(cleanCode)) {
+        return res.status(400).json({ ok: false, error: 'Ingresa el código de 6 dígitos.' });
+      }
+      const challenge = twoFactorLoginChallenges.get(token);
+      if (!challenge || Date.now() > challenge.expiresAt) {
+        twoFactorLoginChallenges.delete(token);
+        return res.status(401).json({ ok: false, error: 'La verificación expiró. Vuelve a iniciar sesión.' });
+      }
+      if (challenge.attempts >= 5) {
+        twoFactorLoginChallenges.delete(token);
+        return res.status(429).json({ ok: false, error: 'Demasiados intentos incorrectos. Vuelve a iniciar sesión.' });
+      }
+
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const matched = usersList.find(u => u && u.active !== false && String(u.id) === challenge.userId);
+      if (!matched) {
+        twoFactorLoginChallenges.delete(token);
+        return res.status(401).json({ ok: false, error: 'Usuario no disponible.' });
+      }
+
+      const valid =
+        challenge.method === 'totp'
+          ? verifyTotpCode(String(matched.twoFactorSecret || ''), cleanCode)
+          : Boolean(challenge.emailCode && challenge.emailCode === cleanCode);
+
+      if (!valid) {
+        challenge.attempts += 1;
+        return res.status(401).json({
+          ok: false,
+          error: `Código incorrecto (${5 - challenge.attempts} intento(s) restante(s)).`,
+        });
+      }
+
+      twoFactorLoginChallenges.delete(token);
+      recordAudit({
+        category: 'auth',
+        action: 'login_2fa_success',
+        actorId: String(matched.id),
+        actorName: String(matched.name || matched.username),
+        actorRole: String(matched.role || ''),
+        ip: getClientIp(req),
+        summary: `Inició sesión con 2FA (${challenge.method}) "${matched.name || matched.username}"`,
+      });
+
+      setSessionCookie(req, res, matched);
+      return res.json({ ok: true, user: sanitizeUserForClient(matched) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Cambio de contraseña del propio usuario (obligatorio en primer ingreso tras invitación o voluntario)
+  app.post('/api/auth/change-password', requireAuth, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const { currentPassword, newPassword } = req.body || {};
+      const cleanCurrent = String(currentPassword || '').trim();
+      const cleanNew = String(newPassword || '').trim();
+
+      if (cleanNew.length < 6) {
+        return res.status(400).json({
+          ok: false,
+          error: 'La nueva contraseña debe tener al menos 6 caracteres.',
+        });
+      }
+
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const target = usersList.find(u => String(u.id) === String(authUser.id));
+      if (!target) {
+        return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+
+      // Si no es cambio obligatorio, exigir contraseña actual; si es obligatorio también la validamos si viene
+      if (!target.mustChangePassword || cleanCurrent) {
+        const storedPass = String(target.password || target.employeeId || '12345');
+        if (!cleanCurrent || !verifyPassword(cleanCurrent, storedPass)) {
+          return res.status(401).json({ ok: false, error: 'La contraseña actual no es correcta.' });
+        }
+      }
+
+      const updatedUser = {
+        ...target,
+        password: hashPassword(cleanNew),
+        mustChangePassword: false,
+      };
+      const nextUsers = usersList.map(u => (String(u.id) === String(target.id) ? updatedUser : u));
+      writeDatabase({ users: nextUsers });
+
+      recordAudit({
+        category: 'auth',
+        action: 'password_changed',
+        actorId: String(target.id),
+        actorName: String(target.name || target.username),
+        actorRole: String(target.role || ''),
+        ip: getClientIp(req),
+        summary: `Actualizó su propia contraseña${target.mustChangePassword ? ' (primer inicio de sesión)' : ''}`,
+      });
+
+      return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Iniciar configuración de 2FA (TOTP app autenticadora o OTP por correo) para el usuario en sesión
+  app.post('/api/auth/2fa/setup', requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const method: 'totp' | 'email' = req.body?.method === 'email' ? 'email' : 'totp';
+      const userId = String(authUser.id);
+
+      if (method === 'totp') {
+        const secret = generateTotpSecret();
+        const accountName = String(authUser.email || authUser.username || authUser.name || userId);
+        const otpauthUri = buildOtpAuthUri({ secret, accountName, issuer: 'CemenQtime' });
+        twoFactorSetupPending.set(userId, {
+          method: 'totp',
+          secret,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        return res.json({
+          ok: true,
+          method: 'totp',
+          secret,
+          otpauthUri,
+        });
+      }
+
+      const targetEmail = String(authUser.email || '').trim();
+      if (!targetEmail.includes('@')) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Tu cuenta no tiene un correo electrónico válido configurado.',
+        });
+      }
+      const emailCfg = resolveEmailConfig();
+      if (!emailCfg.smtpUser || !emailCfg.smtpPass) {
+        return res.status(400).json({
+          ok: false,
+          error: 'El servidor de correo SMTP aún no está configurado. Usa la opción de App Autenticadora (TOTP) o configura SMTP primero.',
+        });
+      }
+      const emailCode = String(crypto.randomInt(100000, 1000000));
+      const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8000);
+      await transporter.sendMail({
+        from: `"${emailCfg.smtpFromName || 'CemenQtime Seguridad'}" <${cleanUser}>`,
+        to: targetEmail,
+        subject: `🔐 [CemenQtime] Confirma activación 2FA: ${emailCode}`,
+        text: `Hola ${authUser.name},\n\nIngresa el código ${emailCode} en CemenQtime para activar la autenticación en 2 pasos por correo electrónico.`,
+      });
+      twoFactorSetupPending.set(userId, {
+        method: 'email',
+        emailCode,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+      return res.json({
+        ok: true,
+        method: 'email',
+        maskedEmail: maskEmailAddress(targetEmail),
+        message: `Código de confirmación enviado a ${maskEmailAddress(targetEmail)}.`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Error iniciando 2FA.' });
+    }
+  });
+
+  // Confirmar código de 6 dígitos y activar 2FA en la cuenta actual
+  app.post('/api/auth/2fa/confirm', requireAuth, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const userId = String(authUser.id);
+      const cleanCode = String(req.body?.code || '').replace(/\s+/g, '');
+      const pending = twoFactorSetupPending.get(userId);
+      if (!pending || Date.now() > pending.expiresAt) {
+        twoFactorSetupPending.delete(userId);
+        return res.status(400).json({ ok: false, error: 'La configuración 2FA expiró. Inicia de nuevo.' });
+      }
+      const valid =
+        pending.method === 'totp'
+          ? verifyTotpCode(pending.secret || '', cleanCode)
+          : Boolean(pending.emailCode && pending.emailCode === cleanCode);
+      if (!valid) {
+        return res.status(400).json({ ok: false, error: 'Código de 6 dígitos incorrecto.' });
+      }
+
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      let updatedUser: Record<string, any> | null = null;
+      const nextUsers = usersList.map(u => {
+        if (String(u.id) !== userId) return u;
+        updatedUser = {
+          ...u,
+          twoFactorEnabled: true,
+          twoFactorMethod: pending.method,
+          twoFactorSecret: pending.method === 'totp' ? pending.secret : undefined,
+        };
+        return updatedUser;
+      });
+      if (!updatedUser) {
+        return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+      writeDatabase({ users: nextUsers });
+      twoFactorSetupPending.delete(userId);
+
+      recordAudit({
+        category: 'auth',
+        action: '2fa_enabled',
+        actorId: userId,
+        actorName: String(authUser.name || authUser.username),
+        actorRole: String(authUser.role || ''),
+        ip: getClientIp(req),
+        summary: `Activó autenticación 2FA (${pending.method}) en su cuenta`,
+      });
+
+      return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Desactivar 2FA en la cuenta actual (requiere contraseña actual)
+  app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const cleanPass = String(req.body?.password || '').trim();
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const target = usersList.find(u => String(u.id) === String(authUser.id));
+      if (!target) {
+        return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+      if (!cleanPass || !verifyPassword(cleanPass, String(target.password || target.employeeId || '12345'))) {
+        return res.status(401).json({ ok: false, error: 'Contraseña incorrecta.' });
+      }
+      const updatedUser = {
+        ...target,
+        twoFactorEnabled: false,
+        twoFactorMethod: undefined,
+        twoFactorSecret: undefined,
+      };
+      writeDatabase({
+        users: usersList.map(u => (String(u.id) === String(target.id) ? updatedUser : u)),
+      });
+      recordAudit({
+        category: 'auth',
+        action: '2fa_disabled',
+        actorId: String(target.id),
+        actorName: String(target.name || target.username),
+        actorRole: String(target.role || ''),
+        ip: getClientIp(req),
+        summary: `Desactivó autenticación 2FA en su cuenta`,
+      });
+      return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Enviar invitación por correo a un usuario (genera contraseña temporal y marca mustChangePassword=true)
+  app.post('/api/admin/users/:id/invite', requireAdminOrRh, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const target = usersList.find(u => String(u.id) === String(req.params.id));
+      if (!target) {
+        return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+      const targetEmail = String(target.email || '').trim();
+      if (!targetEmail || !targetEmail.includes('@')) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Este usuario no tiene un correo electrónico válido registrado.',
+        });
+      }
+
+      // Generar contraseña temporal legible y segura (ej. CQ-A7K9-M2P4)
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const randChunk = (len: number) =>
+        Array.from(crypto.randomBytes(len))
+          .map(b => chars[b % chars.length])
+          .join('');
+      const tempPassword = `CQ-${randChunk(4)}-${randChunk(4)}`;
+      const invitedAt = new Date().toISOString();
+
+      const updatedUser = {
+        ...target,
+        password: hashPassword(tempPassword),
+        mustChangePassword: true,
+        invitedAt,
+      };
+      writeDatabase({
+        users: usersList.map(u => (String(u.id) === String(target.id) ? updatedUser : u)),
+      });
+
+      const originHeader = String(req.headers.origin || '').trim();
+      const hostHeader = String(req.headers.host || '').trim();
+      const portalUrl =
+        originHeader ||
+        (hostHeader ? `${req.protocol || 'https'}://${hostHeader}` : 'https://recursoshumanos.cemenquin.tech');
+
+      const emailCfg = resolveEmailConfig();
+      let emailSent = false;
+      let smtpError = '';
+
+      if (emailCfg.smtpUser && emailCfg.smtpPass) {
+        try {
+          const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 10000);
+          const safeName = String(target.name || '').replace(/[<>&"]/g, '');
+          const safeUser = String(target.username || targetEmail).replace(/[<>&"]/g, '');
+          await transporter.sendMail({
+            from: `"${emailCfg.smtpFromName || 'CemenQtime Portal RH'}" <${cleanUser}>`,
+            to: targetEmail,
+            subject: `🎉 Bienvenido a CemenQtime — Tus credenciales de acceso`,
+            text: `Hola ${target.name},\n\nHas sido invitado al portal CemenQtime.\n\nEnlace de acceso: ${portalUrl}\nUsuario: ${target.username || targetEmail}\nCorreo: ${targetEmail}\nContraseña temporal: ${tempPassword}\n\nPor seguridad, al iniciar sesión por primera vez el sistema te pedirá crear tu propia contraseña personal.\n\nAtentamente,\nRecursos Humanos · CemenQtime`,
+            html: `
+              <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
+                <div style="background: #171821; padding: 20px 24px; color: #ffffff;">
+                  <div style="color: #a9dfd8; font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;">CemenQtime · Portal RH y Nóminas</div>
+                  <h2 style="margin: 6px 0 0 0; font-size: 19px; color: #ffffff;">Bienvenido(a) al Sistema</h2>
+                </div>
+                <div style="padding: 24px; color: #334155; font-size: 14px; line-height: 1.6;">
+                  <p style="margin-top: 0;">Hola <strong>${safeName}</strong>,</p>
+                  <p>Se ha habilitado tu acceso al portal <strong>CemenQtime</strong>. Utiliza los siguientes datos para iniciar sesión:</p>
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; margin: 18px 0;">
+                    <div style="font-size: 12px; color: #475569; margin-bottom: 6px;"><strong>Usuario / Correo:</strong> ${safeUser}</div>
+                    <div style="font-size: 12px; color: #475569; margin-bottom: 10px;"><strong>Enlace del portal:</strong> <a href="${portalUrl}" style="color: #0284c7;">${portalUrl}</a></div>
+                    <div style="font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: bold;">Contraseña Temporal</div>
+                    <div style="font-size: 22px; font-family: monospace; font-weight: 900; letter-spacing: 2px; color: #0f172a; margin-top: 4px;">${tempPassword}</div>
+                  </div>
+                  <p style="font-size: 13px; color: #475569;">Al iniciar sesión por primera vez, el sistema te solicitará <strong>establecer una nueva contraseña personal</strong>.</p>
+                  <div style="margin-top: 20px; text-align: center;">
+                    <a href="${portalUrl}" style="display: inline-block; background: #0f172a; color: #a9dfd8; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 10px; font-size: 13px;">Entrar a CemenQtime →</a>
+                  </div>
+                </div>
+              </div>
+            `,
+          });
+          emailSent = true;
+        } catch (err: any) {
+          smtpError = err?.message || 'Error al enviar correo SMTP';
+          console.warn('[INVITE] Error enviando correo de invitación:', smtpError);
+        }
+      }
+
+      recordAudit({
+        category: 'users',
+        action: 'user_invited',
+        actorId: String(authUser?.id || ''),
+        actorName: String(authUser?.name || authUser?.username || ''),
+        actorRole: String(authUser?.role || ''),
+        ip: getClientIp(req),
+        summary: `Envió invitación de acceso a "${target.name}" (${targetEmail}) · correo=${emailSent ? 'enviado' : 'manual'}`,
+        meta: { targetUserId: target.id, targetEmail, emailSent },
+      });
+
+      return res.json({
+        ok: true,
+        emailSent,
+        smtpError: smtpError || undefined,
+        tempPassword: emailSent ? undefined : tempPassword,
+        user: sanitizeUserForClient(updatedUser),
+        message: emailSent
+          ? `Invitación enviada correctamente a ${targetEmail}. Al entrar deberá cambiar su contraseña.`
+          : `Contraseña temporal generada (SMTP no configurado o falló${smtpError ? `: ${smtpError}` : ''}). Compártela manualmente; al entrar deberá cambiarla.`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Resetear 2FA de un usuario (soporte admin si perdió su teléfono)
+  app.post('/api/admin/users/:id/reset-2fa', requireAdminOrRh, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const target = usersList.find(u => String(u.id) === String(req.params.id));
+      if (!target) {
+        return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+      const updatedUser = {
+        ...target,
+        twoFactorEnabled: false,
+        twoFactorMethod: undefined,
+        twoFactorSecret: undefined,
+      };
+      writeDatabase({
+        users: usersList.map(u => (String(u.id) === String(target.id) ? updatedUser : u)),
+      });
+      recordAudit({
+        category: 'users',
+        action: 'admin_reset_2fa',
+        actorId: String(authUser?.id || ''),
+        actorName: String(authUser?.name || authUser?.username || ''),
+        actorRole: String(authUser?.role || ''),
+        ip: getClientIp(req),
+        summary: `Restableció 2FA de "${target.name}"`,
+        meta: { targetUserId: target.id },
+      });
+      return res.json({
+        ok: true,
+        user: sanitizeUserForClient(updatedUser),
+        message: `2FA desactivado para ${target.name}.`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err.message });
     }
   });
 

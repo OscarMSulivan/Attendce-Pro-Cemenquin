@@ -22,6 +22,7 @@ import {
 import { DEFAULT_OVERTIME_RULES, OvertimeRulesConfig } from '../../types/attendance';
 import { OvertimeConfigContent } from '../OvertimeConfigModal';
 import { AuditLogPanel } from './AuditLogPanel';
+import { AccountTwoFactorCard } from './AccountTwoFactorCard';
 import {
   Users,
   UserPlus,
@@ -79,6 +80,8 @@ interface AdminUsersViewProps {
   overtimeRules?: OvertimeRulesConfig;
   jornadaBase?: number;
   onSaveOvertimeRules?: (rules: OvertimeRulesConfig) => void;
+  onUserPatched?: (user: PortalUser) => void;
+  onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 type ConfigSectionId =
@@ -118,7 +121,76 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   overtimeRules,
   jornadaBase = 8,
   onSaveOvertimeRules,
+  onUserPatched,
+  onShowToast,
 }) => {
+  const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
+  const [manualInviteInfo, setManualInviteInfo] = useState<{
+    name: string;
+    email: string;
+    username: string;
+    tempPassword: string;
+  } | null>(null);
+
+  const handleSendInvite = async (u: PortalUser) => {
+    if (!u.email || !u.email.includes('@')) {
+      onShowToast?.(`El usuario "${u.name}" no tiene correo electrónico configurado.`, 'error');
+      return;
+    }
+    if (
+      !window.confirm(
+        `¿Enviar invitación por correo a ${u.name} (${u.email})?\nSe generará una contraseña temporal y el sistema le pedirá cambiarla al iniciar sesión por primera vez.`
+      )
+    ) {
+      return;
+    }
+    setInvitingUserId(u.id);
+    setManualInviteInfo(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}/invite`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo enviar la invitación.');
+      }
+      if (data.user) {
+        onUserPatched?.(data.user);
+      }
+      if (data.emailSent) {
+        onShowToast?.(data.message || `Invitación enviada a ${u.email}.`, 'success');
+      } else {
+        setManualInviteInfo({
+          name: u.name,
+          email: u.email,
+          username: u.username || u.email,
+          tempPassword: data.tempPassword || '',
+        });
+        onShowToast?.(data.message || 'Contraseña temporal generada (SMTP no disponible).', 'info');
+      }
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Error enviando invitación.', 'error');
+    } finally {
+      setInvitingUserId(null);
+    }
+  };
+
+  const handleResetUser2FA = async (u: PortalUser) => {
+    if (!window.confirm(`¿Desactivar la autenticación en 2 pasos (2FA) de "${u.name}"?`)) return;
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}/reset-2fa`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo desactivar el 2FA.');
+      }
+      if (data.user) onUserPatched?.(data.user);
+      onShowToast?.(data.message || `2FA restablecido para ${u.name}.`, 'success');
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Error restableciendo 2FA.', 'error');
+    }
+  };
   const canManageUsers = userHasModuleAccess(currentUser, 'usuarios');
   const canManageOvertime = userHasModuleAccess(currentUser, 'tiempo_extra');
   const canManageDeadline = userHasModuleAccess(currentUser, 'tiempo_limite');
@@ -1205,6 +1277,52 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
           {/* SECCIÓN 1: DIRECTORIO DE USUARIOS, ACCESOS Y LISTAS ASIGNADAS         */}
           {/* ===================================================================== */}
           {activeSection === 'usuarios' && canManageUsers && (
+            <div className="space-y-4">
+              <AccountTwoFactorCard
+                currentUser={currentUser}
+                onUserUpdated={updated => onUserPatched?.(updated)}
+              />
+
+              {manualInviteInfo && (
+                <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-amber-100 space-y-1">
+                    <div className="font-extrabold text-amber-300">
+                      Invitación generada manualmente para {manualInviteInfo.name} ({manualInviteInfo.email})
+                    </div>
+                    <div>
+                      Usuario: <strong className="font-mono">{manualInviteInfo.username}</strong> · Contraseña temporal:{' '}
+                      <code className="px-2 py-0.5 rounded bg-[#171821] border border-amber-400/40 font-mono font-bold text-amber-200">
+                        {manualInviteInfo.tempPassword}
+                      </code>
+                    </div>
+                    <div className="text-[11px] text-amber-200/80">
+                      El servidor SMTP no está activo o falló el envío. Comparte estos datos; al iniciar sesión el sistema le pedirá cambiar la contraseña.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(
+                          `Acceso a CemenQtime:\nUsuario: ${manualInviteInfo.username}\nContraseña temporal: ${manualInviteInfo.tempPassword}\nEnlace: ${window.location.origin}`
+                        );
+                        onShowToast?.('Datos de acceso copiados al portapapeles.', 'success');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-amber-400 text-[#171821] text-xs font-extrabold cursor-pointer"
+                    >
+                      Copiar invitación
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManualInviteInfo(null)}
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-amber-200 hover:text-white cursor-pointer"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                </div>
+              )}
+
             <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl overflow-hidden shadow-xl">
               {/* Cabecera del Panel de Usuarios */}
               <div className="px-6 py-5 border-b border-white/[0.06] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -1313,13 +1431,23 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                 {u.name.slice(0, 2).toUpperCase()}
                               </div>
                               <div className="min-w-0">
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-extrabold text-white truncate">
                                     {u.name}
                                   </span>
                                   {!u.active && (
                                     <span className="text-[11px] font-semibold text-rose-400">
                                       · Inactivo
+                                    </span>
+                                  )}
+                                  {u.mustChangePassword && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-bold text-amber-300">
+                                      Cambio clave pendiente
+                                    </span>
+                                  )}
+                                  {u.twoFactorEnabled && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+                                      2FA {u.twoFactorMethod === 'email' ? 'Correo' : 'App'}
                                     </span>
                                   )}
                                 </div>
@@ -1502,7 +1630,29 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
 
                           {/* Columna 5: Acciones */}
                           <td className="py-4 px-6 align-top text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                              {u.email && u.email.includes('@') && u.active !== false && (
+                                <button
+                                  type="button"
+                                  disabled={invitingUserId === u.id}
+                                  onClick={() => handleSendInvite(u)}
+                                  title="Enviar invitación por correo con contraseña temporal (deberá cambiarla al entrar)"
+                                  className="px-2.5 py-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-bold text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1 disabled:opacity-40"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  {invitingUserId === u.id ? 'Enviando...' : 'Invitar'}
+                                </button>
+                              )}
+                              {u.twoFactorEnabled && u.id !== currentUser.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetUser2FA(u)}
+                                  title="Restablecer / desactivar 2FA de este usuario"
+                                  className="px-2 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold text-[11px] transition-all cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  Reset 2FA
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEditModal(u, 'cuenta')}
@@ -1547,6 +1697,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   </tbody>
                 </table>
               </div>
+            </div>
             </div>
           )}
 

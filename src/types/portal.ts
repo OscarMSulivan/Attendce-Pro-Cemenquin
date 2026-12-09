@@ -169,6 +169,11 @@ export interface PortalUser {
   delegatedSupervisor?: string;
   active: boolean;
   notes?: string;
+  // Seguridad de acceso: invitación por correo, cambio obligatorio en primer login y 2FA (OTP)
+  mustChangePassword?: boolean;
+  invitedAt?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorMethod?: 'totp' | 'email';
 }
 
 /**

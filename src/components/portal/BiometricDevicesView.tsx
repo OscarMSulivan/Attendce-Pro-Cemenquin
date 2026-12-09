@@ -26,11 +26,13 @@ import type { EventsDB } from '../../types/attendance';
 import {
   BIOMETRIC_MODEL_OPTIONS,
   BIOMETRIC_MODE_LABELS,
+  BIOMETRIC_TIMEZONE_OPTIONS,
   type BiometricConnectionMode,
   type BiometricDevice,
   type BiometricDeviceModel,
   type BiometricHubStatusResponse,
   type BiometricPunchRecord,
+  type BiometricSyncMode,
 } from '../../types/biometric';
 
 interface BiometricDevicesViewProps {
@@ -91,6 +93,8 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [ip, setIp] = useState('');
   const [port, setPort] = useState('4370');
   const [commKey, setCommKey] = useState('0');
+  const [syncMode, setSyncMode] = useState<BiometricSyncMode>('manual');
+  const [timezoneOffset, setTimezoneOffset] = useState<number>(-6);
 
   const fetchStatus = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
@@ -147,6 +151,8 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
     setLocation('');
     setModel('MB360ID');
     setConnectionMode('adms');
+    setSyncMode('manual');
+    setTimezoneOffset(-6);
     setSerialNumber('');
     setIp('');
     setPort('4370');
@@ -160,6 +166,8 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
     setLocation(dev.location || '');
     setModel(dev.model || 'K40');
     setConnectionMode(dev.connectionMode || 'adms');
+    setSyncMode(dev.syncMode === 'realtime' ? 'realtime' : 'manual');
+    setTimezoneOffset(Number.isFinite(Number(dev.timezoneOffset)) ? Number(dev.timezoneOffset) : -6);
     setSerialNumber(dev.serialNumber || '');
     setIp(dev.ip || '');
     setPort(String(dev.port || 4370));
@@ -188,6 +196,8 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
           location: location.trim() || 'Planta Principal',
           model,
           connectionMode,
+          syncMode,
+          timezoneOffset,
           serialNumber: serialNumber.trim().toUpperCase() || undefined,
           ip: ip.trim() || undefined,
           port: Number(port) || 4370,
@@ -244,6 +254,55 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
         err instanceof Error ? err.message : 'Error probando conexión.',
         'error'
       );
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleCheckDeviceTime = async (dev: BiometricDevice) => {
+    setBusyDeviceId(dev.id);
+    try {
+      const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}/time-check`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onShowToast?.(data.message || 'Consulta de hora enviada.', data.driftSec && Math.abs(data.driftSec) > 120 ? 'error' : 'info');
+        if (data.queued) {
+          setTimeout(() => fetchStatus(true), 8000);
+        }
+      } else {
+        onShowToast?.(data.error || 'No se pudo consultar la hora del checador.', 'error');
+      }
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Error consultando hora.', 'error');
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleSyncDeviceTime = async (dev: BiometricDevice) => {
+    setBusyDeviceId(dev.id);
+    try {
+      const tz = Number.isFinite(Number(dev.timezoneOffset)) ? Number(dev.timezoneOffset) : -6;
+      const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}/sync-time`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timezoneOffset: tz }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onShowToast?.(data.message || 'Sincronización de hora enviada.', 'success');
+        if (data.queued) {
+          setTimeout(() => fetchStatus(true), 10000);
+        }
+      } else {
+        onShowToast?.(data.error || 'No se pudo sincronizar la hora.', 'error');
+      }
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Error sincronizando hora.', 'error');
     } finally {
       setBusyDeviceId(null);
     }
@@ -659,6 +718,22 @@ location /iclock/ {
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/[0.06] text-slate-300">
                             {dev.model}
                           </span>
+                          {dev.connectionMode === 'adms' && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                dev.syncMode === 'realtime'
+                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                              }`}
+                              title={
+                                dev.syncMode === 'realtime'
+                                  ? 'Recibe checadas en vivo automáticamente'
+                                  : 'Descarga manual: solo baja checadas al presionar Descargar checadas'
+                              }
+                            >
+                              {dev.syncMode === 'realtime' ? 'En vivo' : 'Descarga Manual'}
+                            </span>
+                          )}
                         </div>
                         <h3 className="text-sm font-extrabold text-white truncate">{dev.name}</h3>
                         <p className="text-[11px] text-[#87888C] truncate">{dev.location}</p>
@@ -699,6 +774,28 @@ location /iclock/ {
                           {formatRelativeTime(dev.lastSeenAt)}
                         </span>
                       </div>
+                      <div className="col-span-2 pt-1 border-t border-white/[0.05] space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-[#87888C] flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-amber-400" />
+                            Zona: UTC{(dev.timezoneOffset ?? -6) >= 0 ? `+${dev.timezoneOffset ?? -6}` : dev.timezoneOffset ?? -6}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold ${
+                              dev.deviceTimeDriftSec !== undefined && Math.abs(dev.deviceTimeDriftSec) > 120
+                                ? 'text-amber-300'
+                                : 'text-slate-300'
+                            }`}
+                          >
+                            {dev.deviceTime || 'Hora sin consultar'}
+                          </span>
+                        </div>
+                        {dev.deviceTimeDriftSec !== undefined && Math.abs(dev.deviceTimeDriftSec) > 120 && (
+                          <div className="text-[10px] text-amber-300 font-semibold">
+                            ⚠ Desfase detectado: {Math.round(dev.deviceTimeDriftSec / 60)} min respecto a UTC{dev.timezoneOffset ?? -6}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {dev.lastError && (
@@ -719,7 +816,7 @@ location /iclock/ {
                         title="Verificar si el checador tiene conexión activa"
                       >
                         <Activity className="w-3 h-3" />
-                        Probar conexión
+                        Probar
                       </button>
                       <button
                         type="button"
@@ -729,7 +826,27 @@ location /iclock/ {
                         title="Descargar todas las checadas almacenadas en el reloj"
                       >
                         <Download className="w-3 h-3" />
-                        {isBusy ? 'Descargando...' : 'Descargar checadas'}
+                        {isBusy ? 'Procesando...' : 'Descargar checadas'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleCheckDeviceTime(dev)}
+                        className="px-2 py-1.5 rounded-lg bg-[#21222D] hover:bg-white/10 text-[11px] font-bold text-slate-200 border border-white/10 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        title="Consultar qué hora tiene actualmente el checador"
+                      >
+                        <Clock className="w-3 h-3 text-amber-300" />
+                        Ver hora
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleSyncDeviceTime(dev)}
+                        className="px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-bold text-amber-200 border border-amber-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        title={`Enviar hora y zona horaria correcta (UTC${dev.timezoneOffset ?? -6}) al checador`}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Sinc. hora
                       </button>
                     </div>
 
@@ -968,6 +1085,38 @@ location /iclock/ {
                   </div>
                 </div>
               )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Modo de Descarga (ADMS)
+                  </label>
+                  <select
+                    value={syncMode}
+                    onChange={e => setSyncMode(e.target.value as BiometricSyncMode)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  >
+                    <option value="manual">Manual · Bajo demanda (Recomendado)</option>
+                    <option value="realtime">Tiempo Real · Automático</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Zona Horaria del Reloj
+                  </label>
+                  <select
+                    value={timezoneOffset}
+                    onChange={e => setTimezoneOffset(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  >
+                    {BIOMETRIC_TIMEZONE_OPTIONS.map(opt => (
+                      <option key={opt.offset} value={opt.offset}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
                 <button
