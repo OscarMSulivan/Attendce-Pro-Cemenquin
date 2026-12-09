@@ -20,9 +20,6 @@ import {
   Send,
   Sun,
   Moon,
-  Pause,
-  Play,
-  Fingerprint,
   Sparkles,
 } from 'lucide-react';
 import { PortalUser, getUserAllowedLists } from '../../types/portal';
@@ -39,58 +36,6 @@ interface LoginViewProps {
 const REMEMBER_USER_KEY = 'cemenqtime_remembered_user_v1';
 const CEMENQUIN_LOGO_PATH =
   '/assets/aistudio/623410255_1517285780403715_965041871524205859_n_cf013194.jpg';
-
-interface LivePunchSample {
-  id: string;
-  empId: string;
-  name: string;
-  area: string;
-  punchIn: string;
-  punchOut: string;
-  mode: string;
-  resultLabel: string;
-  resultTone: 'emerald' | 'amber' | 'sky';
-  detail: string;
-}
-
-const LIVE_PUNCH_SAMPLES: LivePunchSample[] = [
-  {
-    id: 'sample-1',
-    empId: '00615',
-    name: 'ÓSCAR SULLIVAN',
-    area: 'PRODUCCIÓN PLANTA',
-    punchIn: '07:56:14',
-    punchOut: '17:04:22',
-    mode: 'ENT / SNT · Turno Matutino',
-    resultLabel: '8.0h Normales · Asistencia OK',
-    resultTone: 'emerald',
-    detail: 'Validación biométrica limpia sin retardo · Lista sincronizada',
-  },
-  {
-    id: 'sample-2',
-    empId: '00979',
-    name: 'EUDIS MARTÍNEZ',
-    area: 'MANTENIMIENTO INDUSTRIAL',
-    punchIn: '07:58:02',
-    punchOut: '19:32:10',
-    mode: 'Excedente ≥ 40 min detectado',
-    resultLabel: '+2.5h Extra · Autorizado',
-    resultTone: 'amber',
-    detail: 'Cálculo automático de horas extras · Notificado a jefatura',
-  },
-  {
-    id: 'sample-3',
-    empId: '00412',
-    name: 'CARLOS RAMÍREZ',
-    area: 'OPERACIÓN TRITURACIÓN',
-    punchIn: '22:00:05',
-    punchOut: '06:03:41',
-    mode: 'Cruce nocturno 24h + Rescate RST',
-    resultLabel: 'Jornada Nocturna Completa',
-    resultTone: 'sky',
-    detail: 'Fusión circular de marcas entre días consecutivos sin pérdida',
-  },
-];
 
 export const LoginView: React.FC<LoginViewProps> = ({
   users,
@@ -126,10 +71,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     };
   }, []);
 
-  // Estado del loop interactivo del showcase biométrico (3.2s)
-  const [activeSampleIndex, setActiveSampleIndex] = useState(0);
-  const [isLoopPaused, setIsLoopPaused] = useState(false);
-
   // Estado para Recuperación de Contraseña por Correo
   const [isRecoveryMode, setIsRecoveryMode] = useState(false);
   const [recoveryStep, setRecoveryStep] = useState<'request' | 'verify' | 'done'>('request');
@@ -159,14 +100,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
       // ignore localStorage errors
     }
   }, []);
-
-  useEffect(() => {
-    if (isLoopPaused || authenticatingUser) return;
-    const timer = window.setInterval(() => {
-      setActiveSampleIndex((prev) => (prev + 1) % LIVE_PUNCH_SAMPLES.length);
-    }, 3200);
-    return () => window.clearInterval(timer);
-  }, [isLoopPaused, authenticatingUser]);
 
   const triggerAnimatedLogin = (user: PortalUser) => {
     setErrorMsg(null);
@@ -359,8 +292,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setNewPassword('');
     setConfirmNewPassword('');
   };
-
-  const activeSample = LIVE_PUNCH_SAMPLES[activeSampleIndex];
 
   const renderLoginForm = () => (
     <form onSubmit={handleSubmit} className="space-y-4">
@@ -982,33 +913,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <p className="text-xs text-slate-200/80 leading-relaxed max-w-[34ch]">
                       Gestiona asistencias biométricas ZKTeco, checador WhatsApp, dispersión semanal y nómina CONTPAQi en tiempo real.
                     </p>
-                  </div>
-
-                  <div
-                    onMouseEnter={() => setIsLoopPaused(true)}
-                    onMouseLeave={() => setIsLoopPaused(false)}
-                    className="p-3.5 rounded-2xl bg-black/25 border border-white/12 backdrop-blur-md space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-300">
-                      <span className="inline-flex items-center gap-1.5 text-[#A9DFD8] font-bold">
-                        <Fingerprint className="w-3.5 h-3.5" />
-                        {activeSample.empId} · {activeSample.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsLoopPaused(p => !p)}
-                        className="text-slate-400 hover:text-white cursor-pointer"
-                        title={isLoopPaused ? 'Reanudar' : 'Pausar'}
-                      >
-                        {isLoopPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] font-mono">
-                      <span className="text-white font-bold">
-                        {activeSample.punchIn} → {activeSample.punchOut}
-                      </span>
-                      <span className="text-emerald-300 font-semibold">{activeSample.resultLabel}</span>
-                    </div>
                   </div>
 
                   <div>
