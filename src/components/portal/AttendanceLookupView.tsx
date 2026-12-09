@@ -149,7 +149,9 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
 
   const [startDate, setStartDate] = useState<string>(weekStart);
   const [endDate, setEndDate] = useState<string>(weekEnd);
+  const [searchDraft, setSearchDraft] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchField, setSearchField] = useState<'todos' | 'id' | 'nombre' | 'jefe' | 'departamento'>('todos');
   const [sourceFilter, setSourceFilter] = useState<'todas' | PunchSource>('todas');
   const [supervisorFilter, setSupervisorFilter] = useState<string>('');
   const [deptFilter, setDeptFilter] = useState<string>('');
@@ -486,16 +488,22 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
           return false;
         }
         if (!q) return true;
-        return (
+        const idMatch =
           emp.id.toLowerCase().includes(q) ||
-          emp.id.replace(/^0+/, '').includes(q.replace(/^0+/, '')) ||
+          (q.replace(/^0+/, '') !== '' && emp.id.replace(/^0+/, '').includes(q.replace(/^0+/, '')));
+        if (searchField === 'id') return idMatch;
+        if (searchField === 'nombre') return emp.nombre.toLowerCase().includes(q);
+        if (searchField === 'jefe') return (emp.jefe || '').toLowerCase().includes(q);
+        if (searchField === 'departamento') return (emp.departamento || '').toLowerCase().includes(q);
+        return (
+          idMatch ||
           emp.nombre.toLowerCase().includes(q) ||
           (emp.jefe || '').toLowerCase().includes(q) ||
           (emp.departamento || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.totalForSource - a.totalForSource || a.emp.id.localeCompare(b.emp.id));
-  }, [allEmployees, unifiedIndex, searchQuery, supervisorFilter, deptFilter, sourceFilter]);
+  }, [allEmployees, unifiedIndex, searchQuery, searchField, supervisorFilter, deptFilter, sourceFilter]);
 
   useEffect(() => {
     if (filteredEmployees.length === 0) {
@@ -848,16 +856,73 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-          <div className="relative lg:col-span-2">
-            <Search className="w-4 h-4 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Buscar ID (ej. 00615) o nombre..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white placeholder-[#87888C] focus:outline-none focus:border-[#A9DFD8]"
-            />
-          </div>
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              setSearchQuery(searchDraft.trim());
+            }}
+            className="lg:col-span-2 flex items-center gap-1.5"
+          >
+            <select
+              value={searchField}
+              onChange={e =>
+                setSearchField(
+                  e.target.value as 'todos' | 'id' | 'nombre' | 'jefe' | 'departamento'
+                )
+              }
+              aria-label="Campo de búsqueda"
+              className="px-2 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-[#A9DFD8] shrink-0"
+            >
+              <option value="todos">Todos</option>
+              <option value="id">ID</option>
+              <option value="nombre">Colaborador</option>
+              <option value="jefe">Lista / Sup.</option>
+              <option value="departamento">Depto</option>
+            </select>
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchDraft}
+                onChange={e => {
+                  const val = e.target.value;
+                  setSearchDraft(val);
+                  if (!val.trim() && searchQuery) setSearchQuery('');
+                }}
+                placeholder={
+                  searchField === 'id'
+                    ? 'ID (ej. 00615) + Enter...'
+                    : searchField === 'nombre'
+                      ? 'Nombre + Enter...'
+                      : searchField === 'jefe'
+                        ? 'Supervisor + Enter...'
+                        : searchField === 'departamento'
+                          ? 'Depto + Enter...'
+                          : 'Buscar y presiona Enter...'
+                }
+                className="w-full pl-9 pr-7 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white placeholder-[#87888C] focus:outline-none focus:border-[#A9DFD8]"
+              />
+              {(searchDraft || searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchDraft('');
+                    setSearchQuery('');
+                  }}
+                  title="Limpiar búsqueda"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="px-2.5 py-2 rounded-xl bg-[#A9DFD8]/15 hover:bg-[#A9DFD8]/25 border border-[#A9DFD8]/35 text-[#A9DFD8] text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Buscar
+            </button>
+          </form>
 
           <input
             type="date"

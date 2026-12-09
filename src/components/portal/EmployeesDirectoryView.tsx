@@ -33,6 +33,7 @@ import {
 import { DepartmentRecord, PortalUser, getGerentesFromUsers } from '../../types/portal';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../../utils/calendarUtils';
 import { KardexExcelImportModal } from './KardexExcelImportModal';
+import { PaginationBar } from '../ui/PaginationBar';
 
 interface EmployeesDirectoryViewProps {
   empleadosDB: Record<string, Employee>;
@@ -78,7 +79,11 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   onDeleteSupervisorLists,
 }) => {
   const [viewMode, setViewMode] = useState<'by_employee' | 'by_list'>('by_employee');
+  const [searchDraft, setSearchDraft] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchField, setSearchField] = useState<'todos' | 'id' | 'nombre' | 'jefe' | 'empresa' | 'departamento'>('todos');
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(25);
   const [filterList, setFilterList] = useState<string>('');
   const [filterCompany, setFilterCompany] = useState<string>('');
   const [filterDepartment, setFilterDepartment] = useState<string>('');
@@ -263,6 +268,13 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
       }
 
       if (!q) return true;
+      if (searchField === 'id') return emp.id.toLowerCase().includes(q);
+      if (searchField === 'nombre') return emp.nombre.toLowerCase().includes(q);
+      if (searchField === 'jefe') return empList.toLowerCase().includes(q);
+      if (searchField === 'empresa') return empComp.toLowerCase().includes(q);
+      if (searchField === 'departamento') {
+        return (emp.departamento || '').toLowerCase().includes(q) || (emp.gerencia || '').toLowerCase().includes(q);
+      }
       return (
         emp.id.toLowerCase().includes(q) ||
         emp.nombre.toLowerCase().includes(q) ||
@@ -276,6 +288,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   }, [
     allEmployees,
     searchQuery,
+    searchField,
     filterList,
     filterCompany,
     filterDepartment,
@@ -283,6 +296,14 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
     filterStatus,
     horarios,
   ]);
+
+  const paginatedEmployees = useMemo(() => {
+    if (pageSize <= 0) return filteredEmployees;
+    const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    return filteredEmployees.slice(start, start + pageSize);
+  }, [filteredEmployees, page, pageSize]);
 
   const employeesByList = useMemo(() => {
     const groups: Record<string, Employee[]> = {};
@@ -753,18 +774,70 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
             </button>
           </div>
 
-          {/* Buscador y Filtros */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 flex-1 max-w-5xl">
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Buscar ID, nombre, lista o empresa..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#171821] border border-white/[0.08] text-xs text-white placeholder-[#87888C] focus:outline-none focus:border-[#A9DFD8]"
-              />
-            </div>
+          {/* Buscador dirigido (Enter) y Filtros */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 flex-1 max-w-6xl">
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                setSearchQuery(searchDraft);
+                setPage(1);
+              }}
+              className="sm:col-span-2 flex items-center gap-1.5"
+            >
+              <select
+                value={searchField}
+                onChange={e => {
+                  setSearchField(e.target.value as any);
+                  setPage(1);
+                }}
+                title="Elegir en qué campo buscar"
+                className="px-2.5 py-2 rounded-xl bg-[#171821] border border-white/[0.08] text-[11px] font-bold text-[#A9DFD8] focus:outline-none focus:border-[#A9DFD8] shrink-0 cursor-pointer"
+              >
+                <option value="todos">En: Todos</option>
+                <option value="id">En: ID</option>
+                <option value="nombre">En: Colaborador</option>
+                <option value="jefe">En: Lista / Sup.</option>
+                <option value="departamento">En: Depto</option>
+                <option value="empresa">En: Empresa</option>
+              </select>
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchDraft}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setSearchDraft(val);
+                    if (!val.trim() && searchQuery) {
+                      setSearchQuery('');
+                      setPage(1);
+                    }
+                  }}
+                  placeholder="Escribe y pulsa Enter..."
+                  className="w-full pl-8 pr-7 py-2 rounded-xl bg-[#171821] border border-white/[0.08] text-xs text-white placeholder-[#87888C] focus:outline-none focus:border-[#A9DFD8]"
+                />
+                {(searchDraft || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      setSearchQuery('');
+                      setPage(1);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#87888C] hover:text-white cursor-pointer"
+                    title="Limpiar búsqueda"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                Buscar
+              </button>
+            </form>
 
             <select
               value={filterStatus}
@@ -1018,7 +1091,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-auto max-h-[72vh]">
+            <>
+              <div className="overflow-auto max-h-[72vh]">
               <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10 backdrop-blur-md">
                   <tr className="bg-[#171821]/95 border-b border-white/[0.07] text-[11px] font-extrabold uppercase tracking-wider text-[#87888C]">
@@ -1044,7 +1118,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05] text-xs">
-                  {filteredEmployees.map(emp => {
+                  {paginatedEmployees.map(emp => {
                     const isSelected = selectedIds.has(emp.id);
                     const currentList = (emp.jefe || 'GENERAL').trim().toUpperCase();
                     const currentSchedule = emp.horario || 'ADMO';
@@ -1268,6 +1342,18 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              totalItems={filteredEmployees.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setPage(1);
+              }}
+              itemLabel="colaboradores"
+            />
+            </>
           )}
         </div>
       )}

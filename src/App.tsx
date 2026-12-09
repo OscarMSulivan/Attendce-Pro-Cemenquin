@@ -266,7 +266,41 @@ export default function App() {
   const [portalUsers, setPortalUsers] = useState<PortalUser[]>(() => PortalService.loadUsers());
   const [activeUserId, setActiveUserId] = useState<string>(() => PortalService.loadActiveUserId());
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => PortalService.isSessionAuthenticated());
-  const [portalTab, setPortalTab] = useState<string>('nomina');
+  const [portalTab, setPortalTab] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('cemenqtime_active_tab_v1');
+      const allowed = new Set([
+        'inicio',
+        'oficina_live',
+        'checador_whatsapp',
+        'checadores',
+        'nomina',
+        'trabajar_listas',
+        'semaforo',
+        'incidencias',
+        'consulta_asistencias',
+        'contpaqi',
+        'empleados',
+        'departamentos',
+        'evaluaciones',
+        'usuarios',
+      ]);
+      if (saved && allowed.has(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'inicio';
+  });
+
+  useEffect(() => {
+    try {
+      if (portalTab) {
+        localStorage.setItem('cemenqtime_active_tab_v1', portalTab);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [portalTab]);
   const [dispersionMode, setDispersionMode] = useState<DispersionWorkspaceMode>('prompt');
   const [incidents, setIncidents] = useState<IncidentRequest[]>(() => PortalService.loadIncidents());
   const [releases, setReleases] = useState<Record<string, PayrollRelease>>(() => PortalService.loadReleases());

@@ -10,6 +10,8 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   DollarSign,
@@ -58,6 +60,7 @@ import {
 import { IncidenceRulesEditor } from './IncidenceRulesEditor';
 import { EvaluationExcelImportModal } from './EvaluationExcelImportModal';
 import { EvaluationFormModal } from './EvaluationFormModal';
+import { PaginationBar } from '../../ui/PaginationBar';
 import { CalibrationPanel } from './CalibrationPanel';
 
 export interface EvaluationsModuleViewProps {
@@ -200,10 +203,18 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
   );
 
   // Filtros del tablero
+  const [searchDraft, setSearchDraft] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchField, setSearchField] = useState<
+    'todos' | 'id' | 'nombre' | 'supervisor' | 'puesto' | 'area'
+  >('todos');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('todos');
   const [supervisorFilter, setSupervisorFilter] = useState<string>('todos');
   const [areaFilter, setAreaFilter] = useState<string>('todos');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [isSupervisorProgressOpen, setIsSupervisorProgressOpen] = useState(false);
+  const [showAllRecords, setShowAllRecords] = useState(false);
 
   // Modales
   const [showNewCampaignModal, setShowNewCampaignModal] = useState(false);
@@ -405,16 +416,28 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
           if ((rec.area?.trim() || '') !== areaFilter) return false;
         }
         if (query) {
-          const haystack = [
-            rec.nombre,
-            rec.empleadoId ?? '',
-            rec.puesto,
-            rec.area,
-            rec.supervisor,
-          ]
-            .map((v) => normalizeSearchText(v))
-            .join(' ');
-          if (!haystack.includes(query)) return false;
+          if (searchField === 'id') {
+            if (!normalizeSearchText(rec.empleadoId ?? '').includes(query)) return false;
+          } else if (searchField === 'nombre') {
+            if (!normalizeSearchText(rec.nombre).includes(query)) return false;
+          } else if (searchField === 'supervisor') {
+            if (!normalizeSearchText(rec.supervisor).includes(query)) return false;
+          } else if (searchField === 'puesto') {
+            if (!normalizeSearchText(rec.puesto).includes(query)) return false;
+          } else if (searchField === 'area') {
+            if (!normalizeSearchText(rec.area).includes(query)) return false;
+          } else {
+            const haystack = [
+              rec.nombre,
+              rec.empleadoId ?? '',
+              rec.puesto,
+              rec.area,
+              rec.supervisor,
+            ]
+              .map((v) => normalizeSearchText(v))
+              .join(' ');
+            if (!haystack.includes(query)) return false;
+          }
         }
         return true;
       })
@@ -426,7 +449,23 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
     supervisorFilter,
     areaFilter,
     searchQuery,
+    searchField,
   ]);
+
+  const needsSupervisorSelection =
+    isManager &&
+    supervisorFilter === 'todos' &&
+    areaFilter === 'todos' &&
+    !searchQuery.trim() &&
+    !showAllRecords;
+
+  const paginatedRecords = useMemo(() => {
+    if (pageSize <= 0) return filteredRecords;
+    const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    return filteredRecords.slice(start, start + pageSize);
+  }, [filteredRecords, page, pageSize]);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -435,10 +474,14 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
     (isManager && areaFilter !== 'todos');
 
   const resetFilters = () => {
+    setSearchDraft('');
     setSearchQuery('');
+    setSearchField('todos');
     setStatusFilter('todos');
     setSupervisorFilter('todos');
     setAreaFilter('todos');
+    setPage(1);
+    setShowAllRecords(false);
   };
 
   const handleSelectCampaign = (campaignId: string) => {
@@ -1173,80 +1216,106 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                 </div>
               </div>
 
-              {/* Avance por Supervisor (solo isManager) */}
+              {/* Avance por Supervisor (solo isManager, contraíble por defecto) */}
               {isManager && supervisorProgress.length > 0 && (
-                <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
-                    <div className="flex items-center gap-2">
-                      <UserCheck className="w-4 h-4 text-[#A9DFD8]" />
-                      <h2 className="text-sm font-semibold text-white">
+                <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSupervisorProgressOpen((prev) => !prev)}
+                      className="flex items-center gap-2.5 text-left cursor-pointer group flex-1 min-w-0"
+                    >
+                      <UserCheck className="w-4 h-4 text-[#A9DFD8] shrink-0" />
+                      <h2 className="text-sm font-semibold text-white group-hover:text-[#A9DFD8] transition-colors">
                         Avance por Supervisor
                       </h2>
                       <span className="text-xs text-slate-400">
-                        ({supervisorProgress.length})
+                        ({supervisorProgress.length} listas)
                       </span>
-                    </div>
+                      <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/[0.05] text-slate-300 border border-white/[0.08]">
+                        {kpis.completed}/{kpis.total} completadas ({kpis.completionPercent}%)
+                      </span>
+                      <span className="ml-auto inline-flex items-center gap-1 text-xs text-slate-400 group-hover:text-white transition-colors">
+                        {isSupervisorProgressOpen ? (
+                          <>
+                            Contraer <ChevronUp className="w-4 h-4" />
+                          </>
+                        ) : (
+                          <>
+                            Expandir <ChevronDown className="w-4 h-4" />
+                          </>
+                        )}
+                      </span>
+                    </button>
                     {supervisorFilter !== 'todos' && (
                       <button
                         type="button"
-                        onClick={() => setSupervisorFilter('todos')}
-                        className="text-xs text-[#A9DFD8] hover:underline cursor-pointer"
+                        onClick={() => {
+                          setSupervisorFilter('todos');
+                          setPage(1);
+                        }}
+                        className="text-xs text-[#A9DFD8] hover:underline cursor-pointer shrink-0"
                       >
                         Ver todos los supervisores
                       </button>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                    {supervisorProgress.map((sup) => {
-                      const isSelected = supervisorFilter === sup.key;
-                      const isDone = sup.total > 0 && sup.completed === sup.total;
-                      return (
-                        <button
-                          key={sup.key}
-                          type="button"
-                          onClick={() =>
-                            setSupervisorFilter(isSelected ? 'todos' : sup.key)
-                          }
-                          className={`text-left rounded-xl p-3 border transition-all cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#A9DFD8]/10 border-[#A9DFD8]/50 ring-1 ring-[#A9DFD8]/30'
-                              : 'bg-[#171821] border-white/[0.07] hover:border-white/[0.18]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="text-xs font-semibold text-white truncate"
-                              title={sup.label}
-                            >
-                              {sup.label}
-                            </span>
-                            <span
-                              className={`text-xs font-bold shrink-0 ${
-                                isDone ? 'text-emerald-300' : 'text-[#A9DFD8]'
+                  {isSupervisorProgressOpen && (
+                    <div className="px-5 pb-5 pt-1 border-t border-white/[0.06]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-3">
+                        {supervisorProgress.map((sup) => {
+                          const isSelected = supervisorFilter === sup.key;
+                          const isDone = sup.total > 0 && sup.completed === sup.total;
+                          return (
+                            <button
+                              key={sup.key}
+                              type="button"
+                              onClick={() => {
+                                setSupervisorFilter(isSelected ? 'todos' : sup.key);
+                                setPage(1);
+                              }}
+                              className={`text-left rounded-xl p-3 border transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#A9DFD8]/10 border-[#A9DFD8]/50 ring-1 ring-[#A9DFD8]/30'
+                                  : 'bg-[#171821] border-white/[0.07] hover:border-white/[0.18]'
                               }`}
                             >
-                              {sup.completed}/{sup.total}
-                            </span>
-                          </div>
-                          <div className="mt-2 h-1.5 w-full rounded-full bg-[#21222D] overflow-hidden">
-                            <div
-                              className={`h-full rounded-full transition-all duration-300 ${
-                                isDone ? 'bg-emerald-400' : 'bg-[#A9DFD8]'
-                              }`}
-                              style={{ width: `${sup.percent}%` }}
-                            />
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
-                            <span>{sup.percent}% avance</span>
-                            <span className="text-[#A9DFD8]/90">
-                              {isSelected ? 'Filtrado' : 'Filtrar'}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className="text-xs font-semibold text-white truncate"
+                                  title={sup.label}
+                                >
+                                  {sup.label}
+                                </span>
+                                <span
+                                  className={`text-xs font-bold shrink-0 ${
+                                    isDone ? 'text-emerald-300' : 'text-[#A9DFD8]'
+                                  }`}
+                                >
+                                  {sup.completed}/{sup.total}
+                                </span>
+                              </div>
+                              <div className="mt-2 h-1.5 w-full rounded-full bg-[#21222D] overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    isDone ? 'bg-emerald-400' : 'bg-[#A9DFD8]'
+                                  }`}
+                                  style={{ width: `${sup.percent}%` }}
+                                />
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
+                                <span>{sup.percent}% avance</span>
+                                <span className="text-[#A9DFD8]/90">
+                                  {isSelected ? 'Filtrado' : 'Filtrar'}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1319,25 +1388,98 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                 )}
 
                 {/* Controles de búsqueda y filtros */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Buscar por nombre, código o puesto..."
-                      className="w-full bg-[#171821] border border-white/[0.1] rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#A9DFD8]/60"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setSearchQuery(searchDraft.trim());
+                      setPage(1);
+                    }}
+                    className="md:col-span-2 flex items-center gap-1.5"
+                  >
+                    <select
+                      value={searchField}
+                      onChange={(e) => {
+                        setSearchField(
+                          e.target.value as
+                            | 'todos'
+                            | 'id'
+                            | 'nombre'
+                            | 'supervisor'
+                            | 'puesto'
+                            | 'area',
+                        );
+                        setPage(1);
+                      }}
+                      aria-label="Campo de búsqueda"
+                      className="bg-[#171821] border border-white/[0.1] rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#A9DFD8]/60 shrink-0"
+                    >
+                      <option value="todos">Todos</option>
+                      <option value="id">ID</option>
+                      <option value="nombre">Colaborador</option>
+                      <option value="supervisor">Lista / Sup.</option>
+                      <option value="puesto">Puesto</option>
+                      <option value="area">Área</option>
+                    </select>
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSearchDraft(val);
+                          if (!val.trim() && searchQuery) {
+                            setSearchQuery('');
+                            setPage(1);
+                          }
+                        }}
+                        placeholder={
+                          searchField === 'id'
+                            ? 'ID y presiona Enter...'
+                            : searchField === 'nombre'
+                              ? 'Colaborador y Enter...'
+                              : searchField === 'supervisor'
+                                ? 'Supervisor y Enter...'
+                                : searchField === 'puesto'
+                                  ? 'Puesto y Enter...'
+                                  : searchField === 'area'
+                                    ? 'Área y Enter...'
+                                    : 'Buscar y presiona Enter...'
+                        }
+                        className="w-full bg-[#171821] border border-white/[0.1] rounded-xl pl-9 pr-7 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#A9DFD8]/60"
+                      />
+                      {(searchDraft || searchQuery) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchDraft('');
+                            setSearchQuery('');
+                            setPage(1);
+                          }}
+                          title="Limpiar búsqueda"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-sm px-1 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-xl bg-[#A9DFD8]/15 hover:bg-[#A9DFD8]/25 border border-[#A9DFD8]/35 text-[#A9DFD8] text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Buscar
+                    </button>
+                  </form>
 
                   <div className="relative">
                     <Filter className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <select
                       value={statusFilter}
-                      onChange={(e) =>
-                        setStatusFilter(e.target.value as StatusFilter)
-                      }
+                      onChange={(e) => {
+                        setStatusFilter(e.target.value as StatusFilter);
+                        setPage(1);
+                      }}
                       aria-label="Filtrar por estatus"
                       className="w-full bg-[#171821] border border-white/[0.1] rounded-xl pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-[#A9DFD8]/60"
                     >
@@ -1353,11 +1495,14 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                       <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <select
                         value={supervisorFilter}
-                        onChange={(e) => setSupervisorFilter(e.target.value)}
+                        onChange={(e) => {
+                          setSupervisorFilter(e.target.value);
+                          setPage(1);
+                        }}
                         aria-label="Filtrar por supervisor"
                         className="w-full bg-[#171821] border border-white/[0.1] rounded-xl pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-[#A9DFD8]/60"
                       >
-                        <option value="todos">Todos los supervisores</option>
+                        <option value="todos">Selecciona una lista / supervisor</option>
                         {supervisorProgress.map((sup) => (
                           <option key={sup.key} value={sup.key}>
                             {sup.label} ({sup.completed}/{sup.total})
@@ -1372,7 +1517,10 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                       <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <select
                         value={areaFilter}
-                        onChange={(e) => setAreaFilter(e.target.value)}
+                        onChange={(e) => {
+                          setAreaFilter(e.target.value);
+                          setPage(1);
+                        }}
                         aria-label="Filtrar por área"
                         className="w-full bg-[#171821] border border-white/[0.1] rounded-xl pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-[#A9DFD8]/60"
                       >
@@ -1430,6 +1578,48 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                       </button>
                     )}
                   </div>
+                ) : needsSupervisorSelection ? (
+                  <div className="p-10 text-center space-y-4">
+                    <div className="w-12 h-12 rounded-xl bg-[#A9DFD8]/10 border border-[#A9DFD8]/25 flex items-center justify-center text-[#A9DFD8] mx-auto">
+                      <UserCheck className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-semibold text-white">
+                        Selecciona una lista o supervisor para ver evaluaciones
+                      </h3>
+                      <p className="text-sm text-slate-400 max-w-md mx-auto mt-1">
+                        Para evitar saturar la vista ({campaignRecords.length} colaboradores), elige una lista de supervisor, realiza una búsqueda o muestra todos los registros paginados.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                      <select
+                        value={supervisorFilter}
+                        onChange={(e) => {
+                          setSupervisorFilter(e.target.value);
+                          setPage(1);
+                        }}
+                        aria-label="Seleccionar lista de supervisor"
+                        className="bg-[#171821] border border-white/[0.12] rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#A9DFD8]/60"
+                      >
+                        <option value="todos">Elegir lista / supervisor...</option>
+                        {supervisorProgress.map((sup) => (
+                          <option key={sup.key} value={sup.key}>
+                            {sup.label} ({sup.completed}/{sup.total})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAllRecords(true);
+                          setPage(1);
+                        }}
+                        className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border border-white/[0.12] transition-colors cursor-pointer"
+                      >
+                        Mostrar todos ({filteredRecords.length})
+                      </button>
+                    </div>
+                  </div>
                 ) : filteredRecords.length === 0 ? (
                   <div className="p-8 text-center">
                     <p className="text-sm text-slate-400">
@@ -1444,7 +1634,8 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <>
+                    <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-[#171821]/80 border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -1463,7 +1654,7 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/[0.05] text-sm">
-                        {filteredRecords.map((rec) => {
+                        {paginatedRecords.map((rec) => {
                           const isReadOnly =
                             activeCampaign.status === 'cerrada' ||
                             (!isManager && rec.status === 'completada');
@@ -1614,6 +1805,18 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  <PaginationBar
+                    totalItems={filteredRecords.length}
+                    page={page}
+                    pageSize={pageSize}
+                    onPageChange={setPage}
+                    onPageSizeChange={(size) => {
+                      setPageSize(size);
+                      setPage(1);
+                    }}
+                    itemLabel="colaboradores"
+                  />
+                </>
                 )}
               </div>
             </>
