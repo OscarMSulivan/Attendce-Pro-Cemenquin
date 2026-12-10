@@ -934,18 +934,20 @@ export function generateLocalSyncAgentScript(config: {
   agentToken: string;
   devices: Array<{ id: string; name: string; ip: string; port: number; commKey: number }>;
   intervalMinutes?: number;
+  runOnce?: boolean;
 }): string {
   const cleanUrl = config.serverUrl.replace(/\/+$/, '');
   const intervalMin = config.intervalMinutes || 10;
+  const runOnceDefault = Boolean(config.runOnce);
   const fallbackDevicesJson = JSON.stringify(config.devices, null, 2);
 
   return `#!/usr/bin/env node
 /**
- * CemenQtime Sync Agent v2 — Puente automático multi-reloj para ZKTeco en red local (K40 / MB360ID / UA860)
- * - Consulta automáticamente en CemenQtime TODOS los relojes "Agente Red Local" activos en cada ciclo.
- * - Ya NO necesitas volver a descargar ni editar este archivo cuando agregues o cambies checadores en el sistema.
+ * CemenQtime Sync Agent v2 — Puente multi-reloj para ZKTeco en red local (K40 / MB360ID / UA860)
+ * - Consulta automáticamente en CemenQtime TODOS los relojes "Agente Red Local" activos.
+ * - Soporta modo ejecución única (0 tráfico en segundo plano): node cemenqtime-zk-agent.mjs --once
  * Requisitos: Node.js 18+ (sin instalar paquetes externos).
- * Uso: node cemenqtime-zk-agent.mjs
+ * Uso: ${runOnceDefault ? 'node cemenqtime-zk-agent-once.mjs (ejecución única)' : 'node cemenqtime-zk-agent.mjs (o agrega --once para una sola ejecución)'}
  */
 
 import net from 'node:net';
@@ -954,6 +956,7 @@ import dgram from 'node:dgram';
 const SERVER_URL = ${JSON.stringify(cleanUrl)};
 const AGENT_TOKEN = ${JSON.stringify(config.agentToken)};
 const INTERVAL_MINUTES = ${intervalMin};
+const RUN_ONCE = ${runOnceDefault ? 'true' : 'false'} || process.argv.includes('--once') || process.argv.includes('-1');
 const FALLBACK_DEVICES = ${fallbackDevicesJson};
 
 const CMD_CONNECT = 1000;
@@ -1312,7 +1315,19 @@ async function runSyncCycle() {
   }
 }
 
-runSyncCycle();
-setInterval(runSyncCycle, INTERVAL_MINUTES * 60 * 1000);
+if (RUN_ONCE) {
+  runSyncCycle()
+    .then(() => {
+      console.log('✓ Sincronización única finalizada. Cerrando agente.');
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error('✗ Error en sincronización única:', err?.message || err);
+      process.exit(1);
+    });
+} else {
+  runSyncCycle();
+  setInterval(runSyncCycle, INTERVAL_MINUTES * 60 * 1000);
+}
 `;
 }

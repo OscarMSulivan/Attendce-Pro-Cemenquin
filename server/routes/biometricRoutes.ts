@@ -246,7 +246,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     30,
     Number.isFinite(Number(process.env.ADMS_POLL_DELAY_SEC))
       ? Number(process.env.ADMS_POLL_DELAY_SEC)
-      : 120
+      : 300
   );
   const ADMS_POLL_DELAY_REALTIME = Math.max(
     20,
@@ -314,7 +314,13 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const tzOffset = Number.isFinite(Number(dev?.timezoneOffset))
       ? Number(dev?.timezoneOffset)
       : DEFAULT_ADMS_TZ;
-    const pollDelay = isRealtime ? ADMS_POLL_DELAY_REALTIME : ADMS_POLL_DELAY_MANUAL;
+    const customDelay = Number(dev?.pollDelaySec);
+    const pollDelay =
+      Number.isFinite(customDelay) && customDelay >= 30 && customDelay <= 3600
+        ? Math.round(customDelay)
+        : isRealtime
+          ? ADMS_POLL_DELAY_REALTIME
+          : ADMS_POLL_DELAY_MANUAL;
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     // En modo 'manual' (por defecto), Realtime=0, Stamp=9999 y Delay=120s reducen >90% el tráfico
@@ -517,6 +523,16 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
           ? Number(store.devices[idx].timezoneOffset)
           : DEFAULT_ADMS_TZ;
 
+    const parsedDelay = Number(body.pollDelaySec);
+    const pollDelaySec =
+      Number.isFinite(parsedDelay) && parsedDelay >= 30 && parsedDelay <= 3600
+        ? Math.round(parsedDelay)
+        : idx !== -1 && Number.isFinite(Number(store.devices[idx].pollDelaySec))
+          ? Number(store.devices[idx].pollDelaySec)
+          : ADMS_POLL_DELAY_MANUAL;
+
+    const prevDelay = idx !== -1 ? store.devices[idx].pollDelaySec : undefined;
+
     const device: BiometricDevice = {
       ...(idx !== -1 ? store.devices[idx] : {}),
       id,
@@ -525,6 +541,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       model: body.model || 'K40',
       connectionMode: body.connectionMode || 'adms',
       syncMode: body.syncMode === 'realtime' ? 'realtime' : 'manual',
+      pollDelaySec,
       timezoneOffset,
       serialNumber: String(body.serialNumber || '').trim().toUpperCase() || undefined,
       ip: String(body.ip || '').trim() || undefined,
@@ -534,6 +551,10 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       createdAt: idx !== -1 ? store.devices[idx].createdAt : nowIso,
       updatedAt: nowIso,
     };
+
+    if (device.connectionMode === 'adms' && device.serialNumber && prevDelay !== pollDelaySec) {
+      enqueueAdmsCommands(device.serialNumber, [`SET OPTION Delay=${pollDelaySec}`, 'CHECK']);
+    }
 
     if (idx !== -1) {
       store.devices[idx] = device;
@@ -597,7 +618,10 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         });
       }
       const ageSec = Math.max(0, Math.round((Date.now() - new Date(lastSeen).getTime()) / 1000));
-      const online = ageSec <= Math.max(300, ADMS_POLL_DELAY_MANUAL * 2);
+      const devDelay = Number.isFinite(Number(dev.pollDelaySec))
+        ? Number(dev.pollDelaySec)
+        : ADMS_POLL_DELAY_MANUAL;
+      const online = ageSec <= Math.max(300, devDelay * 2);
       const ageLabel =
         ageSec < 60 ? `${ageSec} seg` : ageSec < 3600 ? `${Math.round(ageSec / 60)} min` : `${Math.round(ageSec / 3600)} h`;
       dev.lastSeenAt = lastSeen;
@@ -1030,6 +1054,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         commKey: d.commKey || 0,
       }));
 
+    const runOnce = String(req.query.mode || '').trim().toLowerCase() === 'once';
     const script = generateLocalSyncAgentScript({
       serverUrl,
       agentToken: store.agentToken,
@@ -1046,10 +1071,12 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
               },
             ],
       intervalMinutes: 10,
+      runOnce,
     });
 
+    const filename = runOnce ? 'cemenqtime-zk-agent-once.mjs' : 'cemenqtime-zk-agent.mjs';
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="cemenqtime-zk-agent.mjs"');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.send(script);
   });
 }

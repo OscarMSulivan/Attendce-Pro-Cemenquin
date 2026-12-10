@@ -46,6 +46,15 @@ export const BIOMETRIC_TIMEZONE_OPTIONS: Array<{ offset: number; label: string }
   { offset: -5, label: 'UTC-5 · Sureste (Cancún, Quintana Roo)' },
 ];
 
+export const BIOMETRIC_POLL_DELAY_OPTIONS: Array<{ seconds: number; label: string }> = [
+  { seconds: 60, label: '60s (1 min · respuesta rápida)' },
+  { seconds: 120, label: '120s (2 min · balanceado)' },
+  { seconds: 300, label: '300s (5 min · recomendado, -97% tráfico)' },
+  { seconds: 600, label: '600s (10 min · tráfico mínimo)' },
+  { seconds: 900, label: '900s (15 min · ultra bajo)' },
+  { seconds: 1800, label: '1800s (30 min · ahorro máximo)' },
+];
+
 export interface BiometricDevice {
   id: string;
   name: string;
@@ -54,6 +63,8 @@ export interface BiometricDevice {
   connectionMode: BiometricConnectionMode;
   /** Modo de descarga ADMS: 'manual' (bajo demanda por admin, por defecto) o 'realtime' (automático) */
   syncMode?: BiometricSyncMode;
+  /** Intervalo ADMS Delay en segundos entre consultas /iclock/getrequest (por defecto 300s = 5 min) */
+  pollDelaySec?: number;
   /** Zona horaria del checador en horas respecto a UTC (ej. -6 México Centro) */
   timezoneOffset?: number;
   /** Última fecha/hora leída o reportada del reloj (YYYY-MM-DD HH:MM:SS) */

@@ -26,6 +26,7 @@ import type { EventsDB } from '../../types/attendance';
 import {
   BIOMETRIC_MODEL_OPTIONS,
   BIOMETRIC_MODE_LABELS,
+  BIOMETRIC_POLL_DELAY_OPTIONS,
   BIOMETRIC_TIMEZONE_OPTIONS,
   type BiometricConnectionMode,
   type BiometricDevice,
@@ -94,6 +95,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [port, setPort] = useState('4370');
   const [commKey, setCommKey] = useState('0');
   const [syncMode, setSyncMode] = useState<BiometricSyncMode>('manual');
+  const [pollDelaySec, setPollDelaySec] = useState<number>(300);
   const [timezoneOffset, setTimezoneOffset] = useState<number>(-6);
 
   const fetchStatus = useCallback(async (silent = false) => {
@@ -152,6 +154,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
     setModel('MB360ID');
     setConnectionMode('adms');
     setSyncMode('manual');
+    setPollDelaySec(300);
     setTimezoneOffset(-6);
     setSerialNumber('');
     setIp('');
@@ -167,6 +170,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
     setModel(dev.model || 'K40');
     setConnectionMode(dev.connectionMode || 'adms');
     setSyncMode(dev.syncMode === 'realtime' ? 'realtime' : 'manual');
+    setPollDelaySec(Number.isFinite(Number(dev.pollDelaySec)) ? Number(dev.pollDelaySec) : 300);
     setTimezoneOffset(Number.isFinite(Number(dev.timezoneOffset)) ? Number(dev.timezoneOffset) : -6);
     setSerialNumber(dev.serialNumber || '');
     setIp(dev.ip || '');
@@ -197,6 +201,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
           model,
           connectionMode,
           syncMode,
+          pollDelaySec,
           timezoneOffset,
           serialNumber: serialNumber.trim().toUpperCase() || undefined,
           ip: ip.trim() || undefined,
@@ -552,14 +557,26 @@ location /iclock/ {
               </button>
             </div>
 
-            <a
-              href="/api/biometric/agent-download"
-              download="cemenqtime-zk-agent.mjs"
-              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#171821] text-xs font-extrabold flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Descargar Agente Preconfigurado (.mjs)
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/api/biometric/agent-download?mode=once"
+                download="cemenqtime-zk-agent-once.mjs"
+                className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#0B0F17] text-xs font-extrabold flex items-center gap-1.5"
+                title="Corre una sola vez, sube las checadas de tus relojes LAN y se cierra automáticamente (0 tráfico en segundo plano)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Agente Ejecución Única (.mjs)
+              </a>
+              <a
+                href="/api/biometric/agent-download"
+                download="cemenqtime-zk-agent.mjs"
+                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#171821] text-xs font-extrabold flex items-center gap-1.5"
+                title="Corre en ciclo continuo cada 10 min (también acepta --once por consola)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Agente Continuo (.mjs)
+              </a>
+            </div>
           </div>
 
           {guideTab === 'adms' ? (
@@ -719,20 +736,28 @@ location /iclock/ {
                             {dev.model}
                           </span>
                           {dev.connectionMode === 'adms' && (
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                dev.syncMode === 'realtime'
-                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                              }`}
-                              title={
-                                dev.syncMode === 'realtime'
-                                  ? 'Recibe checadas en vivo automáticamente'
-                                  : 'Descarga manual: solo baja checadas al presionar Descargar checadas'
-                              }
-                            >
-                              {dev.syncMode === 'realtime' ? 'En vivo' : 'Descarga Manual'}
-                            </span>
+                            <>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  dev.syncMode === 'realtime'
+                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                }`}
+                                title={
+                                  dev.syncMode === 'realtime'
+                                    ? 'Recibe checadas en vivo automáticamente'
+                                    : 'Descarga manual: solo baja checadas al presionar Descargar checadas'
+                                }
+                              >
+                                {dev.syncMode === 'realtime' ? 'En vivo' : 'Descarga Manual'}
+                              </span>
+                              <span
+                                className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/[0.05] text-slate-300 border border-white/10"
+                                title="Intervalo ADMS Delay entre consultas del reloj (editable en el botón lápiz)"
+                              >
+                                Delay {dev.pollDelaySec ?? 300}s
+                              </span>
+                            </>
                           )}
                         </div>
                         <h3 className="text-sm font-extrabold text-white truncate">{dev.name}</h3>
@@ -1117,6 +1142,28 @@ location /iclock/ {
                   </select>
                 </div>
               </div>
+
+              {connectionMode === 'adms' && (
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-[#87888C] block mb-1">
+                    Intervalo de Consulta ADMS (Delay)
+                  </label>
+                  <select
+                    value={pollDelaySec}
+                    onChange={e => setPollDelaySec(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/10 text-xs text-white"
+                  >
+                    {BIOMETRIC_POLL_DELAY_OPTIONS.map(opt => (
+                      <option key={opt.seconds} value={opt.seconds}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    A mayor Delay, menor tráfico hacia el servidor. Al guardar se envía la nueva configuración al reloj automáticamente.
+                  </p>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
                 <button
