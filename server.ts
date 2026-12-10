@@ -1296,30 +1296,100 @@ async function startServer() {
   // --- AUTENTICACIÓN DE SESIÓN POR COOKIE HTTP-ONLY FIRMADA (HMAC-SHA256) ---
   const sessionSecret = getOrCreateSessionSecret();
 
+  const SESSION_IDLE_TIMEOUT_MS = Math.max(
+    30_000,
+    (Number.isFinite(Number(process.env.SESSION_IDLE_TIMEOUT_SEC))
+      ? Number(process.env.SESSION_IDLE_TIMEOUT_SEC)
+      : 60) * 1000
+  );
+  // Margen de 15s en servidor para que el reloj del cliente cierre primero de forma limpia
+  const SERVER_IDLE_GRACE_MS = 15_000;
+
+  interface ActiveUserSession {
+    sid: string;
+    ip: string;
+    userAgent: string;
+    startedAt: number;
+    lastActivityAt: number;
+  }
+  const activeUserSessions = new Map<string, ActiveUserSession>();
+
+  function getActiveSessionForUser(userId: string): ActiveUserSession | null {
+    const uid = String(userId || '').trim();
+    const s = activeUserSessions.get(uid);
+    if (!s) return null;
+    if (Date.now() - s.lastActivityAt > SESSION_IDLE_TIMEOUT_MS + SERVER_IDLE_GRACE_MS) {
+      activeUserSessions.delete(uid);
+      return null;
+    }
+    return s;
+  }
+
+  function hasOtherActiveSession(req: express.Request, userId: string): boolean {
+    const active = getActiveSessionForUser(userId);
+    if (!active) return false;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const payload = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
+    // Si el mismo navegador presenta exactamente el mismo sid vigente, no es otro dispositivo
+    if (payload && String(payload.uid) === String(userId) && payload.sid === active.sid) {
+      return false;
+    }
+    return true;
+  }
+
+  function releaseUserSessionFromReq(req: express.Request): Record<string, any> | null {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const payload = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
+    if (!payload) return null;
+    const uid = String(payload.uid);
+    const active = activeUserSessions.get(uid);
+    if (active && (!payload.sid || active.sid === payload.sid)) {
+      activeUserSessions.delete(uid);
+    }
+    const db = readDatabase();
+    const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+    return usersList.find(u => u && String(u.id) === uid) || null;
+  }
+
   function getSessionUser(req: express.Request): Record<string, any> | null {
     const cookies = parseCookieHeader(req.headers.cookie);
     const token = cookies[SESSION_COOKIE_NAME];
     const payload = verifySessionToken(token, sessionSecret);
     if (!payload) return null;
+    const uid = String(payload.uid);
+    const active = getActiveSessionForUser(uid);
+    if (!active || (payload.sid && active.sid !== payload.sid)) {
+      return null;
+    }
+    active.lastActivityAt = Date.now();
     const db = readDatabase();
     const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
-    const matched = usersList.find(u => u && u.active !== false && String(u.id) === String(payload.uid));
+    const matched = usersList.find(u => u && u.active !== false && String(u.id) === uid);
     return matched || null;
   }
 
   function setSessionCookie(req: express.Request, res: express.Response, user: Record<string, any>): void {
+    const uid = String(user.id);
+    const sid = crypto.randomBytes(16).toString('hex');
+    const now = Date.now();
+    activeUserSessions.set(uid, {
+      sid,
+      ip: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 140),
+      startedAt: now,
+      lastActivityAt: now,
+    });
     const token = signSessionToken(
-      { uid: String(user.id), role: String(user.role || 'supervisor'), exp: Date.now() + SESSION_TTL_MS },
+      { uid, role: String(user.role || 'supervisor'), exp: now + SESSION_TTL_MS, sid },
       sessionSecret
     );
     const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
-    const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+    // Sin Max-Age: cookie de sesión de navegador (se elimina al cerrar el navegador)
     const parts = [
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
       'Path=/',
       'HttpOnly',
       'SameSite=Lax',
-      `Max-Age=${maxAgeSec}`,
     ];
     if (isHttps) parts.push('Secure');
     res.setHeader('Set-Cookie', parts.join('; '));
@@ -1677,15 +1747,16 @@ async function startServer() {
 
   // Endpoint para verificar sesión activa vía cookie HttpOnly
   app.get('/api/auth/me', (req, res) => {
+    const idleTimeoutSec = Math.round(SESSION_IDLE_TIMEOUT_MS / 1000);
     const user = getSessionUser(req);
     if (!user) {
-      return res.json({ ok: true, authenticated: false });
+      return res.json({ ok: true, authenticated: false, idleTimeoutSec });
     }
-    return res.json({ ok: true, authenticated: true, user: sanitizeUserForClient(user) });
+    return res.json({ ok: true, authenticated: true, idleTimeoutSec, user: sanitizeUserForClient(user) });
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    const user = getSessionUser(req);
+    const user = releaseUserSessionFromReq(req);
     if (user) {
       recordAudit({
         category: 'auth',
@@ -1801,6 +1872,24 @@ async function startServer() {
         writeDatabase({ users: upgradedUsers });
       }
 
+      // Bloquear sesiones simultáneas: máximo 1 sesión activa por usuario
+      if (hasOtherActiveSession(req, String(matched.id))) {
+        const idleMin = Math.max(1, Math.round(SESSION_IDLE_TIMEOUT_MS / 60000));
+        recordAudit({
+          category: 'auth',
+          action: 'login_blocked_concurrent_session',
+          actorId: String(matched.id),
+          actorName: String(matched.name || matched.username),
+          actorRole: String(matched.role || ''),
+          ip: clientIp,
+          summary: `Bloqueado intento de sesión simultánea para "${matched.name || matched.username}" desde otro equipo/navegador`,
+        });
+        return res.status(409).json({
+          ok: false,
+          error: `Este usuario ya tiene una sesión activa en otro dispositivo o navegador. Cierra la sesión anterior o espera ${idleMin} min de inactividad para volver a iniciar sesión.`,
+        });
+      }
+
       // Si el usuario tiene 2FA activo, requerir código OTP de 6 dígitos antes de emitir cookie de sesión
       if (matched.twoFactorEnabled === true) {
         const method: 'totp' | 'email' =
@@ -1911,6 +2000,13 @@ async function startServer() {
       }
 
       twoFactorLoginChallenges.delete(token);
+      if (hasOtherActiveSession(req, String(matched.id))) {
+        const idleMin = Math.max(1, Math.round(SESSION_IDLE_TIMEOUT_MS / 60000));
+        return res.status(409).json({
+          ok: false,
+          error: `Este usuario ya tiene una sesión activa en otro dispositivo o navegador. Cierra la sesión anterior o espera ${idleMin} min de inactividad.`,
+        });
+      }
       recordAudit({
         category: 'auth',
         action: 'login_2fa_success',

@@ -803,7 +803,11 @@ export class PortalService {
   /**
    * Verifica contra el servidor (/api/auth/me) si la cookie HttpOnly de sesión sigue vigente.
    */
-  static async checkServerSession(): Promise<{ authenticated: boolean; user?: PortalUser } | null> {
+  static async checkServerSession(): Promise<{
+    authenticated: boolean;
+    idleTimeoutSec?: number;
+    user?: PortalUser;
+  } | null> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return null;
     try {
       const res = await fetch('/api/auth/me', { cache: 'no-store' });
@@ -812,6 +816,10 @@ export class PortalService {
       if (!data?.ok) return null;
       return {
         authenticated: Boolean(data.authenticated),
+        idleTimeoutSec:
+          typeof data.idleTimeoutSec === 'number' && data.idleTimeoutSec > 0
+            ? data.idleTimeoutSec
+            : undefined,
         user: data.user ? this.normalizeUserRecord(data.user) : undefined,
       };
     } catch {
@@ -822,7 +830,7 @@ export class PortalService {
   static async logoutFromServer(): Promise<void> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await fetch('/api/auth/logout', { method: 'POST', keepalive: true });
     } catch {
       // ignore network error on logout
     }
@@ -830,14 +838,7 @@ export class PortalService {
 
   static isSessionAuthenticated(): boolean {
     try {
-      const tabSession = sessionStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
-      if (tabSession === 'true') return true;
-      if (tabSession === 'false') return false;
-      const globalSession = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION) === 'true';
-      if (globalSession) {
-        sessionStorage.setItem(STORAGE_KEYS.AUTH_SESSION, 'true');
-      }
-      return globalSession;
+      return sessionStorage.getItem(STORAGE_KEYS.AUTH_SESSION) === 'true';
     } catch {
       return false;
     }
@@ -845,16 +846,16 @@ export class PortalService {
 
   static setSessionAuthenticated(isAuth: boolean, userId?: string): void {
     try {
+      // Limpiar persistencia legada en localStorage para que cerrar la pestaña cierre la sesión
+      localStorage.removeItem(STORAGE_KEYS.AUTH_SESSION);
       if (isAuth) {
         sessionStorage.setItem(STORAGE_KEYS.AUTH_SESSION, 'true');
-        localStorage.setItem(STORAGE_KEYS.AUTH_SESSION, 'true');
         if (userId) {
           this.saveActiveUserId(userId);
         }
       } else {
-        sessionStorage.setItem(STORAGE_KEYS.AUTH_SESSION, 'false');
+        sessionStorage.removeItem(STORAGE_KEYS.AUTH_SESSION);
         sessionStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
-        localStorage.removeItem(STORAGE_KEYS.AUTH_SESSION);
       }
     } catch (e) {
       console.warn('Error saving auth session', e);

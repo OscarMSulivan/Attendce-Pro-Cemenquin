@@ -57,6 +57,7 @@ export interface SessionTokenPayload {
   uid: string;
   role: string;
   exp: number;
+  sid?: string;
 }
 
 export function signSessionToken(payload: SessionTokenPayload, secret: string): string {

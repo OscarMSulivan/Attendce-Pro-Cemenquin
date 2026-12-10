@@ -404,12 +404,30 @@ export default function App() {
   const [disperseSendEmail, setDisperseSendEmail] = useState<boolean>(true);
 
   const [isServerHydrated, setIsServerHydrated] = useState<boolean>(false);
+  const [sessionIdleTimeoutSec, setSessionIdleTimeoutSec] = useState<number>(60);
+  const [idleWarningSec, setIdleWarningSec] = useState<number | null>(null);
+  const [sessionClosedNotice, setSessionClosedNotice] = useState<string | null>(null);
+  const lastIdleActivityRef = useRef<number>(Date.now());
   const hasLocalEmailEditRef = useRef<boolean>(false);
 
-  // Verificar cookie HttpOnly de sesión en el servidor al cargar la aplicación
+  // Verificar cookie HttpOnly de sesión en el servidor al cargar la aplicación.
+  // Si esta pestaña no tiene marca en sessionStorage (pestaña nueva tras cerrar la anterior),
+  // cerramos la sesión del servidor para cumplir cierre al cerrar pestaña + 1 sesión única.
   useEffect(() => {
+    const hasTabSession = PortalService.isSessionAuthenticated();
     PortalService.checkServerSession().then(session => {
       if (!session) return;
+      if (session.idleTimeoutSec) {
+        setSessionIdleTimeoutSec(session.idleTimeoutSec);
+      }
+      if (!hasTabSession) {
+        if (session.authenticated) {
+          void PortalService.logoutFromServer();
+        }
+        PortalService.setSessionAuthenticated(false);
+        setIsAuthenticated(false);
+        return;
+      }
       if (!session.authenticated) {
         PortalService.setSessionAuthenticated(false);
         setIsAuthenticated(false);
@@ -429,6 +447,66 @@ export default function App() {
       }
     });
   }, []);
+
+  // Cierre automático de sesión por inactividad (por defecto 1 minuto sin mover mouse/teclado/scroll)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setIdleWarningSec(null);
+      return;
+    }
+    const timeoutMs = Math.max(30, sessionIdleTimeoutSec) * 1000;
+    lastIdleActivityRef.current = Date.now();
+    let lastServerKeepalive = Date.now();
+    setIdleWarningSec(null);
+
+    const markActivity = () => {
+      const now = Date.now();
+      if (now - lastIdleActivityRef.current > 500) {
+        lastIdleActivityRef.current = now;
+        setIdleWarningSec(null);
+        // Si el usuario está activo y pasaron >40s sin hablar con el servidor, renovar su actividad
+        if (now - lastServerKeepalive >= Math.max(20_000, timeoutMs - 20_000)) {
+          lastServerKeepalive = now;
+          fetch('/api/auth/me', { cache: 'no-store' }).catch(() => {});
+        }
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    events.forEach(ev => window.addEventListener(ev, markActivity, { passive: true }));
+
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - lastIdleActivityRef.current;
+      const remainingSec = Math.ceil((timeoutMs - elapsed) / 1000);
+      if (remainingSec <= 0) {
+        window.clearInterval(timer);
+        setIdleWarningSec(null);
+        void PortalService.logoutFromServer();
+        PortalService.setSessionAuthenticated(false);
+        setIsAuthenticated(false);
+        setIsServerHydrated(false);
+        setSessionClosedNotice(
+          `Tu sesión se cerró automáticamente por inactividad (${Math.round(timeoutMs / 60000)} min).`
+        );
+      } else if (remainingSec <= 15) {
+        setIdleWarningSec(remainingSec);
+      } else {
+        setIdleWarningSec(null);
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach(ev => window.removeEventListener(ev, markActivity));
+      window.clearInterval(timer);
+    };
+  }, [isAuthenticated, sessionIdleTimeoutSec]);
 
   // Hidratar estado completo desde el servidor Express (/api/portal/state) solo cuando hay sesión autenticada
   useEffect(() => {
@@ -5588,13 +5666,30 @@ export default function App() {
   // Si el usuario no ha iniciado sesión, mostrar el Módulo de Login
   if (!isAuthenticated) {
     return (
-      <LoginView
-        users={portalUsers}
-        onLoginSuccess={handleLoginSuccess}
-        onResetUserPassword={handleResetUserPassword}
-        theme={config.theme}
-        onToggleTheme={handleToggleTheme}
-      />
+      <>
+        {sessionClosedNotice && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[92vw] px-4 py-3 rounded-2xl bg-amber-500/20 border border-amber-400/40 backdrop-blur-xl text-amber-100 text-xs font-semibold flex items-center justify-between gap-3 shadow-2xl">
+            <span>⏱ {sessionClosedNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSessionClosedNotice(null)}
+              className="text-amber-200 hover:text-white font-bold cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        <LoginView
+          users={portalUsers}
+          onLoginSuccess={(u) => {
+            setSessionClosedNotice(null);
+            handleLoginSuccess(u);
+          }}
+          onResetUserPassword={handleResetUserPassword}
+          theme={config.theme}
+          onToggleTheme={handleToggleTheme}
+        />
+      </>
     );
   }
 
@@ -5615,6 +5710,11 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[#171821] text-slate-100 flex font-sans transition-colors">
+      {idleWarningSec !== null && (
+        <div className="fixed bottom-4 right-4 z-[95] px-4 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-400/45 backdrop-blur-xl text-amber-100 text-xs font-bold shadow-2xl flex items-center gap-2">
+          <span>⏱ Cierre automático por inactividad en {idleWarningSec}s — mueve el mouse para continuar</span>
+        </div>
+      )}
       {/* Barra Lateral de Navegación Inspirada en el Dashboard */}
       <SidebarNav
         userRole={currentUser.role}
