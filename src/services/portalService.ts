@@ -253,13 +253,35 @@ export class PortalService {
     this.safeSetLocalStorage(STORAGE_KEYS.NOTIFICATIONS, notifications);
   }
 
+  private static pendingSyncPayload: Record<string, unknown> | null = null;
+  private static pendingSyncTimer: number | null = null;
+  private static pageHideHooked = false;
+
+  private static flushPendingSync(useKeepalive = false): void {
+    if (this.pendingSyncTimer !== null) {
+      window.clearTimeout(this.pendingSyncTimer);
+      this.pendingSyncTimer = null;
+    }
+    const payload = this.pendingSyncPayload;
+    this.pendingSyncPayload = null;
+    if (!payload) return;
+    const senderTabId = PushNotificationService.getClientTabId();
+    fetch('/api/portal/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, senderTabId }),
+      keepalive: useKeepalive,
+    }).catch(() => {
+      // Modo offline / localStorage fallback silencioso
+    });
+  }
+
   /**
-   * Sincroniza datos con el servidor Express (/api/portal/sync) cuando está disponible
-   * y transmite cambios en tiempo real entre pestañas y sesiones conectadas.
+   * Sincroniza datos con el servidor Express (/api/portal/sync) agrupando ráfagas
+   * rápidas (450ms) para evitar disparos de firewall/WAF en Hostinger.
    */
   static pushToServer(payload: Record<string, unknown>): void {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
-    const senderTabId = PushNotificationService.getClientTabId();
     PushNotificationService.broadcastLocalEvent({
       type: 'portal_sync',
       timestamp: new Date().toISOString(),
@@ -277,13 +299,30 @@ export class PortalService {
         departmentsCatalog: payload.departmentsCatalog as DepartmentRecord[] | undefined,
       },
     });
-    fetch('/api/portal/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, senderTabId }),
-    }).catch(() => {
-      // Modo offline / localStorage fallback silencioso
-    });
+
+    if (!this.pageHideHooked) {
+      this.pageHideHooked = true;
+      window.addEventListener('pagehide', () => this.flushPendingSync(true));
+    }
+
+    const prev = this.pendingSyncPayload || {};
+    const merged: Record<string, unknown> = { ...prev, ...payload };
+    // Preservar listas de eliminaciones acumuladas durante la ventana de agrupación
+    for (const arrKey of ['deletedUserIds', 'deletedHorarioCodes', 'deletedEmployeeIds'] as const) {
+      const a = Array.isArray(prev[arrKey]) ? (prev[arrKey] as unknown[]) : [];
+      const b = Array.isArray(payload[arrKey]) ? (payload[arrKey] as unknown[]) : [];
+      if (a.length > 0 || b.length > 0) {
+        merged[arrKey] = Array.from(new Set([...a, ...b]));
+      }
+    }
+    this.pendingSyncPayload = merged;
+
+    if (this.pendingSyncTimer !== null) {
+      window.clearTimeout(this.pendingSyncTimer);
+    }
+    this.pendingSyncTimer = window.setTimeout(() => {
+      this.flushPendingSync(false);
+    }, 450);
   }
 
   static loadDeletedUserIds(): string[] {

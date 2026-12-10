@@ -989,12 +989,13 @@ export default function App() {
     [dispersals]
   );
 
-  // Revisión periódica (cada 45s) de alertas automáticas cuando el plazo de liberación está por vencer
+  // Revisión periódica (cada 3 min, pausada si la pestaña está oculta) de alertas por vencimiento
   useEffect(() => {
     if (!isServerHydrated || !hasActiveDispersalWithDeadline) return;
 
     const checkExpiring = () => {
       if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetch('/api/notifications/check-expiring', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1022,7 +1023,7 @@ export default function App() {
     };
 
     checkExpiring();
-    const interval = setInterval(checkExpiring, 45000);
+    const interval = setInterval(checkExpiring, 180000);
     return () => clearInterval(interval);
   }, [isServerHydrated, hasActiveDispersalWithDeadline, showToast]);
 
@@ -1615,8 +1616,9 @@ export default function App() {
     window.addEventListener('keydown', onUserInteract, { passive: true });
 
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       reportUserPresence();
-    }, 30000);
+    }, 60000);
 
     return () => {
       window.removeEventListener('pointerdown', onUserInteract);
