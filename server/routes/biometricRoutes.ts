@@ -41,6 +41,17 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   }
 
   const MAX_STORED_BIOMETRIC_PUNCHES = 50000;
+  let cachedBiometricHub: BiometricHubStore | null = null;
+  let cachedBiometricMtimeMs = 0;
+  const knownAdmsSerials = new Set<string>();
+
+  function refreshKnownSerials(store: BiometricHubStore): void {
+    knownAdmsSerials.clear();
+    for (const d of store.devices) {
+      const sn = d.serialNumber?.trim().toUpperCase();
+      if (sn) knownAdmsSerials.add(sn);
+    }
+  }
 
   function readBiometricHub(): BiometricHubStore {
     ensureDataDir();
@@ -48,10 +59,14 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     for (const filePath of candidates) {
       try {
         if (fs.existsSync(filePath)) {
+          const stat = fs.statSync(filePath);
+          if (cachedBiometricHub && filePath === BIOMETRIC_HUB_FILE && stat.mtimeMs === cachedBiometricMtimeMs) {
+            return cachedBiometricHub;
+          }
           const raw = fs.readFileSync(filePath, 'utf-8');
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
-            return {
+            const loaded: BiometricHubStore = {
               devices: Array.isArray(parsed.devices) ? parsed.devices : [],
               punches: Array.isArray(parsed.punches) ? parsed.punches : [],
               agentToken:
@@ -60,6 +75,10 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
                   : crypto.randomBytes(24).toString('hex'),
               updatedAt: parsed.updatedAt || new Date().toISOString(),
             };
+            cachedBiometricHub = loaded;
+            cachedBiometricMtimeMs = stat.mtimeMs;
+            refreshKnownSerials(loaded);
+            return loaded;
           }
         }
       } catch (err) {
@@ -83,6 +102,13 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const tmp = `${BIOMETRIC_HUB_FILE}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, payload, 'utf-8');
     fs.renameSync(tmp, BIOMETRIC_HUB_FILE);
+    cachedBiometricHub = store;
+    try {
+      cachedBiometricMtimeMs = fs.statSync(BIOMETRIC_HUB_FILE).mtimeMs;
+    } catch {
+      cachedBiometricMtimeMs = Date.now();
+    }
+    refreshKnownSerials(store);
 
     // Espejo asíncrono en respaldo persistente fuera del repo
     try {
@@ -216,10 +242,24 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
 
   // --- PROTOCOLO ZKTECO ADMS / ICLOCK (HTTP directo desde el reloj) ---
   const ADMS_FORWARD_URL = String(process.env.ADMS_FORWARD_URL || '').trim().replace(/\/+$/, '');
+  const ADMS_POLL_DELAY_MANUAL = Math.max(
+    30,
+    Number.isFinite(Number(process.env.ADMS_POLL_DELAY_SEC))
+      ? Number(process.env.ADMS_POLL_DELAY_SEC)
+      : 120
+  );
+  const ADMS_POLL_DELAY_REALTIME = Math.max(
+    20,
+    Math.min(60, ADMS_POLL_DELAY_MANUAL)
+  );
 
   app.use('/iclock', async (req, res, next) => {
     const ip = getClientIp(req);
-    console.log(`[ADMS] ${req.method} ${req.originalUrl} (ip=${ip})`);
+    const isRoutinePoll =
+      req.method === 'GET' && /^\/iclock\/getrequest(\.aspx)?/i.test(req.path);
+    if (!isRoutinePoll) {
+      console.log(`[ADMS] ${req.method} ${req.originalUrl} (ip=${ip})`);
+    }
 
     // Modo puente HTTP -> HTTPS (ej. VPS recibe relojes por IP HTTP:80 y reenvía a portal HTTPS)
     if (ADMS_FORWARD_URL && !req.headers['x-cemenq-adms-forwarded']) {
@@ -238,9 +278,11 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
           signal: AbortSignal.timeout(15_000),
         });
         const upstreamText = await upstream.text();
-        console.log(
-          `[ADMS-BRIDGE] ${req.method} ${req.originalUrl} -> ${upstream.status} (${upstreamText.length}B)`
-        );
+        if (!isRoutinePoll || upstreamText.trim() !== 'OK') {
+          console.log(
+            `[ADMS-BRIDGE] ${req.method} ${req.originalUrl} -> ${upstream.status} (${upstreamText.length}B)`
+          );
+        }
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.setHeader('X-Adms-Bridge', '1');
         return res.status(upstream.status).send(upstreamText);
@@ -272,10 +314,11 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const tzOffset = Number.isFinite(Number(dev?.timezoneOffset))
       ? Number(dev?.timezoneOffset)
       : DEFAULT_ADMS_TZ;
+    const pollDelay = isRealtime ? ADMS_POLL_DELAY_REALTIME : ADMS_POLL_DELAY_MANUAL;
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    // En modo 'manual' (por defecto), Realtime=0 y Stamp=9999 evitan la subida automática en vivo;
-    // las checadas se descargan solo cuando el admin presiona "Descargar checadas" (DATA QUERY ATTLOG).
+    // En modo 'manual' (por defecto), Realtime=0, Stamp=9999 y Delay=120s reducen >90% el tráfico
+    // de /iclock/getrequest hacia el servidor y evitan descargas en vivo no solicitadas.
     return res.send(
       [
         `GET OPTION FROM: ${sn}`,
@@ -285,8 +328,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         'OPERLOGStamp=9999',
         'PhotoStamp=None',
         'ATTPHOTOStamp=None',
-        'ErrorDelay=30',
-        'Delay=15',
+        'ErrorDelay=60',
+        `Delay=${pollDelay}`,
         isRealtime ? 'TransTimes=00:00;14:05' : 'TransTimes=00:00',
         isRealtime ? 'TransInterval=1' : 'TransInterval=9999',
         isRealtime ? 'TransFlag=1111000000' : 'TransFlag=0000000000',
@@ -374,11 +417,17 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     if (sn) {
       admsLastSeenMem.set(sn, new Date().toISOString());
-      const store = readBiometricHub();
-      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-      if (!exists) {
-        touchOrRegisterAdmsDevice(store, sn, 0);
-        writeBiometricHub(store);
+      if (!knownAdmsSerials.has(sn)) {
+        const store = readBiometricHub();
+        const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
+        if (!exists) {
+          const created = touchOrRegisterAdmsDevice(store, sn, 0);
+          created.syncMode = 'manual';
+          created.timezoneOffset = DEFAULT_ADMS_TZ;
+          writeBiometricHub(store);
+        } else {
+          knownAdmsSerials.add(sn);
+        }
       }
       const pending = admsCommandQueue.get(sn);
       if (pending && pending.length > 0) {
@@ -548,7 +597,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         });
       }
       const ageSec = Math.max(0, Math.round((Date.now() - new Date(lastSeen).getTime()) / 1000));
-      const online = ageSec <= 180;
+      const online = ageSec <= Math.max(300, ADMS_POLL_DELAY_MANUAL * 2);
       const ageLabel =
         ageSec < 60 ? `${ageSec} seg` : ageSec < 3600 ? `${Math.round(ageSec / 60)} min` : `${Math.round(ageSec / 3600)} h`;
       dev.lastSeenAt = lastSeen;

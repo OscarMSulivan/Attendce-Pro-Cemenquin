@@ -119,7 +119,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
 
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(() => fetchStatus(true), 15000);
+    const interval = setInterval(() => fetchStatus(true), 60000);
     return () => clearInterval(interval);
   }, [fetchStatus]);
 
