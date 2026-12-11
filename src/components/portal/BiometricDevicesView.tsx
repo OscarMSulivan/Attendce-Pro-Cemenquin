@@ -424,62 +424,53 @@ location /iclock/ {
 
   return (
     <div className="space-y-6">
-      {/* Banner superior */}
-      <div className="ground-inverse rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0B0F17] via-[#111827] to-[#0D131F] border border-slate-800/80 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.35)] relative overflow-hidden text-white">
-        <div className="absolute -right-20 -top-20 w-80 h-80 rounded-full bg-sky-400/15 blur-[100px] pointer-events-none" />
-        <div className="absolute -left-20 -bottom-20 w-80 h-80 rounded-full bg-emerald-400/15 blur-[100px] pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-          <div className="space-y-2 max-w-3xl">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-3 py-1 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5" />
-                CemenQtime Biometric Hub · ZKTeco Directo
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-mono text-slate-300">
-                ADMS Nube · TCP IP Pública · Agente LAN
-              </span>
-            </div>
-
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+      {/* Cabecera compacta de módulo */}
+      <div className="rounded-xl p-5 bg-[#21222D] border border-white/[0.08] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Cpu className="w-4 h-4 text-[#A9DFD8] shrink-0" />
+            <h1 className="text-xl font-bold text-white tracking-tight">
               Centro de Relojes Checadores
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300/85 leading-relaxed">
-              Conecta tus checadores <strong>ZKTeco (K40, MB360ID, UA860)</strong> directamente a CemenQtime sin intermediarios como Tempo Control. Recibe checadas en tiempo real por ADMS, descárgalas por IP pública o usa el Agente ligero para redes locales.
-            </p>
+            <span className="px-2 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[11px] font-mono text-[#87888C]">
+              ZKTeco · ADMS / TCP / LAN
+            </span>
           </div>
+          <p className="text-xs text-[#87888C]">
+            Descarga checadas bajo demanda, verifica zona horaria y envía registros directo a nómina.
+          </p>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleImportToPayroll(false)}
-              disabled={isImportingWeek || (status?.totalPunches || 0) === 0}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0B0F17] text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 shadow-lg"
-            >
-              <Zap className="w-4 h-4" />
-              {isImportingWeek
-                ? 'Cargando a Nómina...'
-                : `Cargar a Nómina (Sem ${currentWeekNumber})`}
-            </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleImportToPayroll(false)}
+            disabled={isImportingWeek || (status?.totalPunches || 0) === 0}
+            className="btn-lift px-4 py-2 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            {isImportingWeek
+              ? 'Cargando...'
+              : `Cargar a Nómina (Sem ${currentWeekNumber})`}
+          </button>
 
-            <button
-              type="button"
-              onClick={openNewModal}
-              className="px-4 py-2.5 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Agregar Checador
-            </button>
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="px-3.5 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#A9DFD8]" />
+            Agregar Checador
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setShowGuide(prev => !prev)}
-              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <HelpCircle className="w-4 h-4 text-sky-300" />
-              {showGuide ? 'Ocultar Guía' : 'Guía ADMS / Agente'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowGuide(prev => !prev)}
+            className="px-3.5 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-slate-300 flex items-center gap-1.5 cursor-pointer"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-[#A9DFD8]" />
+            {showGuide ? 'Ocultar Guía' : 'Guía ADMS / LAN'}
+          </button>
         </div>
       </div>
 

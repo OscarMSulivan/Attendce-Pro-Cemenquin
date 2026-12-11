@@ -707,7 +707,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
       incompleta: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
       sin_checada: 'bg-rose-500/10 text-rose-300/90 border-rose-500/25',
       descanso: 'bg-slate-700/40 text-slate-400 border-slate-600/40',
-      descanso_laborado: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35',
+      descanso_laborado: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
     };
     return (
       <span
@@ -727,23 +727,20 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="ground-inverse rounded-3xl p-6 bg-gradient-to-br from-[#0B0F17] via-[#111827] to-[#0D131F] border border-slate-800/80 shadow-xl text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-3 py-1 rounded-lg bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/30 font-bold text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" />
-              Auditoría Unificada de Checadas
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] font-mono text-slate-300">
-              ZKTeco + WhatsApp Bot + Nómina
+      {/* Cabecera compacta de módulo */}
+      <div className="rounded-xl p-5 bg-[#21222D] border border-white/[0.08] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Clock className="w-4 h-4 text-[#A9DFD8] shrink-0" />
+            <h1 className="text-xl font-bold text-white tracking-tight">
+              Consulta de Asistencias
+            </h1>
+            <span className="px-2 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[11px] font-mono text-[#87888C]">
+              ZKTeco · WhatsApp · Nómina
             </span>
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight">
-            Consulta de Asistencias por Colaborador
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-300/85 max-w-2xl">
-            Busca cualquier número de empleado (ej. <strong>00615</strong>), sube archivos históricos de meses anteriores, revisa checadas día por día y exporta el Kárdex individual o de toda la lista de un supervisor.
+          <p className="text-xs text-[#87888C]">
+            Audita checadas por empleado, carga históricos de meses anteriores y exporta el Kárdex individual o por supervisor.
           </p>
         </div>
 
@@ -767,11 +764,11 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                 type="button"
                 disabled={isUploadingEvents}
                 onClick={() => historicalFileInputRef.current?.click()}
-                className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-extrabold text-amber-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 title="Subir archivo Excel/CSV/TXT de meses anteriores (se fusiona al histórico sin dispersar nómina)"
               >
-                <Upload className="w-3.5 h-3.5" />
-                {isUploadingEvents ? 'Cargando histórico...' : 'Subir Histórico Checadas'}
+                <Upload className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                {isUploadingEvents ? 'Cargando...' : 'Subir Histórico'}
               </button>
             </>
           )}
@@ -782,20 +779,20 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
               onRefreshFieldCheckins?.();
               onShowToast?.('Checadas actualizadas.', 'info');
             }}
-            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-slate-300 flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBio ? 'animate-spin' : ''}`} />
-            Refrescar Datos
+            Refrescar
           </button>
           {filteredEmployees.length > 0 && (
             <button
               type="button"
               disabled={isExportingTeam}
               onClick={handleExportSupervisorTeamExcel}
-              className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-extrabold text-sky-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               title="Exporta un Excel con Resumen + Detalle Diario de todos los colaboradores del supervisor/filtro activo"
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 text-[#A9DFD8]" />
               {isExportingTeam
                 ? 'Generando...'
                 : supervisorFilter
@@ -807,7 +804,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
             <button
               type="button"
               onClick={handleExportSelectedExcel}
-              className="px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              className="btn-lift px-4 py-2 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Kárdex Individual

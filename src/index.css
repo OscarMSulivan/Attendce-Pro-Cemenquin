@@ -307,12 +307,16 @@
     border-color: #CBD5E1 !important;
   }
 
-  /* 3. Bordes arquitectónicos de 1px (excluyendo .ground-inverse) */
+  /* 3. Bordes y fondos translúcidos en Modo Claro (excluyendo .ground-inverse) */
   body.light-mode .border-white\/\[0\.04\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/\[0\.05\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/\[0\.06\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/\[0\.07\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/\[0\.08\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-white\/\[0\.1\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-white\/\[0\.12\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-white\/\[0\.15\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-white\/\[0\.18\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/10:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-white\/15:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-\[\#2C2D3C\]:not(.ground-inverse):not(.ground-inverse *),
@@ -322,7 +326,15 @@
   body.light-mode .border-slate-800\/80:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-slate-700:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-slate-700\/80:not(.ground-inverse):not(.ground-inverse *) {
-    border-color: #E2E8F0 !important;
+    border-color: #CBD5E1 !important;
+  }
+
+  body.light-mode .bg-white\/\[0\.05\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-white\/\[0\.06\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-white\/\[0\.08\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-white\/10:not(.ground-inverse):not(.ground-inverse *) {
+    background-color: #F1F5F9 !important;
+    color: #0F172A !important;
   }
 
   body.light-mode .divide-white\/\[0\.05\]:not(.ground-inverse):not(.ground-inverse *) > :not([hidden]) ~ :not([hidden]),
@@ -356,142 +368,142 @@
     color: #64748B !important;
   }
 
-  /* 5. Semáforo semántico (Esmeralda, Ámbar, Carmesí) */
-  body.light-mode .text-amber-200,
-  body.light-mode .text-amber-300,
-  body.light-mode .text-amber-400,
-  body.light-mode .text-amber-500 {
+  /* 5. Semáforo semántico (excluyendo .ground-inverse para preservar contraste en bloques oscuros) */
+  body.light-mode .text-amber-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-amber-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-amber-400:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-amber-500:not(.ground-inverse):not(.ground-inverse *) {
     color: #92400E !important;
   }
 
-  body.light-mode .bg-amber-500\/10,
-  body.light-mode .bg-amber-500\/15,
-  body.light-mode .bg-amber-500\/20,
-  body.light-mode .bg-amber-950\/20,
-  body.light-mode .bg-amber-950\/30 {
+  body.light-mode .bg-amber-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-amber-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-amber-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-amber-950\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-amber-950\/30:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #FEF3C7 !important;
     color: #78350F !important;
     border-color: #FCD34D !important;
   }
 
-  body.light-mode .text-emerald-200,
-  body.light-mode .text-emerald-300,
-  body.light-mode .text-emerald-400,
-  body.light-mode .text-emerald-500 {
+  body.light-mode .text-emerald-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-emerald-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-emerald-400:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-emerald-500:not(.ground-inverse):not(.ground-inverse *) {
     color: #0F6E56 !important;
   }
 
-  body.light-mode .bg-emerald-500\/10,
-  body.light-mode .bg-emerald-500\/15,
-  body.light-mode .bg-emerald-500\/20,
-  body.light-mode .bg-emerald-950\/20,
-  body.light-mode .bg-emerald-950\/30 {
+  body.light-mode .bg-emerald-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-emerald-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-emerald-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-emerald-950\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-emerald-950\/30:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #E6F4F0 !important;
     color: #0B5643 !important;
     border-color: #A7DCD0 !important;
   }
 
-  body.light-mode .text-blue-200,
-  body.light-mode .text-blue-300,
-  body.light-mode .text-blue-400,
-  body.light-mode .text-blue-500,
-  body.light-mode .text-indigo-200,
-  body.light-mode .text-indigo-300,
-  body.light-mode .text-indigo-400 {
-    color: #1D4ED8 !important;
+  body.light-mode .text-blue-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-blue-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-blue-400:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-blue-500:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-indigo-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-indigo-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-indigo-400:not(.ground-inverse):not(.ground-inverse *) {
+    color: #0F766E !important;
   }
 
-  body.light-mode .bg-blue-500\/10,
-  body.light-mode .bg-blue-500\/15,
-  body.light-mode .bg-blue-500\/20,
-  body.light-mode .bg-blue-950\/25,
-  body.light-mode .bg-indigo-500\/10,
-  body.light-mode .bg-indigo-500\/15 {
-    background-color: #EFF6FF !important;
-    color: #1E3A8A !important;
-    border-color: #BFDBFE !important;
+  body.light-mode .bg-blue-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-blue-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-blue-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-blue-950\/25:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-indigo-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-indigo-500\/15:not(.ground-inverse):not(.ground-inverse *) {
+    background-color: #CCFBF1 !important;
+    color: #0F766E !important;
+    border-color: #99F6E4 !important;
   }
 
-  body.light-mode .text-purple-200,
-  body.light-mode .text-purple-300,
-  body.light-mode .text-purple-400 {
+  body.light-mode .text-purple-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-purple-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-purple-400:not(.ground-inverse):not(.ground-inverse *) {
     color: #0F6E56 !important;
   }
 
-  body.light-mode .bg-purple-500\/10,
-  body.light-mode .bg-purple-500\/15,
-  body.light-mode .bg-purple-500\/20,
-  body.light-mode .bg-purple-950\/20,
-  body.light-mode .bg-purple-950\/25,
-  body.light-mode .bg-purple-950\/40 {
+  body.light-mode .bg-purple-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-purple-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-purple-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-purple-950\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-purple-950\/25:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-purple-950\/40:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #E6F4F0 !important;
     color: #0B5643 !important;
     border-color: #A7DCD0 !important;
   }
 
-  body.light-mode .text-orange-200,
-  body.light-mode .text-orange-300,
-  body.light-mode .text-orange-400 {
+  body.light-mode .text-orange-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-orange-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-orange-400:not(.ground-inverse):not(.ground-inverse *) {
     color: #9A3412 !important;
   }
 
-  body.light-mode .bg-orange-500\/10,
-  body.light-mode .bg-orange-500\/15,
-  body.light-mode .bg-orange-500\/20,
-  body.light-mode .bg-orange-950\/20,
-  body.light-mode .bg-orange-950\/30,
-  body.light-mode .bg-orange-950\/60 {
+  body.light-mode .bg-orange-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-orange-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-orange-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-orange-950\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-orange-950\/30:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-orange-950\/60:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #FFEDD5 !important;
     color: #9A3412 !important;
     border-color: #FDBA74 !important;
   }
 
-  body.light-mode .text-sky-200,
-  body.light-mode .text-sky-300,
-  body.light-mode .text-cyan-200,
-  body.light-mode .text-cyan-300 {
+  body.light-mode .text-sky-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-sky-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-cyan-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-cyan-300:not(.ground-inverse):not(.ground-inverse *) {
     color: #0369A1 !important;
   }
 
-  body.light-mode .bg-sky-500\/10,
-  body.light-mode .bg-sky-500\/15,
-  body.light-mode .bg-sky-500\/20,
-  body.light-mode .bg-cyan-500\/10,
-  body.light-mode .bg-cyan-500\/15,
-  body.light-mode .bg-cyan-500\/20 {
+  body.light-mode .bg-sky-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-sky-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-sky-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-cyan-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-cyan-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-cyan-500\/20:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #E0F2FE !important;
     color: #0369A1 !important;
     border-color: #7DD3FC !important;
   }
 
-  body.light-mode .text-teal-200,
-  body.light-mode .text-teal-300 {
+  body.light-mode .text-teal-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-teal-300:not(.ground-inverse):not(.ground-inverse *) {
     color: #0F766E !important;
   }
 
-  body.light-mode .bg-teal-500\/10,
-  body.light-mode .bg-teal-500\/15,
-  body.light-mode .bg-teal-500\/20 {
+  body.light-mode .bg-teal-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-teal-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-teal-500\/20:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #CCFBF1 !important;
     color: #0F766E !important;
     border-color: #5EEAD4 !important;
   }
 
-  body.light-mode .text-rose-200,
-  body.light-mode .text-rose-300,
-  body.light-mode .text-rose-400 {
+  body.light-mode .text-rose-200:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-rose-300:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .text-rose-400:not(.ground-inverse):not(.ground-inverse *) {
     color: #B91C1C !important;
   }
 
-  body.light-mode .bg-rose-500\/10,
-  body.light-mode .bg-rose-500\/15,
-  body.light-mode .bg-rose-500\/20,
-  body.light-mode .bg-rose-500\/25,
-  body.light-mode .bg-rose-950\/15,
-  body.light-mode .bg-rose-950\/20,
-  body.light-mode .bg-rose-950\/25,
-  body.light-mode .bg-rose-950\/40,
-  body.light-mode .bg-rose-950\/70 {
+  body.light-mode .bg-rose-500\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-500\/25:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-950\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-950\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-950\/25:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-950\/40:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-rose-950\/70:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #FEE2E2 !important;
     color: #991B1B !important;
     border-color: #FCA5A5 !important;
@@ -727,9 +739,9 @@
   --ef-badge-ret-bg: rgba(14, 165, 233, 0.15);
   --ef-badge-ret-text: #7dd3fc;
   --ef-badge-ret-border: rgba(14, 165, 233, 0.35);
-  --ef-badge-perm-bg: rgba(139, 92, 246, 0.16);
-  --ef-badge-perm-text: #c4b5fd;
-  --ef-badge-perm-border: rgba(139, 92, 246, 0.38);
+  --ef-badge-perm-bg: rgba(14, 165, 233, 0.16);
+  --ef-badge-perm-text: #7dd3fc;
+  --ef-badge-perm-border: rgba(14, 165, 233, 0.38);
   --ef-badge-custom-bg: rgba(20, 184, 166, 0.16);
   --ef-badge-custom-text: #5eead4;
   --ef-badge-custom-border: rgba(45, 212, 191, 0.4);
@@ -779,9 +791,9 @@ body.light-mode .eval-futuristic-modal {
   --ef-badge-ret-bg: #e0f2fe;
   --ef-badge-ret-text: #0369a1;
   --ef-badge-ret-border: #7dd3fc;
-  --ef-badge-perm-bg: #ede9fe;
-  --ef-badge-perm-text: #6d28d9;
-  --ef-badge-perm-border: #c4b5fd;
+  --ef-badge-perm-bg: #e0f2fe;
+  --ef-badge-perm-text: #0369a1;
+  --ef-badge-perm-border: #7dd3fc;
   --ef-badge-custom-bg: #ccfbf1;
   --ef-badge-custom-text: #0f766e;
   --ef-badge-custom-border: #5eead4;
@@ -874,10 +886,6 @@ body.light-mode .eval-futuristic-modal {
   color: var(--text-muted);
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
-}
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

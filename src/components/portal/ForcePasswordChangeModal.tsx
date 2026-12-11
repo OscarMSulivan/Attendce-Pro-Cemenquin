@@ -56,7 +56,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
   };
 
   return (
-    <div className="min-h-screen bg-[#07080D] text-slate-100 flex items-center justify-center p-4">
+    <div className="ground-inverse min-h-screen bg-[#07080D] text-slate-100 flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-3xl border border-white/[0.12] bg-[#141722]/95 backdrop-blur-2xl shadow-2xl p-6 sm:p-8 space-y-5">
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 text-[11px] font-bold text-[#A9DFD8]">

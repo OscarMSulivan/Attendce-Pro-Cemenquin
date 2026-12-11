@@ -435,8 +435,8 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
         <div className="bg-slate-900/60 border border-slate-700/80 rounded-2xl p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30">
-                <Settings2 className="w-4 h-4 text-indigo-400" />
+              <div className="p-2 rounded-xl bg-teal-500/15 border border-teal-500/30">
+                <Settings2 className="w-4 h-4 text-teal-400" />
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-100">
@@ -482,7 +482,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                   max="100"
                   value={topeInput}
                   onChange={e => setTopeInput(e.target.value)}
-                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-semibold text-slate-100 focus:outline-none focus:border-indigo-500"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-semibold text-slate-100 focus:outline-none focus:border-teal-500"
                 />
                 <span className="text-xs text-slate-400">% máx. sugerido</span>
               </div>
@@ -495,7 +495,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
               <select
                 value={periodicity}
                 onChange={e => setPeriodicity(e.target.value as SalaryPeriodicity)}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-teal-500"
               >
                 {(Object.keys(SALARY_PERIODICITY_LABELS) as SalaryPeriodicity[]).map(key => (
                   <option key={key} value={key}>
@@ -509,7 +509,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
               <button
                 type="button"
                 onClick={() => handleSaveRhConfig()}
-                className="w-full px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center gap-1.5 transition-colors"
+                className="w-full px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Save className="w-3.5 h-3.5" />
                 Guardar Parámetros
@@ -625,7 +625,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                   onClick={() => setSelectedGerenciaKey(summary.gerenciaKey)}
                   className={`text-left p-3.5 rounded-xl border transition-all ${
                     isSelected
-                      ? 'bg-indigo-500/15 border-indigo-500/60 ring-1 ring-indigo-500/40'
+                      ? 'bg-teal-500/15 border-teal-500/60 ring-1 ring-teal-500/40'
                       : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
                   }`}
                 >
@@ -727,7 +727,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                         type="button"
                         onClick={handleSaveChanges}
                         disabled={isSaving || activeSummary.excedido}
-                        className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white flex items-center gap-1.5 transition-colors disabled:opacity-50"
                       >
                         <Save className="w-3.5 h-3.5" />
                         {isSaving ? 'Guardando...' : 'Guardar Cambios'}
@@ -792,7 +792,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                     </span>
                     <span
                       className={`text-lg font-bold tabular-nums ${
-                        activeSummary.excedido ? 'text-rose-400' : 'text-indigo-400'
+                        activeSummary.excedido ? 'text-rose-400' : 'text-teal-400'
                       }`}
                     >
                       {formatMXN(activeSummary.totalAsignadoPesos)}
@@ -857,7 +857,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                           {activeSummary.porcentajePromedioSugerido.toFixed(2)}%
                         </strong>{' '}
                         → Calibrado:{' '}
-                        <strong className="text-indigo-300">
+                        <strong className="text-teal-300">
                           {activeSummary.porcentajePromedioAsignado.toFixed(2)}%
                         </strong>
                       </span>
@@ -908,7 +908,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                     value={searchTerm}
                     onChange={e => setSearchTerm(e.target.value)}
                     placeholder="Buscar colaborador, ID, puesto o supervisor..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900/70 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900/70 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-500"
                   />
                 </div>
                 <span className="text-xs text-slate-400">
@@ -961,7 +961,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                           <tr
                             key={rec.id}
                             className={`transition-colors hover:bg-slate-800/40 ${
-                              isModified ? 'bg-indigo-500/5' : ''
+                              isModified ? 'bg-teal-500/5' : ''
                             }`}
                           >
                             <td className="py-2.5 px-3">
@@ -1047,9 +1047,9 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                                         handleUpdatePctDraft(rec.id, val);
                                       }
                                     }}
-                                    className={`w-16 px-1.5 py-1 rounded text-center font-bold tabular-nums bg-slate-950 border focus:outline-none focus:border-indigo-500 disabled:opacity-60 ${
+                                    className={`w-16 px-1.5 py-1 rounded text-center font-bold tabular-nums bg-slate-950 border focus:outline-none focus:border-teal-500 disabled:opacity-60 ${
                                       isModified
-                                        ? 'border-indigo-500/70 text-indigo-300'
+                                        ? 'border-teal-500/70 text-teal-300'
                                         : 'border-slate-700 text-slate-100'
                                     }`}
                                   />
@@ -1087,7 +1087,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                                   {Math.abs(deltaPesos) >= 0.01 && (
                                     <div
                                       className={`text-[10px] font-semibold ${
-                                        deltaPesos > 0 ? 'text-indigo-300' : 'text-amber-300'
+                                        deltaPesos > 0 ? 'text-teal-300' : 'text-amber-300'
                                       }`}
                                     >
                                       {deltaPesos > 0 ? '+' : ''}
@@ -1111,7 +1111,7 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                                 value={rec.notaCalibracion || ''}
                                 onChange={e => handleUpdateNotaDraft(rec.id, e.target.value)}
                                 placeholder="Justificación..."
-                                className="w-full px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                                className="w-full px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-teal-500 disabled:opacity-50"
                               />
                             </td>
                           </tr>

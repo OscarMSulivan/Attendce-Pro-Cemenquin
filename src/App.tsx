@@ -5668,7 +5668,7 @@ export default function App() {
     return (
       <>
         {sessionClosedNotice && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[92vw] px-4 py-3 rounded-2xl bg-amber-500/20 border border-amber-400/40 backdrop-blur-xl text-amber-100 text-xs font-semibold flex items-center justify-between gap-3 shadow-2xl">
+          <div className="ground-inverse fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[92vw] px-4 py-3 rounded-xl bg-[#141722]/95 border border-amber-400/50 backdrop-blur-xl text-amber-100 text-xs font-semibold flex items-center justify-between gap-3 shadow-2xl">
             <span>⏱ {sessionClosedNotice}</span>
             <button
               type="button"
@@ -5711,7 +5711,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[#171821] text-slate-100 flex font-sans transition-colors">
       {idleWarningSec !== null && (
-        <div className="fixed bottom-4 right-4 z-[95] px-4 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-400/45 backdrop-blur-xl text-amber-100 text-xs font-bold shadow-2xl flex items-center gap-2">
+        <div className="ground-inverse fixed bottom-4 right-4 z-[95] px-4 py-2.5 rounded-xl bg-[#141722]/95 border border-amber-400/50 backdrop-blur-xl text-amber-100 text-xs font-bold shadow-2xl flex items-center gap-2">
           <span>⏱ Cierre automático por inactividad en {idleWarningSec}s — mueve el mouse para continuar</span>
         </div>
       )}

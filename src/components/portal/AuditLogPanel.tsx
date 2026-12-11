@@ -26,7 +26,7 @@ const CATEGORY_OPTIONS: Array<{ id: string; label: string }> = [
 
 const CATEGORY_BADGE: Record<string, string> = {
   auth: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
-  users: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+  users: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   salaries: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   payroll: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   incidents: 'bg-orange-500/15 text-orange-300 border-orange-500/30',

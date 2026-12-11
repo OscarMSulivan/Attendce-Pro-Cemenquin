@@ -108,29 +108,16 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* 1. HERO BANNER DE BIENVENIDA — DARK STUDIO STAGE (.ground-inverse conserva el alto contraste en Modo Claro y Oscuro) */}
+      {/* 1. CABECERA EJECUTIVA COMPACTA (limpia, sin blobs decorativos) */}
       <motion.div
-        initial={{ opacity: 0, y: 14 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
-        className="ground-inverse rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0B0F17] via-[#111827] to-[#0D131F] border border-slate-800/80 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.35)] relative overflow-hidden text-white"
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-xl p-5 bg-[#21222D] border border-white/[0.08] shadow-sm"
       >
-        {/* Glows atmosféricos */}
-        <div className="absolute -right-20 -top-20 w-80 h-80 rounded-full bg-[#A9DFD8]/15 blur-[100px] pointer-events-none" />
-        <div className="absolute -left-20 -bottom-20 w-80 h-80 rounded-full bg-[#20AEF3]/15 blur-[100px] pointer-events-none" />
-        <div
-          className="absolute inset-0 opacity-[0.035] pointer-events-none"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)',
-            backgroundSize: '32px 32px',
-          }}
-        />
-
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-5 max-w-3xl">
-            {/* Logo corporativo Cemenquin */}
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-[#0B193D] shrink-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-12 h-12 rounded-xl overflow-hidden border border-white/[0.12] bg-[#0B193D] shrink-0">
               <img
                 src={CEMENQUIN_LOGO_URL}
                 alt="Cemenquin"
@@ -138,14 +125,13 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
               />
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="px-3 py-1 rounded-lg bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/30 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3 h-3" />
-                  CemenQtime · Módulo de Recursos Humanos
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-[#171821] border border-white/[0.07] text-xs text-[#87888C] font-mono font-semibold">
-                  Semana {currentWeekNumber} ({selectedWeek.replace('|', ' al ')})
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight truncate">
+                  Hola, {currentUser.name}
+                </h1>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[11px] text-[#87888C] font-mono font-semibold">
+                  Sem {currentWeekNumber} · {selectedWeek.replace('|', ' al ')}
                 </span>
                 {activeDispersal && (
                   <DispersalCountdownTimer
@@ -156,70 +142,66 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
                 )}
               </div>
 
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Hola, <span className="text-[#A9DFD8]">{currentUser.name}</span>
-              </h1>
-
-              <p className="text-xs sm:text-sm text-[#87888C] leading-relaxed">
+              <p className="text-xs text-[#87888C] leading-relaxed max-w-2xl">
                 {isSupervisor ? (
                   <>
-                    Tienes asignada la lista de nómina:{' '}
+                    Lista asignada:{' '}
                     <strong className="text-white font-mono">
                       {assignedSupervisorList || currentUser.supervisorName || 'Tu Área'}
                     </strong>
-                    . Revisa tus checadas, autoriza tiempos extras y valida tus días laborales para liberar a Recursos Humanos.
+                    . Revisa checadas, autoriza horas extras y libera tu nómina semanal.
                   </>
                 ) : isRH ? (
                   <>
-                    Panel central del Módulo de Recursos Humanos. Coordina la carga de archivos biométricos, monitorea el semáforo de liberación de supervisores y gestiona incidencias.
+                    Panel de Recursos Humanos · Control biométrico, dispersión semanal e incidencias.
                   </>
                 ) : (
                   <>
-                    Administrador General de CemenQtime. Tienes control de accesos por módulos, gestión de credenciales, configuración de turnos y supervisión global de asistencia.
+                    Administración de CemenQtime · Control de accesos, checadores y supervisión de nómina.
                   </>
                 )}
               </p>
             </div>
           </div>
 
-          {/* Estado de Acción Rápida */}
-          <div className="shrink-0 flex flex-col gap-2.5">
+          {/* 1 Acción Primaria + Secundarias Sobrias */}
+          <div className="shrink-0 flex flex-wrap items-center gap-2">
             {isSupervisor && !userHasModuleAccess(currentUser, 'nomina') ? (
               supervisorTotalPendingTasks > 0 ? (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('trabajar_listas')}
-                  className="px-5 py-3.5 rounded-2xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-rose-500/20 flex items-center gap-2 cursor-pointer transition-all"
+                  className="btn-lift px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
                 >
-                  <AlertTriangle className="w-4 h-4 animate-bounce" />
-                  <span>Tienes {supervisorTotalPendingTasks} tarea(s) pendiente(s)</span>
-                  <ArrowRight className="w-4 h-4 ml-1" />
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>{supervisorTotalPendingTasks} tarea(s) pendiente(s)</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               ) : isPayrollReleased ? (
-                <div className="px-5 py-3.5 rounded-2xl bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/30 font-bold text-xs flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#A9DFD8]" />
-                  <span>Tu nómina de la Semana {currentWeekNumber} ya está liberada</span>
+                <div className="px-4 py-2.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Nómina Sem {currentWeekNumber} liberada</span>
                 </div>
               ) : (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('trabajar_listas')}
-                  className="px-5 py-3.5 rounded-2xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-extrabold text-xs uppercase tracking-wider shadow-[0_8px_24px_rgba(169,223,216,0.2)] flex items-center gap-2 cursor-pointer transition-all"
+                  className="btn-lift px-4 py-2.5 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-bold text-xs flex items-center gap-2 cursor-pointer"
                 >
                   <FileCheck className="w-4 h-4" />
-                  <span>Trabajar / Liberar Mi Lista</span>
-                  <ArrowRight className="w-4 h-4 ml-1" />
+                  <span>Trabajar / Liberar Lista</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )
             ) : (
-              <div className="flex flex-wrap items-center gap-2.5">
+              <>
                 {userHasModuleAccess(currentUser, 'nomina') && (
                   <button
                     type="button"
                     onClick={() => onNavigateTab('nomina')}
-                    className="px-4 py-3 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-extrabold text-xs flex items-center gap-2 shadow-[0_8px_20px_rgba(169,223,216,0.18)] cursor-pointer transition-all"
+                    className="btn-lift px-4 py-2.5 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-bold text-xs flex items-center gap-2 cursor-pointer"
                   >
-                    <Send className="w-4 h-4" />
+                    <Send className="w-3.5 h-3.5" />
                     <span>Dispersión de Nómina</span>
                   </button>
                 )}
@@ -227,9 +209,9 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigateTab('trabajar_listas')}
-                    className="px-4 py-3 rounded-xl bg-[#20AEF3] hover:bg-[#1a9ad9] text-[#171821] font-extrabold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
+                    className="px-3.5 py-2.5 rounded-lg bg-[#171821] hover:bg-[#2B2B36] text-slate-200 border border-white/[0.1] font-semibold text-xs flex items-center gap-2 cursor-pointer"
                   >
-                    <FileCheck className="w-4 h-4" />
+                    <FileCheck className="w-3.5 h-3.5 text-[#A9DFD8]" />
                     <span>Trabajar Listas</span>
                   </button>
                 )}
@@ -237,13 +219,13 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigateTab('semaforo')}
-                    className="px-4 py-3 rounded-xl bg-[#171821] hover:bg-[#2B2B36] text-[#A9DFD8] border border-white/[0.08] font-bold text-xs flex items-center gap-2 cursor-pointer transition-all"
+                    className="px-3.5 py-2.5 rounded-lg bg-[#171821] hover:bg-[#2B2B36] text-slate-200 border border-white/[0.1] font-semibold text-xs flex items-center gap-2 cursor-pointer"
                   >
-                    <Activity className="w-4 h-4" />
-                    <span>Semáforo ({pendingReleasesCount} pendientes)</span>
+                    <Activity className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                    <span>Semáforo ({pendingReleasesCount})</span>
                   </button>
                 )}
-              </div>
+              </>
             )}
           </div>
         </div>

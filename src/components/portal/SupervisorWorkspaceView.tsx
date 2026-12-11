@@ -543,14 +543,14 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
     <div className="space-y-6 animate-fade-up">
       {/* Banner Animado de Notificación de Dispersión (Sistema + Correo Electrónico Empresarial) */}
       {activeListNotification && (
-        <div className="p-4 rounded-2xl bg-indigo-50/90 dark:bg-[#21222D] border-2 border-indigo-200 dark:border-indigo-500/40 shadow-md dark:shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-scale-in">
+        <div className="p-4 rounded-2xl bg-teal-50/90 dark:bg-[#21222D] border-2 border-teal-200 dark:border-teal-500/40 shadow-md dark:shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-scale-in">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300 shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-teal-100 dark:bg-teal-500/20 border border-teal-300 dark:border-teal-500/30 flex items-center justify-center text-teal-700 dark:text-teal-300 shrink-0">
               <Bell className="w-5 h-5 animate-bounce" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-500/30">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-500/30">
                   Nueva Notificación en Sistema
                 </span>
                 {activeListNotification.emailEnviado && (
@@ -571,7 +571,7 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
             <button
               type="button"
               onClick={() => onMarkNotificationRead(activeListNotification.id)}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0 cursor-pointer transition-all self-end sm:self-center shadow-sm"
+              className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shrink-0 cursor-pointer transition-all self-end sm:self-center shadow-sm"
             >
               Entendido ✓
             </button>
@@ -799,7 +799,7 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
             </div>
           ) : !isDispersedToSupervisor ? (
             <div className="p-8 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl text-center max-w-2xl mx-auto my-4">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 mx-auto mb-3">
+              <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-center text-teal-400 mx-auto mb-3">
                 <Send className="w-6 h-6" />
               </div>
               <h2 className="text-base font-bold text-slate-100">
@@ -807,7 +807,7 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
               </h2>
               <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                 El área de Nóminas / Recursos Humanos aún no ha dispersado las listas de asistencia de esta semana.
-                Una vez que Nóminas cargue los archivos, genere su reporte interno y presione el botón <strong className="text-indigo-300">Dispersar</strong>, podrás trabajar tu lista aquí mismo en el sistema, generar formatos de checada/permiso y liberarla.
+                Una vez que Nóminas cargue los archivos, genere su reporte interno y presione el botón <strong className="text-teal-300">Dispersar</strong>, podrás trabajar tu lista aquí mismo en el sistema, generar formatos de checada/permiso y liberarla.
               </p>
             </div>
           ) : (
