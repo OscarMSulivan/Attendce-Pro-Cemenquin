@@ -14,15 +14,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   ArrowRight,
-  Upload,
   FileCheck,
   Send,
-  Zap,
-  Sparkles,
-  TrendingUp,
   Award,
   Building2,
   Cpu,
+  Calendar,
+  MessageCircle,
 } from 'lucide-react';
 import {
   PortalUser,
@@ -33,9 +31,6 @@ import {
 import { DispersalCountdownTimer } from './DispersalCountdownTimer';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 
-const CEMENQUIN_LOGO_URL =
-  '/assets/aistudio/623410255_1517285780403715_965041871524205859_n_cf013194.jpg';
-
 interface WelcomeDashboardProps {
   currentUser: PortalUser;
   selectedWeek: string;
@@ -44,7 +39,6 @@ interface WelcomeDashboardProps {
   hasEmployees: boolean;
   hasEvents: boolean;
   onNavigateTab: (tab: string) => void;
-  // Métricas del supervisor o RH
   pendingIncidentsCount: number;
   pendingReleasesCount: number;
   isPayrollReleased?: boolean;
@@ -79,7 +73,8 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
   horasLimiteLiberacion = 24,
 }) => {
   const isSupervisor = currentUser.role === 'supervisor';
-  const isRH = currentUser.role === 'rh';
+  const isSupervisorOnly = isSupervisor && !userHasModuleAccess(currentUser, 'nomina');
+  const firstName = (currentUser.name || 'Usuario').split(/\s+/)[0];
 
   getUserAllowedModules(currentUser);
 
@@ -102,845 +97,578 @@ export const WelcomeDashboard: React.FC<WelcomeDashboardProps> = ({
         (isSupervisor &&
           assignedSupervisorList &&
           activeDispersal.supervisoresCancelados?.some(
-            (s) => s.trim().toUpperCase() === assignedSupervisorList.trim().toUpperCase()
+            s => s.trim().toUpperCase() === assignedSupervisorList.trim().toUpperCase()
           )))
   );
 
+  // Construir lista accionable de pendientes reales (sin cajas anidadas)
+  const priorityTasks = React.useMemo(() => {
+    const rows: Array<{
+      id: string;
+      level: 'danger' | 'warn' | 'ok';
+      title: string;
+      desc: string;
+      cta: string;
+      tab: string;
+    }> = [];
+
+    if (isSupervisorOnly) {
+      if (supervisorBlockingNoFormatCount > 0) {
+        rows.push({
+          id: 'sup-formats',
+          level: 'danger',
+          title: `${supervisorBlockingNoFormatCount} formato(s) de permiso/incidencia por adjuntar`,
+          desc: 'Requerido antes de poder liberar tu lista semanal a Recursos Humanos.',
+          cta: 'Adjuntar →',
+          tab: 'trabajar_listas',
+        });
+      }
+      if (supervisorPendingOvertimeCount > 0) {
+        rows.push({
+          id: 'sup-ot',
+          level: 'warn',
+          title: `${supervisorPendingOvertimeCount} jornada(s) con tiempo extra por autorizar`,
+          desc: 'Confirma SÍ o NO para incluir o descartar las horas extras en pago.',
+          cta: 'Autorizar →',
+          tab: 'trabajar_listas',
+        });
+      }
+      if (supervisorPendingMissingPunchCount > 0) {
+        rows.push({
+          id: 'sup-missing',
+          level: 'warn',
+          title: `${supervisorPendingMissingPunchCount} checada(s) incompleta(s) o falta(s) por revisar`,
+          desc: 'Justifica o corrige los registros antes del cierre de semana.',
+          cta: 'Revisar →',
+          tab: 'trabajar_listas',
+        });
+      }
+      if (rows.length === 0) {
+        rows.push({
+          id: 'sup-ok',
+          level: 'ok',
+          title: isPayrollReleased
+            ? `Lista de Semana ${currentWeekNumber} liberada correctamente`
+            : 'Sin pendientes bloqueantes en tu lista',
+          desc: isPayrollReleased
+            ? 'Recursos Humanos ya recibió tu lista validada.'
+            : 'Tu lista está lista para revisión final y liberación.',
+          cta: 'Ver lista →',
+          tab: 'trabajar_listas',
+        });
+      }
+    } else {
+      if (!hasEmployees || !hasEvents) {
+        rows.push({
+          id: 'rh-files',
+          level: 'warn',
+          title: !hasEmployees
+            ? 'Falta cargar el padrón de empleados'
+            : 'Sin checadas cargadas para la semana activa',
+          desc: !hasEmployees
+            ? 'Sube el Excel del padrón para sincronizar nombres, listas y turnos.'
+            : 'Descarga los relojes ZKTeco o sube el archivo de checadas para calcular la nómina.',
+          cta: !hasEmployees ? 'Ir a Padrón →' : 'Ir a Dispersión →',
+          tab: !hasEmployees ? 'empleados' : 'nomina',
+        });
+      }
+      if (pendingReleasesCount > 0 && userHasModuleAccess(currentUser, 'semaforo')) {
+        rows.push({
+          id: 'rh-releases',
+          level: 'warn',
+          title: `${pendingReleasesCount} lista(s) de supervisor aún sin liberar`,
+          desc: `Monitorea el avance de Semana ${currentWeekNumber} y envía recordatorios si vence el plazo.`,
+          cta: 'Abrir Semáforo →',
+          tab: 'semaforo',
+        });
+      }
+      if (pendingIncidentsCount > 0 && userHasModuleAccess(currentUser, 'incidencias')) {
+        rows.push({
+          id: 'rh-incidents',
+          level: 'danger',
+          title: `${pendingIncidentsCount} solicitud(es) de incidencia esperando dictamen`,
+          desc: 'Aprueba o rechaza antes de exportar el layout final a CONTPAQi.',
+          cta: 'Dictaminar →',
+          tab: 'incidencias',
+        });
+      }
+      if (rows.length === 0) {
+        rows.push({
+          id: 'rh-all-good',
+          level: 'ok',
+          title: `Semana ${currentWeekNumber} al corriente (${reportesCount} colaboradores)`,
+          desc: 'Padrón, checadas e incidencias en orden. Listo para auditoría o exportación CONTPAQi.',
+          cta: 'Exportar CONTPAQi →',
+          tab: userHasModuleAccess(currentUser, 'contpaqi') ? 'contpaqi' : 'nomina',
+        });
+      }
+    }
+
+    return rows;
+  }, [
+    isSupervisorOnly,
+    supervisorBlockingNoFormatCount,
+    supervisorPendingOvertimeCount,
+    supervisorPendingMissingPunchCount,
+    isPayrollReleased,
+    currentWeekNumber,
+    hasEmployees,
+    hasEvents,
+    pendingReleasesCount,
+    pendingIncidentsCount,
+    reportesCount,
+    currentUser,
+  ]);
+
+  // Accesos frecuentes compactos (reemplaza el muro de 10 tarjetas gigantes)
+  const quickShortcuts = [
+    {
+      id: 'nomina',
+      label: 'Dispersión de Nómina',
+      icon: Send,
+      show: userHasModuleAccess(currentUser, 'nomina'),
+    },
+    {
+      id: 'trabajar_listas',
+      label: 'Trabajar Listas',
+      icon: FileCheck,
+      show: userHasModuleAccess(currentUser, 'trabajar_listas'),
+    },
+    {
+      id: 'consulta_asistencias',
+      label: 'Consulta Asistencias',
+      icon: Calendar,
+      show:
+        userHasModuleAccess(currentUser, 'consulta_asistencias') ||
+        userHasModuleAccess(currentUser, 'nomina'),
+    },
+    {
+      id: 'checadores',
+      label: 'Relojes Checadores',
+      icon: Cpu,
+      show:
+        userHasModuleAccess(currentUser, 'checadores') ||
+        userHasModuleAccess(currentUser, 'nomina'),
+    },
+    {
+      id: 'checador_whatsapp',
+      label: 'Checador WhatsApp',
+      icon: MessageCircle,
+      show: currentUser.role === 'admin' || currentUser.role === 'rh',
+    },
+    {
+      id: 'empleados',
+      label: 'Empleados y Listas',
+      icon: Users,
+      show:
+        userHasModuleAccess(currentUser, 'empleados') ||
+        userHasModuleAccess(currentUser, 'nomina'),
+    },
+    {
+      id: 'contpaqi',
+      label: 'Exportar CONTPAQi',
+      icon: FileSpreadsheet,
+      show: userHasModuleAccess(currentUser, 'contpaqi'),
+    },
+    {
+      id: 'evaluaciones',
+      label: 'Evaluaciones Anuales',
+      icon: Award,
+      show:
+        userHasModuleAccess(currentUser, 'evaluaciones') ||
+        userHasModuleAccess(currentUser, 'evaluaciones_admin') ||
+        userHasModuleAccess(currentUser, 'calibracion'),
+    },
+    {
+      id: 'departamentos',
+      label: 'Departamentos',
+      icon: Building2,
+      show: userHasModuleAccess(currentUser, 'departamentos'),
+    },
+  ].filter(s => s.show);
+
+  const step1Done = hasEmployees;
+  const step2Done = hasEvents && reportesCount > 0;
+  const step3Done = isSupervisorOnly
+    ? isPayrollReleased
+    : pendingReleasesCount === 0 && reportesCount > 0;
+  const completedSteps = (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0);
+
   return (
-    <div className="space-y-6">
-      {/* 1. CABECERA EJECUTIVA COMPACTA (limpia, sin blobs decorativos) */}
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-        className="rounded-xl p-5 bg-[#21222D] border border-white/[0.08] shadow-sm"
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="w-12 h-12 rounded-xl overflow-hidden border border-white/[0.12] bg-[#0B193D] shrink-0">
-              <img
-                src={CEMENQUIN_LOGO_URL}
-                alt="Cemenquin"
-                className="w-full h-full object-cover"
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+      className="max-w-[1220px] mx-auto space-y-5"
+    >
+      {/* 1. CABECERA LIMPIA (sin caja pesada ni blobs) */}
+      <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 pt-1">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-bold text-white tracking-tight">
+              Hola, {firstName}
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#21222D] border border-white/[0.08] text-[11px] text-[#87888C] font-mono font-semibold">
+              Semana {currentWeekNumber} · {selectedWeek.replace('|', ' al ')}
+            </span>
+            {activeDispersal && (
+              <DispersalCountdownTimer
+                limiteLiberacion={effectiveLimiteLiberacion}
+                isReleased={isSupervisorOnly ? isPayrollReleased : false}
+                isCancelled={isCancelledForUser}
               />
-            </div>
-
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight truncate">
-                  Hola, {currentUser.name}
-                </h1>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[11px] text-[#87888C] font-mono font-semibold">
-                  Sem {currentWeekNumber} · {selectedWeek.replace('|', ' al ')}
-                </span>
-                {activeDispersal && (
-                  <DispersalCountdownTimer
-                    limiteLiberacion={effectiveLimiteLiberacion}
-                    isReleased={isSupervisor ? isPayrollReleased : false}
-                    isCancelled={isCancelledForUser}
-                  />
-                )}
-              </div>
-
-              <p className="text-xs text-[#87888C] leading-relaxed max-w-2xl">
-                {isSupervisor ? (
-                  <>
-                    Lista asignada:{' '}
-                    <strong className="text-white font-mono">
-                      {assignedSupervisorList || currentUser.supervisorName || 'Tu Área'}
-                    </strong>
-                    . Revisa checadas, autoriza horas extras y libera tu nómina semanal.
-                  </>
-                ) : isRH ? (
-                  <>
-                    Panel de Recursos Humanos · Control biométrico, dispersión semanal e incidencias.
-                  </>
-                ) : (
-                  <>
-                    Administración de CemenQtime · Control de accesos, checadores y supervisión de nómina.
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
-
-          {/* 1 Acción Primaria + Secundarias Sobrias */}
-          <div className="shrink-0 flex flex-wrap items-center gap-2">
-            {isSupervisor && !userHasModuleAccess(currentUser, 'nomina') ? (
-              supervisorTotalPendingTasks > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('trabajar_listas')}
-                  className="btn-lift px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
-                >
-                  <AlertTriangle className="w-4 h-4" />
-                  <span>{supervisorTotalPendingTasks} tarea(s) pendiente(s)</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              ) : isPayrollReleased ? (
-                <div className="px-4 py-2.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold text-xs flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Nómina Sem {currentWeekNumber} liberada</span>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('trabajar_listas')}
-                  className="btn-lift px-4 py-2.5 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-bold text-xs flex items-center gap-2 cursor-pointer"
-                >
-                  <FileCheck className="w-4 h-4" />
-                  <span>Trabajar / Liberar Lista</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              )
-            ) : (
-              <>
-                {userHasModuleAccess(currentUser, 'nomina') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('nomina')}
-                    className="btn-lift px-4 py-2.5 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-bold text-xs flex items-center gap-2 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Dispersión de Nómina</span>
-                  </button>
-                )}
-                {userHasModuleAccess(currentUser, 'trabajar_listas') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('trabajar_listas')}
-                    className="px-3.5 py-2.5 rounded-lg bg-[#171821] hover:bg-[#2B2B36] text-slate-200 border border-white/[0.1] font-semibold text-xs flex items-center gap-2 cursor-pointer"
-                  >
-                    <FileCheck className="w-3.5 h-3.5 text-[#A9DFD8]" />
-                    <span>Trabajar Listas</span>
-                  </button>
-                )}
-                {userHasModuleAccess(currentUser, 'semaforo') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('semaforo')}
-                    className="px-3.5 py-2.5 rounded-lg bg-[#171821] hover:bg-[#2B2B36] text-slate-200 border border-white/[0.1] font-semibold text-xs flex items-center gap-2 cursor-pointer"
-                  >
-                    <Activity className="w-3.5 h-3.5 text-[#A9DFD8]" />
-                    <span>Semáforo ({pendingReleasesCount})</span>
-                  </button>
-                )}
-              </>
             )}
           </div>
-        </div>
-      </motion.div>
-
-      {/* 1.5. TIRA EJECUTIVA DE KPIs CON CONTADORES ANIMADOS */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.36, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
-        className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
-      >
-        {/* KPI 1: Colaboradores en cálculo */}
-        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#A9DFD8]/30 transition-colors">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
-              En Cálculo (Sem. {currentWeekNumber})
-            </span>
-            <span className="w-7 h-7 rounded-lg bg-[#A9DFD8]/12 text-[#A9DFD8] flex items-center justify-center">
-              <Users className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <AnimatedNumber value={reportesCount} className="text-2xl font-extrabold text-white" />
-            <span className="text-[11px] text-[#87888C]">colaboradores</span>
-          </div>
-          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#A9DFD8] to-emerald-400 transition-all duration-700"
-              style={{ width: `${hasEmployees && hasEvents ? 100 : hasEmployees ? 50 : 12}%` }}
-            />
-          </div>
+          <p className="text-xs sm:text-sm text-[#87888C]">
+            {isSupervisorOnly
+              ? supervisorTotalPendingTasks > 0
+                ? `Tu lista ${assignedSupervisorList || ''} tiene ${supervisorTotalPendingTasks} pendiente(s) antes de liberar.`
+                : isPayrollReleased
+                  ? `Tu lista de Semana ${currentWeekNumber} ya fue liberada a Recursos Humanos.`
+                  : `Tu lista ${assignedSupervisorList || ''} está lista para revisión semanal.`
+              : pendingReleasesCount > 0 || pendingIncidentsCount > 0
+                ? `Tienes ${pendingReleasesCount} lista(s) por liberar y ${pendingIncidentsCount} incidencia(s) abiertas.`
+                : `Operación semanal al corriente · ${reportesCount} colaboradores en cálculo.`}
+          </p>
         </div>
 
-        {/* KPI 2: Semáforo / Pendientes */}
-        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#FEB95A]/30 transition-colors">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
-              {isSupervisor ? 'Tareas Pendientes' : 'Listas por Liberar'}
-            </span>
-            <span className="w-7 h-7 rounded-lg bg-[#FEB95A]/12 text-[#FEB95A] flex items-center justify-center">
-              <Activity className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <AnimatedNumber
-              value={isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount}
-              className={`text-2xl font-extrabold ${
-                (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) > 0
-                  ? 'text-[#FEB95A]'
-                  : 'text-emerald-400'
-              }`}
-            />
-            <span className="text-[11px] text-[#87888C]">
-              {(isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) === 0 ? 'al corriente' : 'pendientes'}
-            </span>
-          </div>
-          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-700 ${
-                (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) > 0
-                  ? 'bg-[#FEB95A]'
-                  : 'bg-emerald-400'
-              }`}
-              style={{
-                width: `${
-                  (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) === 0
-                    ? 100
-                    : Math.max(18, 100 - Math.min(80, (isSupervisor ? supervisorTotalPendingTasks : pendingReleasesCount) * 12))
-                }%`,
-              }}
-            />
-          </div>
-        </div>
-
-        {/* KPI 3: Incidencias por dictaminar */}
-        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-[#20AEF3]/30 transition-colors">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
-              Incidencias Abiertas
-            </span>
-            <span className="w-7 h-7 rounded-lg bg-[#20AEF3]/12 text-[#20AEF3] flex items-center justify-center">
-              <FileText className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <AnimatedNumber
-              value={pendingIncidentsCount}
-              className={`text-2xl font-extrabold ${pendingIncidentsCount > 0 ? 'text-[#20AEF3]' : 'text-emerald-400'}`}
-            />
-            <span className="text-[11px] text-[#87888C]">solicitudes</span>
-          </div>
-          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-700 ${
-                pendingIncidentsCount > 0 ? 'bg-[#20AEF3]' : 'bg-emerald-400'
-              }`}
-              style={{ width: `${pendingIncidentsCount === 0 ? 100 : Math.min(92, 25 + pendingIncidentsCount * 10)}%` }}
-            />
-          </div>
-        </div>
-
-        {/* KPI 4: Avance semanal */}
-        <div className="rounded-2xl bg-[#21222D] border border-white/[0.07] p-4 flex flex-col justify-between gap-2 hover:border-emerald-400/30 transition-colors">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#87888C]">
-              Preparación Semanal
-            </span>
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Vivo
-            </span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <AnimatedNumber
-              value={
-                (hasEmployees ? 35 : 0) +
-                (hasEvents ? 35 : 0) +
-                ((isSupervisor ? isPayrollReleased : pendingReleasesCount === 0 && reportesCount > 0) ? 30 : 0)
-              }
-              suffix="%"
-              className="text-2xl font-extrabold text-white"
-            />
-            <span className="text-[11px] text-[#87888C]">completado</span>
-          </div>
-          <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-[#A9DFD8] transition-all duration-700"
-              style={{
-                width: `${
-                  (hasEmployees ? 35 : 0) +
-                  (hasEvents ? 35 : 0) +
-                  ((isSupervisor ? isPayrollReleased : pendingReleasesCount === 0 && reportesCount > 0) ? 30 : 0)
-                }%`,
-              }}
-            />
-          </div>
-        </div>
-      </motion.div>
-
-      {/* 2. PANEL BENTO DE ACCIONES PRIORITARIAS — ENTRADA ESCALONADA */}
-      <motion.div
-        initial={{ opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
-        className="p-6 rounded-2xl bg-[#21222D] border border-white/[0.07] space-y-4 shadow-xl"
-      >
-        <div className="flex items-center justify-between border-b border-white/[0.06] pb-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-[#FEB95A]/15 border border-[#FEB95A]/30 flex items-center justify-center text-[#FEB95A]">
-              <Zap className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-extrabold text-white">
-                Resumen Operativo y Pendientes Prioritarios
-              </h2>
-              <p className="text-[11px] text-[#87888C]">
-                Estado en tiempo real de tus tareas en la Semana {currentWeekNumber}
-              </p>
-            </div>
-          </div>
-          <span className="text-[10px] text-[#A9DFD8] bg-[#A9DFD8]/10 border border-[#A9DFD8]/25 px-2.5 py-1 rounded-md font-mono font-bold uppercase tracking-wider">
-            En Tiempo Real
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Tarjeta 1: Tareas del supervisor o Estado de la semana */}
-          {isSupervisor && !userHasModuleAccess(currentUser, 'nomina') ? (
-            <div
-              className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
-                supervisorPendingOvertimeCount > 0
-                  ? 'bg-[#171821] border-[#FEB95A]/40 shadow-[0_0_25px_rgba(254,185,90,0.06)]'
-                  : 'bg-[#171821] border-white/[0.06]'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] uppercase font-bold text-[#FEB95A] flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" /> Tiempos Extras
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-[#FEB95A]">
-                    {supervisorPendingOvertimeCount} pend.
-                  </span>
-                </div>
-                <h4 className="text-sm font-extrabold text-white">
-                  {supervisorPendingOvertimeCount > 0
-                    ? `${supervisorPendingOvertimeCount} jornada(s) con horas extras por autorizar`
-                    : '✓ Todos los tiempos extras validados'}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  {supervisorPendingOvertimeCount > 0
-                    ? 'Confirma con SÍ o NO si autorizas el tiempo extra detectado para su pago.'
-                    : 'No tienes horas extras pendientes de validación en esta semana.'}
-                </p>
-              </div>
-              {supervisorPendingOvertimeCount > 0 && (
+        {/* 1 Acción Primaria + 1 Secundaria */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isSupervisorOnly ? (
+            <>
+              {userHasModuleAccess(currentUser, 'incidencias') && (
                 <button
                   type="button"
-                  onClick={() => onNavigateTab('trabajar_listas')}
-                  className="mt-4 px-3.5 py-2 rounded-xl bg-[#FEB95A] hover:bg-[#fca939] text-[#171821] font-extrabold text-xs self-start cursor-pointer transition-colors"
+                  onClick={() => onNavigateTab('incidencias')}
+                  className="px-3.5 py-2 rounded-lg bg-[#21222D] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-slate-200 cursor-pointer"
                 >
-                  Autorizar Tiempos Extras
+                  Mis Solicitudes
                 </button>
               )}
-            </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('trabajar_listas')}
+                className={`btn-lift px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  supervisorTotalPendingTasks > 0
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821]'
+                }`}
+              >
+                {supervisorTotalPendingTasks > 0 ? (
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                ) : (
+                  <FileCheck className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isPayrollReleased ? 'Ver Mi Lista' : 'Trabajar Mi Lista'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </>
           ) : (
-            <div
-              className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
-                !hasEmployees || !hasEvents
-                  ? 'bg-[#171821] border-[#FEB95A]/40'
-                  : 'bg-[#171821] border-white/[0.06]'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] uppercase font-bold text-[#FEB95A] flex items-center gap-1.5">
-                    <Upload className="w-3.5 h-3.5" /> Carga y Dispersión de Nómina
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-[#FEB95A]">
-                    {reportesCount} emp.
-                  </span>
-                </div>
-                <h4 className="text-sm font-extrabold text-white">
-                  {!hasEmployees || !hasEvents
-                    ? 'Faltan archivos para procesar la semana'
-                    : `✓ Archivos cargados (${reportesCount} empleados en cálculo)`}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  {!hasEmployees
-                    ? 'Sube el archivo Excel de empleados para sincronizar nombres y turnos.'
-                    : !hasEvents
-                    ? 'Sube el archivo de checadas biométricas de la semana.'
-                    : 'La base de datos de asistencia está activa y lista para dispersar.'}
-                </p>
-              </div>
-              {(!hasEmployees || !hasEvents) && (
+            <>
+              {userHasModuleAccess(currentUser, 'semaforo') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('semaforo')}
+                  className="px-3.5 py-2 rounded-lg bg-[#21222D] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Activity className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                  <span>Ver Semáforo</span>
+                </button>
+              )}
+              {userHasModuleAccess(currentUser, 'nomina') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('nomina')}
-                  className="mt-4 px-3.5 py-2 rounded-xl bg-[#FEB95A] hover:bg-[#fca939] text-[#171821] font-extrabold text-xs self-start cursor-pointer transition-colors"
+                  className="btn-lift px-4 py-2 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
-                  Ir a Dispersión de Nómina
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Dispersar Nómina</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
-            </div>
+            </>
           )}
+        </div>
+      </header>
 
-          {/* Tarjeta 2: Checadas incompletas o Semáforo */}
-          {isSupervisor && !userHasModuleAccess(currentUser, 'semaforo') ? (
-            <div
-              className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
-                supervisorPendingMissingPunchCount > 0 || supervisorBlockingNoFormatCount > 0
-                  ? 'bg-[#171821] border-rose-500/40'
-                  : 'bg-[#171821] border-white/[0.06]'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] uppercase font-bold text-rose-400 flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5" /> Checadas y Formatos
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-rose-400">
-                    {supervisorPendingMissingPunchCount}
-                  </span>
-                </div>
-                <h4 className="text-sm font-extrabold text-white">
-                  {supervisorPendingMissingPunchCount > 0 || supervisorBlockingNoFormatCount > 0
-                    ? `${supervisorPendingMissingPunchCount} checada(s) faltantes o sin respaldo`
-                    : '✓ Asistencias y checadas al 100%'}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  {supervisorPendingMissingPunchCount > 0
-                    ? 'Agrega la hora de entrada/salida faltante o confirma falta/permiso.'
-                    : 'Todas las jornadas de tu equipo tienen entrada y salida válidas.'}
-                </p>
-              </div>
-              {(supervisorPendingMissingPunchCount > 0 || supervisorBlockingNoFormatCount > 0) && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('trabajar_listas')}
-                  className="mt-4 px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs self-start cursor-pointer transition-colors"
-                >
-                  Resolver Checadas Faltantes
-                </button>
-              )}
-            </div>
-          ) : (
-            <div
-              className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
-                pendingReleasesCount > 0
-                  ? 'bg-[#171821] border-[#A9DFD8]/40'
-                  : 'bg-[#171821] border-white/[0.06]'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] uppercase font-bold text-[#A9DFD8] flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5" /> Semáforo de Liberación
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-[#A9DFD8]">
-                    {pendingReleasesCount} pend.
-                  </span>
-                </div>
-                <h4 className="text-sm font-extrabold text-white">
-                  {pendingReleasesCount > 0
-                    ? `${pendingReleasesCount} lista(s) pendientes de liberación`
-                    : '✓ Todas las listas de supervisores liberadas'}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Supervisa el estatus de entrega de cada supervisor y notifícales por correo o sistema.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('semaforo')}
-                className="mt-4 px-3.5 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] font-extrabold text-xs self-start cursor-pointer transition-colors"
-              >
-                Ver Semáforo de Nóminas
-              </button>
-            </div>
-          )}
-
-          {/* Tarjeta 3: Incidencias y Permisos */}
+      {/* 2. TIRA DE 4 MÉTRICAS TIPOGRÁFICAS LIMPIAS (sin barritas decorativas falsas) */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigateTab(isSupervisorOnly ? 'trabajar_listas' : 'empleados')}
+          className="text-left rounded-xl bg-[#21222D] border border-white/[0.08] hover:border-[#A9DFD8]/50 p-4 transition-all card-lift cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#87888C]">
+            <span>Colaboradores</span>
+            <span className="font-mono text-[10px]">SEM {currentWeekNumber}</span>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <AnimatedNumber
+              value={reportesCount}
+              className="text-2xl font-bold text-white font-mono tabular-nums"
+            />
+          </div>
           <div
-            className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
-              pendingIncidentsCount > 0
-                ? 'bg-[#171821] border-[#20AEF3]/40'
-                : 'bg-[#171821] border-white/[0.06]'
+            className={`mt-1 text-[11px] font-medium ${
+              hasEmployees && hasEvents ? 'text-emerald-400' : 'text-amber-300'
             }`}
           >
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] uppercase font-bold text-[#20AEF3] flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5" /> Solicitudes e Incidencias
-                </span>
-                <span className="font-mono text-xs font-extrabold text-[#20AEF3]">
-                  {pendingIncidentsCount}
-                </span>
+            {hasEmployees && hasEvents
+              ? 'Padrón y checadas listos'
+              : !hasEmployees
+                ? 'Falta cargar padrón'
+                : 'Falta cargar checadas'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab(isSupervisorOnly ? 'trabajar_listas' : 'semaforo')}
+          className="text-left rounded-xl bg-[#21222D] border border-white/[0.08] hover:border-[#A9DFD8]/50 p-4 transition-all card-lift cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#87888C]">
+            <span>{isSupervisorOnly ? 'Pendientes en Lista' : 'Listas por Liberar'}</span>
+            <Activity className="w-3.5 h-3.5 text-[#87888C]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <AnimatedNumber
+              value={isSupervisorOnly ? supervisorTotalPendingTasks : pendingReleasesCount}
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                (isSupervisorOnly ? supervisorTotalPendingTasks : pendingReleasesCount) > 0
+                  ? 'text-amber-300'
+                  : 'text-emerald-400'
+              }`}
+            />
+          </div>
+          <div className="mt-1 text-[11px] text-[#87888C]">
+            {(isSupervisorOnly ? supervisorTotalPendingTasks : pendingReleasesCount) === 0
+              ? 'Todo al corriente'
+              : 'Requiere seguimiento'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('incidencias')}
+          className="text-left rounded-xl bg-[#21222D] border border-white/[0.08] hover:border-[#A9DFD8]/50 p-4 transition-all card-lift cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#87888C]">
+            <span>Incidencias Abiertas</span>
+            <FileText className="w-3.5 h-3.5 text-[#87888C]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <AnimatedNumber
+              value={pendingIncidentsCount}
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                pendingIncidentsCount > 0 ? 'text-sky-300' : 'text-emerald-400'
+              }`}
+            />
+          </div>
+          <div className="mt-1 text-[11px] text-[#87888C]">
+            {pendingIncidentsCount === 0 ? 'Bandeja limpia' : 'Solicitudes por dictaminar'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            onNavigateTab(
+              userHasModuleAccess(currentUser, 'checadores')
+                ? 'checadores'
+                : 'consulta_asistencias'
+            )
+          }
+          className="text-left rounded-xl bg-[#21222D] border border-white/[0.08] hover:border-[#A9DFD8]/50 p-4 transition-all card-lift cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#87888C]">
+            <span>Cierre Semanal</span>
+            <Clock className="w-3.5 h-3.5 text-[#87888C]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold text-white font-mono tabular-nums">
+              {completedSteps}/3
+            </span>
+            <span className="text-xs text-[#87888C]">pasos</span>
+          </div>
+          <div
+            className={`mt-1 text-[11px] font-medium ${
+              completedSteps === 3 ? 'text-emerald-400' : 'text-[#87888C]'
+            }`}
+          >
+            {completedSteps === 3 ? 'Semana lista para cierre' : 'En proceso semanal'}
+          </div>
+        </button>
+      </section>
+
+      {/* 3. WORKSPACE ASIMÉTRICO 68% / 32% */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Columna Izquierda: Pendientes Prioritarios + Accesos Frecuentes */}
+        <div className="lg:col-span-8 space-y-4">
+          <div className="rounded-xl bg-[#21222D] border border-white/[0.08] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white">Pendientes prioritarios</h2>
+                <p className="text-[11px] text-[#87888C]">
+                  Solo las acciones que requieren atención en Semana {currentWeekNumber}
+                </p>
               </div>
-              <h4 className="text-sm font-extrabold text-white">
-                {pendingIncidentsCount > 0
-                  ? `${pendingIncidentsCount} solicitud(es) de permiso por dictaminar`
-                  : '✓ Sin solicitudes pendientes'}
-              </h4>
-              <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                {isSupervisor
-                  ? 'Permisos sin goce y checadas con 1 omisión se aprueban directo; las demás pasan a RH.'
-                  : 'Dictamina solicitudes, cambios de horario y formatos firmados de los supervisores.'}
-              </p>
+              <span className="px-2 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[10px] font-mono font-semibold text-[#87888C]">
+                {priorityTasks.length} {priorityTasks.length === 1 ? 'elemento' : 'elementos'}
+              </span>
             </div>
-            {userHasModuleAccess(currentUser, 'incidencias') && (
-              <button
-                type="button"
-                onClick={() => onNavigateTab('incidencias')}
-                className="mt-4 px-3.5 py-2 rounded-xl bg-[#20AEF3] hover:bg-[#1a9ad9] text-[#171821] font-extrabold text-xs self-start cursor-pointer transition-colors"
+
+            <div className="divide-y divide-white/[0.06]">
+              {priorityTasks.map(task => (
+                <div
+                  key={task.id}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#171821]/60 transition-colors"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${
+                        task.level === 'danger'
+                          ? 'bg-rose-500'
+                          : task.level === 'warn'
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-[13px] font-semibold text-white">
+                        {task.title}
+                      </div>
+                      <div className="text-[11.5px] text-[#87888C] mt-0.5">{task.desc}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab(task.tab)}
+                    className="px-3 py-1.5 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-white/[0.1] text-xs font-semibold text-white whitespace-nowrap self-start sm:self-center shrink-0 cursor-pointer"
+                  >
+                    {task.cta}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Accesos frecuentes compactos */}
+          {quickShortcuts.length > 0 && (
+            <div className="rounded-xl bg-[#21222D] border border-white/[0.08] overflow-hidden">
+              <div className="px-5 py-3 border-b border-white/[0.06] flex items-center justify-between">
+                <h2 className="text-xs font-bold text-white">Accesos frecuentes</h2>
+                <span className="text-[11px] text-[#87888C]">Atajos rápidos de tu perfil</span>
+              </div>
+              <div className="p-4 flex flex-wrap gap-2">
+                {quickShortcuts.map(item => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onNavigateTab(item.id)}
+                      className="px-3 py-2 rounded-lg bg-[#171821] hover:bg-[#A9DFD8]/15 border border-white/[0.08] hover:border-[#A9DFD8]/40 text-xs font-semibold text-slate-200 hover:text-[#A9DFD8] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Icon className="w-3.5 h-3.5 text-[#A9DFD8]" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Columna Derecha: Checklist de Cierre Semanal */}
+        <div className="lg:col-span-4 rounded-xl bg-[#21222D] border border-white/[0.08] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-white">Cierre Semana {currentWeekNumber}</h2>
+              <p className="text-[11px] text-[#87888C]">Flujo operativo</p>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[10px] font-mono font-semibold text-[#87888C]">
+              {completedSteps} / 3
+            </span>
+          </div>
+
+          <div className="p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <span
+                className={`w-6 h-6 rounded-md text-[11px] font-bold flex items-center justify-center shrink-0 border ${
+                  step1Done
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                }`}
               >
-                Abrir Bandeja de Incidencias
-              </button>
-            )}
+                {step1Done ? <CheckCircle2 className="w-3.5 h-3.5" /> : '1'}
+              </span>
+              <div>
+                <div className="text-xs font-semibold text-white">Padrón y horarios</div>
+                <div className="text-[11px] text-[#87888C] mt-0.5">
+                  {step1Done
+                    ? 'Colaboradores y turnos sincronizados.'
+                    : 'Pendiente cargar catálogo de empleados.'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <span
+                className={`w-6 h-6 rounded-md text-[11px] font-bold flex items-center justify-center shrink-0 border ${
+                  step2Done
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : step1Done
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-[#171821] text-[#87888C] border-white/[0.08]'
+                }`}
+              >
+                {step2Done ? <CheckCircle2 className="w-3.5 h-3.5" /> : '2'}
+              </span>
+              <div>
+                <div className="text-xs font-semibold text-white">Checadas y dispersión</div>
+                <div className="text-[11px] text-[#87888C] mt-0.5">
+                  {step2Done
+                    ? `${reportesCount} colaboradores en cálculo semanal.`
+                    : 'Descarga checadores o carga archivo de checadas.'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <span
+                className={`w-6 h-6 rounded-md text-[11px] font-bold flex items-center justify-center shrink-0 border ${
+                  step3Done
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : step2Done
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-[#171821] text-[#87888C] border-white/[0.08]'
+                }`}
+              >
+                {step3Done ? <CheckCircle2 className="w-3.5 h-3.5" /> : '3'}
+              </span>
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  {isSupervisorOnly ? 'Liberación de tu lista' : 'Liberación y CONTPAQi'}
+                </div>
+                <div className="text-[11px] text-[#87888C] mt-0.5">
+                  {step3Done
+                    ? 'Listo para exportación final de nómina.'
+                    : isSupervisorOnly
+                      ? `${supervisorTotalPendingTasks} pendiente(s) por validar.`
+                      : `${pendingReleasesCount} lista(s) aún pendientes de liberar.`}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mx-5 mb-5 px-3 py-2.5 rounded-lg bg-[#171821] border border-white/[0.08] flex items-center justify-between text-[11px]">
+            <span className="text-[#87888C]">Sincronización</span>
+            <span className="font-mono font-bold text-emerald-400">● En vivo · SSE</span>
           </div>
         </div>
-      </motion.div>
-
-      {/* 3. SELECCIÓN DE MÓDULOS HABILITADOS — BENTO GRID INTERACTIVO */}
-      <motion.div
-        initial={{ opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.42, delay: 0.16, ease: [0.22, 1, 0.36, 1] }}
-        className="space-y-3.5"
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#87888C] flex items-center gap-2">
-            <TrendingUp className="w-3.5 h-3.5 text-[#A9DFD8]" />
-            <span>Módulos Habilitados para tu Perfil</span>
-          </h3>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Módulo 1A: Dispersión y Cálculo de Nómina */}
-          {userHasModuleAccess(currentUser, 'nomina') && (
-            <div
-              onClick={() => onNavigateTab('nomina')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#20AEF3]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#20AEF3]/15 border border-[#20AEF3]/30 flex items-center justify-center text-[#20AEF3] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Send className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#20AEF3] transition-colors">
-                  Dispersión de Nómina
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Carga archivos biométricos, genera el cálculo semanal global y dispersa las listas a los supervisores.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#20AEF3] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Dispersión</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 1B: Trabajar Listas Asignadas */}
-          {userHasModuleAccess(currentUser, 'trabajar_listas') && (
-            <div
-              onClick={() => onNavigateTab('trabajar_listas')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <FileCheck className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Trabajar Listas
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Revisa checadas, justifica faltas, autoriza tiempos extras y libera la lista asignada ({assignedSupervisorList || 'Tus listas'}).
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Trabajar Lista(s)</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 1C: Padrón de Empleados y Listas (Multi-Empresa) */}
-          {(userHasModuleAccess(currentUser, 'empleados') || userHasModuleAccess(currentUser, 'nomina')) && (
-            <div
-              onClick={() => onNavigateTab('empleados')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Users className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Empleados y Listas
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Consulta qué lista tiene asignada cada colaborador, gestiona múltiples empresas y reasigna listas de forma permanente.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Ver Padrón y Listas</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 2: Semáforo */}
-          {userHasModuleAccess(currentUser, 'semaforo') && (
-            <div
-              onClick={() => onNavigateTab('semaforo')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Activity className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Semáforo de Nóminas
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Monitoreo de liberación semanal, estatus en tiempo real y notificación por correo y sistema.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Ver Semáforo</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 3: Bandeja de Incidencias */}
-          {userHasModuleAccess(currentUser, 'incidencias') && (
-            <div
-              onClick={() => onNavigateTab('incidencias')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#FEB95A]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#FEB95A]/15 border border-[#FEB95A]/30 flex items-center justify-center text-[#FEB95A] mb-3.5 group-hover:scale-105 transition-transform">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#FEB95A] transition-colors">
-                  {isSupervisor ? 'Mis Solicitudes de Permiso' : 'Bandeja de Incidencias'}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  {isSupervisor
-                    ? 'Genera solicitudes de permiso, cambios de horario o vacaciones y da seguimiento.'
-                    : 'Dictamina solicitudes, cambios de horario y autoriza formatos firmados.'}
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#FEB95A] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Incidencias</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo: Evaluaciones Anuales / Calibración Salarial */}
-          {(userHasModuleAccess(currentUser, 'evaluaciones') ||
-            userHasModuleAccess(currentUser, 'evaluaciones_admin') ||
-            userHasModuleAccess(currentUser, 'calibracion')) && (
-            <div
-              onClick={() => onNavigateTab('evaluaciones')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Award className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  {!userHasModuleAccess(currentUser, 'evaluaciones') &&
-                  !userHasModuleAccess(currentUser, 'evaluaciones_admin') &&
-                  userHasModuleAccess(currentUser, 'calibracion')
-                    ? 'Calibración Salarial'
-                    : 'Evaluaciones Anuales'}
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  {userHasModuleAccess(currentUser, 'evaluaciones_admin')
-                    ? 'Gestiona campañas anuales, equivalencias de incidencias (/20), calibración salarial por gerencia y exporta PDF/Excel.'
-                    : userHasModuleAccess(currentUser, 'calibracion') &&
-                        !userHasModuleAccess(currentUser, 'evaluaciones')
-                      ? 'Ajusta los porcentajes de incremento salarial de tus gerencias asignadas dentro de la bolsa autorizada.'
-                      : 'Evalúa las 10 competencias de tu equipo asignado y descarga el formato oficial PDF.'}
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>
-                  {!userHasModuleAccess(currentUser, 'evaluaciones') &&
-                  !userHasModuleAccess(currentUser, 'evaluaciones_admin') &&
-                  userHasModuleAccess(currentUser, 'calibracion')
-                    ? 'Abrir Calibración'
-                    : 'Abrir Evaluaciones'}
-                </span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo: Catálogo de Departamentos y Gerencias */}
-          {(userHasModuleAccess(currentUser, 'departamentos') ||
-            userHasModuleAccess(currentUser, 'empleados')) && (
-            <div
-              onClick={() => onNavigateTab('departamentos')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-emerald-400/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 mb-3.5 group-hover:scale-105 transition-transform">
-                  <Building2 className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-emerald-300 transition-colors">
-                  Departamentos y Gerencias
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Concentrado de departamentos de la empresa y a qué Gerente de Área responde cada uno.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-emerald-300 mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Catálogo</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo: Centro de Relojes Checadores ZKTeco */}
-          {(userHasModuleAccess(currentUser, 'checadores') ||
-            userHasModuleAccess(currentUser, 'nomina')) && (
-            <div
-              onClick={() => onNavigateTab('checadores')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-sky-400/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-300 mb-3.5 group-hover:scale-105 transition-transform">
-                  <Cpu className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-sky-300 transition-colors">
-                  Relojes Checadores (ZKTeco)
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Conecta tus checadores ZKTeco por ADMS, IP pública o Agente LAN y carga las checadas directo a nómina.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-sky-300 mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Checadores</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo: Consulta de Asistencias (ZKTeco + WhatsApp + Horario) */}
-          {(userHasModuleAccess(currentUser, 'consulta_asistencias') ||
-            userHasModuleAccess(currentUser, 'nomina') ||
-            userHasModuleAccess(currentUser, 'empleados')) && (
-            <div
-              onClick={() => onNavigateTab('consulta_asistencias')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Consulta de Asistencias
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Busca cualquier colaborador, revisa sus checadas día por día (ZKTeco y WhatsApp) y valida contra su horario programado.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Consultar Asistencias</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 4: Exportación Layout */}
-          {userHasModuleAccess(currentUser, 'contpaqi') && (
-            <div
-              onClick={() => onNavigateTab('contpaqi')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#A9DFD8]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#A9DFD8]/15 border border-[#A9DFD8]/30 flex items-center justify-center text-[#A9DFD8] mb-3.5 group-hover:scale-105 transition-transform">
-                  <FileSpreadsheet className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#A9DFD8] transition-colors">
-                  Exportación de Nómina
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Generación de layout Excel con claves de incidencias (FINJ, RET, 1HE, 2HE) y cálculo de descuentos.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#A9DFD8] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Abrir Exportación</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 5: Tiempo Límite de Liberación */}
-          {userHasModuleAccess(currentUser, 'tiempo_limite') && (
-            <div
-              onClick={() => onNavigateTab('usuarios')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#FEB95A]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#FEB95A]/15 border border-[#FEB95A]/30 flex items-center justify-center text-[#FEB95A] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#FEB95A] transition-colors">
-                  Tiempo Límite de Liberación
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Define las horas permitidas ({horasLimiteLiberacion}h actuales) para que los supervisores trabajen y liberen su lista.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#FEB95A] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Configurar Plazo</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 6: Servidor y Credenciales SMTP */}
-          {userHasModuleAccess(currentUser, 'smtp_correo') && (
-            <div
-              onClick={() => onNavigateTab('usuarios')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#20AEF3]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#20AEF3]/15 border border-[#20AEF3]/30 flex items-center justify-center text-[#20AEF3] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Send className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#20AEF3] transition-colors">
-                  Credenciales Correo SMTP
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Configura servidor, puerto, usuario y clave de aplicación para el envío automático de correos.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#20AEF3] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Configurar SMTP</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-
-          {/* Módulo 7: Usuarios y Listas */}
-          {userHasModuleAccess(currentUser, 'usuarios') && (
-            <div
-              onClick={() => onNavigateTab('usuarios')}
-              className="p-5 rounded-2xl bg-[#21222D] border border-white/[0.07] hover:border-[#20AEF3]/50 transition-all cursor-pointer group shadow-lg flex flex-col justify-between card-lift"
-            >
-              <div>
-                <div className="w-11 h-11 rounded-xl bg-[#20AEF3]/15 border border-[#20AEF3]/30 flex items-center justify-center text-[#20AEF3] mb-3.5 group-hover:scale-105 transition-transform">
-                  <Users className="w-5 h-5" />
-                </div>
-                <h4 className="text-sm font-extrabold text-white group-hover:text-[#20AEF3] transition-colors">
-                  Usuarios y Permisos
-                </h4>
-                <p className="text-xs text-[#87888C] mt-1 leading-relaxed">
-                  Crea usuarios, asigna contraseñas, define qué módulos pueden ver y qué listas trabajan.
-                </p>
-              </div>
-              <div className="flex items-center text-xs font-bold text-[#20AEF3] mt-4 pt-3 border-t border-white/[0.05]">
-                <span>Gestionar Usuarios</span>
-                <ArrowRight className="w-4 h-4 ml-auto group-hover:translate-x-1 transition-transform" />
-              </div>
-            </div>
-          )}
-        </div>
-      </motion.div>
-    </div>
+      </section>
+    </motion.div>
   );
 };
