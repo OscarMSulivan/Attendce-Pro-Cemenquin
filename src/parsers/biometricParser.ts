@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as XLSX from 'xlsx';
+import { excelSerialToDateParts, readExcelWorkbook } from '../utils/excelReader';
 import { EventsDB, Employee } from '../types/attendance';
 import { normalizeEmployeeId } from '../utils/calendarUtils';
 import { ENTRADAS_PRIORIDAD, SALIDAS_PRIORIDAD, timeToMinutes } from '../core/eventsHierarchy';
@@ -24,7 +24,7 @@ export function parseExcelDateTime(rawFechaHora: any): { iso: string; hora: stri
 
   // 1. Si viene como número serial de Excel
   if (typeof rawFechaHora === 'number') {
-    const excelDate = XLSX.SSF.parse_date_code(rawFechaHora);
+    const excelDate = excelSerialToDateParts(rawFechaHora);
     if (!excelDate || !excelDate.y) return null;
     const yyyy = String(excelDate.y).padStart(4, '0');
     const mm = String(excelDate.m).padStart(2, '0');
@@ -102,9 +102,8 @@ export async function parseBiometricEventsFile(
   empleadosDB?: Record<string, Employee>
 ): Promise<ParseBiometricResult> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json<any[]>(firstSheet, { header: 1 });
+  const workbook = await readExcelWorkbook(buffer);
+  const rows = workbook.getSheetMatrix() as any[][];
 
   // 1. Buscar la fila de encabezados
   let headerRowIdx = -1;

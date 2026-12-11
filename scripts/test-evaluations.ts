@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
+
+async function makeXlsxBuffer(sheetName: string, rows: unknown[][]): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(sheetName);
+  rows.forEach((row) => ws.addRow(row));
+  const raw = await wb.xlsx.writeBuffer();
+  const u8 = new Uint8Array(raw as ArrayBufferLike);
+  return u8.slice().buffer;
+}
 
 import {
   DEFAULT_INCIDENCE_RULES,
@@ -205,7 +214,7 @@ test('3. Recálculo con nuevas reglas de RH preserva competencias y metadatos de
   assert.equal(recalculated.calificacionFinal, 85);
 });
 
-test('4. Parser Excel soporta encabezados Mail Merge, fecha serial DD/MM/YYYY, filas vacías y variantes en español', () => {
+test('4. Parser Excel soporta encabezados Mail Merge, fecha serial DD/MM/YYYY, filas vacías y variantes en español', async () => {
   // Excel serial 44927 = 2023-01-01 => 01/01/2023
   const rows = [
     ['Codigo', 'nombre', 'hireDate', 'Supervisor', 'Puesto', 'Departamento', 'FI', 'INC_Int', 'RE', 'PCGyPSG'],
@@ -214,12 +223,9 @@ test('4. Parser Excel soporta encabezados Mail Merge, fecha serial DD/MM/YYYY, f
     ['1043', 'Laura Díaz', '15/06/2022', 'María Gómez', 'Auxiliar', 'Almacén', 0, 1, 0, 0],
   ];
 
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Evaluaciones');
-  const arrayBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const arrayBuf = await makeXlsxBuffer('Evaluaciones', rows);
 
-  const { records, warnings } = parseEvaluationsExcelBuffer(arrayBuf, 'camp-2026', DEFAULT_INCIDENCE_RULES);
+  const { records, warnings } = await parseEvaluationsExcelBuffer(arrayBuf, 'camp-2026', DEFAULT_INCIDENCE_RULES);
 
   assert.equal(records.length, 2);
   assert.equal(Array.isArray(warnings), true);
@@ -248,12 +254,9 @@ test('4. Parser Excel soporta encabezados Mail Merge, fecha serial DD/MM/YYYY, f
     ['Código', 'Nombre del colaborador', 'Fecha de ingreso', 'Jefe directo', 'Puesto', 'Área', 'Faltas Injustificadas', 'Incapacidades', 'Retardos', 'Permisos', 'Justificación'],
     ['2001', 'Pedro Sánchez', '2024-05-10', 'Luis Torres', 'Técnico', 'Mantenimiento', 0, 0, 1, 0, 'Evaluación Anual 2026'],
   ];
-  const wbEs = XLSX.utils.book_new();
-  const wsEs = XLSX.utils.aoa_to_sheet(spanishRows);
-  XLSX.utils.book_append_sheet(wbEs, wsEs, 'Base');
-  const bufEs = XLSX.write(wbEs, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const bufEs = await makeXlsxBuffer('Base', spanishRows);
 
-  const parsedEs = parseEvaluationsExcelBuffer(bufEs, 'camp-es', DEFAULT_INCIDENCE_RULES);
+  const parsedEs = await parseEvaluationsExcelBuffer(bufEs, 'camp-es', DEFAULT_INCIDENCE_RULES);
   assert.equal(parsedEs.records.length, 1);
   assert.equal(parsedEs.records[0].nombre, 'Pedro Sánchez');
   assert.equal(parsedEs.records[0].area, 'Mantenimiento');
@@ -333,7 +336,7 @@ test('5. HTML imprimible escapa XSS, marca X en competencias, muestra /20, RESUM
   assert.match(html, /Malo[\s\S]*?>X</);
 });
 
-test('6. Auto-carga de padrón (empleadosDB) a campaña y enlace por número de empleado en modo columnas', () => {
+test('6. Auto-carga de padrón (empleadosDB) a campaña y enlace por número de empleado en modo columnas', async () => {
   const empleadosDB = {
     '00967': { id: '00967', nombre: 'Alma Aidee Schlemmer', jefe: 'ALEJANDRO GONZALEZ', puesto: 'Diseñadora' },
     '00615': { id: '00615', nombre: 'Oscar Valenzuela', jefe: 'ADRIAN FLORES', puesto: 'Supervisor' },
@@ -344,16 +347,13 @@ test('6. Auto-carga de padrón (empleadosDB) a campaña y enlace por número de 
   assert.equal(seeded.addedCount, 2);
 
   // Excel con columnas separadas: No_Emp (sin ceros a la izquierda), IFNJ, PCG, PSG, RET
-  const wb = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([
+  const buf = await makeXlsxBuffer('Resumen', [
     ['No_Emp', 'IFNJ', 'PCG', 'PSG', 'RET'],
     [967, 2, 1, 2, 3],
     [99999, 1, 0, 0, 0], // no está en el padrón
   ]);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Resumen');
-  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
-  const analysis = analyzeEvaluationsExcelBuffer(buf, undefined, {});
+  const analysis = await analyzeEvaluationsExcelBuffer(buf, undefined, {});
   assert.equal(analysis.suggestedMode, 'columns');
   assert.equal(analysis.suggestedMapping.employeeIdColumn, 'No_Emp');
   assert.equal(analysis.suggestedMapping.columnMetricMap['IFNJ'], 'faltas');
@@ -387,14 +387,13 @@ test('6. Auto-carga de padrón (empleadosDB) a campaña y enlace por número de 
   assert.equal(alma.puntajesIncidencias.total, 14);
 });
 
-test('7. Analizador de Excel en modo claves por fila (ej. IFNJ, RET, VAC) con significado configurable por RH', () => {
+test('7. Analizador de Excel en modo claves por fila (ej. IFNJ, RET, VAC) con significado configurable por RH', async () => {
   const empleadosDB = {
     '00101': { id: '00101', nombre: 'Carlos Perez', jefe: 'OSCAR VALENZUELA', puesto: 'Operador' },
   };
   const seeded = buildRecordsFromEmployeesDirectory(empleadosDB, 'camp_2026', DEFAULT_INCIDENCE_RULES);
 
-  const wb = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([
+  const buf = await makeXlsxBuffer('Detalle', [
     ['Codigo', 'Clave', 'Dias'],
     ['101', 'IFNJ', 1],
     ['101', 'IFNJ', 2],
@@ -402,10 +401,8 @@ test('7. Analizador de Excel en modo claves por fila (ej. IFNJ, RET, VAC) con si
     ['101', 'VAC', 5], // vacaciones -> ignorar
     ['101', 'MI_CLAVE_CUSTOM', 2], // RH la mapeará manualmente a 'permisos'
   ]);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Detalle');
-  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
-  const analysis = analyzeEvaluationsExcelBuffer(buf, undefined, {});
+  const analysis = await analyzeEvaluationsExcelBuffer(buf, undefined, {});
   assert.equal(analysis.suggestedMode, 'codes');
   assert.equal(analysis.suggestedMapping.codeColumn, 'Clave');
   assert.equal(analysis.suggestedMapping.quantityColumn, 'Dias');
@@ -438,21 +435,18 @@ test('7. Analizador de Excel en modo claves por fila (ej. IFNJ, RET, VAC) con si
   assert.equal(carlos.incidencias.incapacidades, 0);
 });
 
-test('8. Incidencias personalizadas para claves/columnas no reconocidas (ej. Actas Administrativas)', () => {
+test('8. Incidencias personalizadas para claves/columnas no reconocidas (ej. Actas Administrativas)', async () => {
   const empleadosDB = {
     '00500': { id: '00500', nombre: 'Lucia Gomez', jefe: 'OSCAR VALENZUELA', puesto: 'Analista' },
   };
   const seeded = buildRecordsFromEmployeesDirectory(empleadosDB, 'camp_2026', DEFAULT_INCIDENCE_RULES);
 
-  const wb = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([
+  const buf = await makeXlsxBuffer('Reporte', [
     ['No_Emp', 'IFNJ', 'ACTA_ADM', 'SUSP'],
     ['500', 1, 2, 1],
   ]);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Reporte');
-  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
-  const analysis = analyzeEvaluationsExcelBuffer(buf, undefined, {});
+  const analysis = await analyzeEvaluationsExcelBuffer(buf, undefined, {});
   const customMapping = {
     ...analysis.suggestedMapping,
     columnMetricMap: {
@@ -588,7 +582,7 @@ test('10. Calibración salarial: bolsa en pesos, rebalanceo sin tope individual 
   assert.equal(overBudget[0].excedido, true);
 });
 
-test('11. Importación Excel detecta e importa Sueldo, Departamento y Gerencia sin sumarlos como incidencias', () => {
+test('11. Importación Excel detecta e importa Sueldo, Departamento y Gerencia sin sumarlos como incidencias', async () => {
   const seeded = buildRecordsFromEmployeesDirectory(
     {
       '00501': {
@@ -608,12 +602,9 @@ test('11. Importación Excel detecta e importa Sueldo, Departamento y Gerencia s
     ['No_Emp', 'Nombre', 'Departamento', 'Gerencia', 'Sueldo Mensual', 'FI', 'RE'],
     ['501', 'CARLOS MENDEZ', 'Vigilancia', 'Seguridad', '$14,500.00', 1, 2],
   ];
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Padron');
-  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const buf = await makeXlsxBuffer('Padron', rows);
 
-  const analysis = analyzeEvaluationsExcelBuffer(buf, undefined, {});
+  const analysis = await analyzeEvaluationsExcelBuffer(buf, undefined, {});
   assert.equal(analysis.suggestedMapping.departamentoColumn, 'Departamento');
   assert.equal(analysis.suggestedMapping.gerenciaColumn, 'Gerencia');
   assert.equal(analysis.suggestedMapping.salaryColumn, 'Sueldo Mensual');

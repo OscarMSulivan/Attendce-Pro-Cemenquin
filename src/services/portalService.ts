@@ -879,8 +879,8 @@ export class PortalService {
 
   static saveActiveUserId(userId: string): void {
     try {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
       sessionStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, userId);
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, userId);
     } catch {
       // ignore
     }

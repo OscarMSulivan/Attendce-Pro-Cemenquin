@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { ServerFieldCheckinSession, ServerRouteContext } from './types';
 import { calculateDistanceMeters } from '../../src/utils/geofence';
+import { createRateLimiter, getClientIp } from '../../src/services/serverSecurity';
+import { safeErrorMessage } from '../../src/services/serverValidation';
 
 export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
   const {
@@ -12,6 +14,8 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
     broadcastRealtimeEvent,
     fieldCheckinTokens,
   } = ctx;
+
+  const publicFieldLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, maxAttempts: 30 });
 
   // ============================================================================
   // PILOTO: CHECADOR DE CAMPO / WHATSAPP (TOKENS 1-TOQUE + GPS + SELFIE + SSE)
@@ -58,11 +62,16 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
 
       return res.json({ ok: true, session });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Error al generar token.' });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error al generar token.') });
     }
   });
 
   app.get('/api/field-checkin/token/:token', (req, res) => {
+    const rate = publicFieldLimiter.consume(`fc-token:${getClientIp(req)}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      return res.status(429).json({ ok: false, error: 'Demasiadas solicitudes. Intenta de nuevo en unos minutos.' });
+    }
     cleanupExpiredFieldTokens();
     const token = String(req.params.token || '').trim();
     const session = fieldCheckinTokens.get(token);
@@ -106,6 +115,11 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
     (req, res, next) => {
       if (req.body?.source === 'whatsapp_simulator') {
         return requireAdminOrRh(req, res, next);
+      }
+      const rate = publicFieldLimiter.consume(`fc-submit:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        return res.status(429).json({ ok: false, error: 'Demasiados envíos de checada. Espera un momento.' });
       }
       return next();
     },
@@ -318,7 +332,7 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
 
       return res.json({ ok: true, record, records: next });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Error al registrar checada.' });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error al registrar checada.') });
     }
   });
 

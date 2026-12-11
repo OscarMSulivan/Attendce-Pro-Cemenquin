@@ -24,7 +24,7 @@ export function hashPassword(plain: string): string {
   return `${SCRYPT_PREFIX}${salt}$${derived}`;
 }
 
-function safeEqualStrings(a: string, b: string): boolean {
+export function safeEqualStrings(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf-8');
   const bufB = Buffer.from(b, 'utf-8');
   if (bufA.length !== bufB.length) return false;
@@ -104,9 +104,10 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
 export function verifyMetaWebhookSignature(
   rawBody: Buffer | string | undefined,
   signatureHeader: string | undefined,
-  appSecret: string
+  appSecret: string,
+  options?: { requireSecret?: boolean }
 ): boolean {
-  if (!appSecret) return true;
+  if (!appSecret) return options?.requireSecret ? false : true;
   if (!rawBody || !signatureHeader || !signatureHeader.startsWith('sha256=')) {
     return false;
   }

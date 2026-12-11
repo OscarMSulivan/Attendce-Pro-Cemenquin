@@ -1,0 +1,299 @@
+/**
+ * Validación de esquemas en servidor, cabeceras de endurecimiento HTTP (CSP/HSTS),
+ * control de propiedad por rol en /api/portal/sync y sanitización de errores en producción.
+ */
+
+export interface ValidationResult<T = unknown> {
+  ok: boolean;
+  error?: string;
+  value?: T;
+}
+
+/**
+ * Devuelve un mensaje de error seguro para el cliente.
+ * En producción oculta detalles internos (rutas de archivos, trazas SMTP/Node) y solo los registra en consola.
+ */
+export function safeErrorMessage(
+  err: unknown,
+  fallback: string,
+  isProd = process.env.NODE_ENV === 'production'
+): string {
+  if (err) {
+    console.error('[ServerError]', fallback, err instanceof Error ? err.message : err);
+  }
+  if (isProd) return fallback;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+/**
+ * Construye las cabeceras de seguridad HTTP estándar incluyendo CSP y HSTS (en HTTPS).
+ */
+export function buildSecurityHeaders(opts: { isHttps: boolean }): Record<string, string> {
+  const csp = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+    "form-action 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https:",
+    "worker-src 'self' blob:",
+  ].join('; ');
+
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'same-origin',
+    'Permissions-Policy': 'geolocation=(self), camera=(self), microphone=()',
+    'Content-Security-Policy': csp,
+  };
+
+  if (opts.isHttps) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
+
+  return headers;
+}
+
+/**
+ * Valida fortaleza mínima de contraseña en cambios y restablecimientos.
+ */
+export function validatePasswordStrength(password: unknown, minLength = 8): ValidationResult<string> {
+  const clean = String(password ?? '').trim();
+  if (clean.length < minLength) {
+    return { ok: false, error: `La contraseña debe tener al menos ${minLength} caracteres.` };
+  }
+  if (clean.length > 128) {
+    return { ok: false, error: 'La contraseña excede la longitud máxima permitida (128 caracteres).' };
+  }
+  return { ok: true, value: clean };
+}
+
+const ALLOWED_ATTACHMENT_DATA_URI =
+  /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|application\/vnd\.ms-excel|text\/csv|application\/octet-stream);base64,[A-Za-z0-9+/=\s]+$/i;
+
+const DANGEROUS_DATA_URI =
+  /^data:(text\/html|image\/svg\+xml|application\/javascript|text\/javascript|application\/x-httpd-php)/i;
+
+/**
+ * Valida que un adjunto base64 tenga un tipo MIME permitido y no supere el límite de tamaño.
+ */
+export function validateBase64Attachment(
+  raw: unknown,
+  maxChars = 20_000_000 // ~15 MB en base64
+): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'El adjunto debe ser una cadena base64 válida.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('@upload:')) {
+    return { ok: true, value: trimmed };
+  }
+  if (trimmed.length > maxChars) {
+    return { ok: false, error: 'El adjunto excede el tamaño máximo permitido (15 MB).' };
+  }
+  if (DANGEROUS_DATA_URI.test(trimmed)) {
+    return { ok: false, error: 'Tipo de archivo no permitido por seguridad (HTML/SVG/JS/PHP bloqueado).' };
+  }
+  if (trimmed.startsWith('data:')) {
+    if (!ALLOWED_ATTACHMENT_DATA_URI.test(trimmed)) {
+      return {
+        ok: false,
+        error: 'Formato de archivo no permitido. Usa únicamente PDF, Excel (.xlsx/.xls), CSV o imagen (JPG/PNG/WebP).',
+      };
+    }
+    return { ok: true, value: trimmed };
+  }
+  // Base64 crudo sin prefijo data: (ej. Excel trabajado o PDF legacy)
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(trimmed)) {
+    return { ok: false, error: 'El contenido base64 del adjunto no es válido.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Valida los datos de registro/actualización de un reloj biométrico ZKTeco.
+ */
+export function validateDevicePayload(body: Record<string, any> | undefined): ValidationResult<{
+  name: string;
+  connectionMode: 'adms' | 'tcp_direct' | 'local_agent';
+  port: number;
+  commKey: number;
+  timezoneOffset: number;
+  pollDelaySec: number;
+  ip?: string;
+  serialNumber?: string;
+}> {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, error: 'Cuerpo de solicitud inválido.' };
+  }
+  const name = String(body.name || '').trim();
+  if (!name || name.length > 100) {
+    return { ok: false, error: 'El nombre del checador es obligatorio (máx. 100 caracteres).' };
+  }
+  const modeRaw = String(body.connectionMode || 'adms').trim();
+  const connectionMode =
+    modeRaw === 'tcp_direct' || modeRaw === 'local_agent' ? modeRaw : 'adms';
+
+  const port = body.port !== undefined && body.port !== '' ? Number(body.port) : 4370;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, error: 'Puerto TCP inválido (debe ser un entero entre 1 y 65535).' };
+  }
+
+  const commKey = body.commKey !== undefined && body.commKey !== '' ? Number(body.commKey) : 0;
+  if (!Number.isInteger(commKey) || commKey < 0 || commKey > 999999) {
+    return { ok: false, error: 'CommKey inválido (debe ser un entero entre 0 y 999999).' };
+  }
+
+  const timezoneOffset =
+    body.timezoneOffset !== undefined && body.timezoneOffset !== '' ? Number(body.timezoneOffset) : -6;
+  if (!Number.isInteger(timezoneOffset) || timezoneOffset < -12 || timezoneOffset > 14) {
+    return { ok: false, error: 'Zona horaria inválida (UTC-12 a UTC+14).' };
+  }
+
+  const pollDelaySec =
+    body.pollDelaySec !== undefined && body.pollDelaySec !== '' ? Number(body.pollDelaySec) : 300;
+  if (!Number.isInteger(pollDelaySec) || pollDelaySec < 30 || pollDelaySec > 86400) {
+    return { ok: false, error: 'El intervalo ADMS debe ser un entero entre 30 y 86400 segundos.' };
+  }
+
+  const ip = body.ip ? String(body.ip).trim() : undefined;
+  if (ip && (ip.length > 64 || !/^[a-zA-Z0-9._:-]+$/.test(ip))) {
+    return { ok: false, error: 'Dirección IP o host del checador inválida.' };
+  }
+
+  const serialNumber = body.serialNumber ? String(body.serialNumber).trim().toUpperCase() : undefined;
+  if (serialNumber && (serialNumber.length > 64 || !/^[A-Z0-9_-]+$/.test(serialNumber))) {
+    return { ok: false, error: 'Número de serie ADMS inválido.' };
+  }
+
+  return {
+    ok: true,
+    value: { name, connectionMode, port, commKey, timezoneOffset, pollDelaySec, ip, serialNumber },
+  };
+}
+
+/**
+ * Valida la solicitud de envío de correos de dispersión.
+ */
+export function validateEmailSendPayload(body: Record<string, any> | undefined): ValidationResult {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, error: 'Solicitud de envío inválida.' };
+  }
+  if (!Array.isArray(body.dispatches) || body.dispatches.length === 0) {
+    return { ok: false, error: 'Debe incluir al menos un destinatario en dispatches.' };
+  }
+  if (body.dispatches.length > 200) {
+    return { ok: false, error: 'Demasiados destinatarios en una sola petición (máx. 200).' };
+  }
+  for (const d of body.dispatches) {
+    const email = String(d?.email || '').trim();
+    if (email && (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+      return { ok: false, error: `Correo destinatario inválido: ${email.slice(0, 40)}` };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Calcula el conjunto de nombres de supervisor/listas autorizadas para un usuario no Admin/RH.
+ */
+export function getAllowedSupervisorKeys(user: Record<string, any> | null | undefined): Set<string> {
+  const keys = new Set<string>();
+  if (!user || typeof user !== 'object') return keys;
+  const candidates = [
+    user.supervisorName,
+    user.name,
+    ...(Array.isArray(user.assignedLists) ? user.assignedLists : []),
+  ];
+  for (const c of candidates) {
+    const norm = String(c || '').trim().toUpperCase();
+    if (norm) keys.add(norm);
+  }
+  return keys;
+}
+
+/**
+ * Restringe los cambios de /api/portal/sync para usuarios que NO son Admin ni RH:
+ * solo pueden crear o modificar incidencias, liberaciones y evaluaciones pertenecientes
+ * a sus propios supervisores/listas asignadas, preservando intactos los registros de terceros.
+ */
+export function scopeSyncForNonAdmin(
+  beforeDb: Record<string, any>,
+  body: Record<string, any>,
+  authUser: Record<string, any>
+): {
+  incidents?: any[];
+  releases?: Record<string, any>;
+  evaluationRecords?: any[];
+} {
+  const allowedKeys = getAllowedSupervisorKeys(authUser);
+  const authUid = String(authUser?.id || '').trim();
+
+  const matchesOwner = (supervisorVal: unknown, ownerUserId?: unknown): boolean => {
+    if (ownerUserId && authUid && String(ownerUserId).trim() === authUid) return true;
+    const norm = String(supervisorVal || '').trim().toUpperCase();
+    return Boolean(norm && allowedKeys.has(norm));
+  };
+
+  let scopedIncidents: any[] | undefined;
+  if (Array.isArray(body.incidents)) {
+    const prevIncidents = Array.isArray(beforeDb.incidents) ? beforeDb.incidents : [];
+    const othersIncidents = prevIncidents.filter(
+      (inc: any) => !matchesOwner(inc?.supervisorName || inc?.supervisor, inc?.createdByUserId)
+    );
+    const othersIds = new Set(othersIncidents.map((inc: any) => String(inc?.id || '')));
+    const allowedIncoming = body.incidents.filter(
+      (inc: any) =>
+        inc &&
+        typeof inc === 'object' &&
+        !othersIds.has(String(inc.id || '')) &&
+        matchesOwner(inc.supervisorName || inc.supervisor, inc.createdByUserId)
+    );
+    scopedIncidents = [...othersIncidents, ...allowedIncoming];
+  }
+
+  let scopedReleases: Record<string, any> | undefined;
+  if (body.releases && typeof body.releases === 'object') {
+    const prevReleases =
+      beforeDb.releases && typeof beforeDb.releases === 'object'
+        ? (beforeDb.releases as Record<string, any>)
+        : {};
+    const merged: Record<string, any> = { ...prevReleases };
+    for (const [k, val] of Object.entries(body.releases as Record<string, any>)) {
+      if (!val || typeof val !== 'object') continue;
+      const supName = (val as any).supervisorName || (val as any).supervisor || k.split('__')[1] || '';
+      if (matchesOwner(supName, (val as any).releasedByUserId)) {
+        merged[k] = val;
+      }
+    }
+    scopedReleases = merged;
+  }
+
+  let scopedEvalRecords: any[] | undefined;
+  if (Array.isArray(body.evaluationRecords)) {
+    const prevRecords = Array.isArray(beforeDb.evaluationRecords) ? beforeDb.evaluationRecords : [];
+    const othersRecords = prevRecords.filter(
+      (rec: any) => !matchesOwner(rec?.supervisor, rec?.evaluadoPorId)
+    );
+    const othersIds = new Set(othersRecords.map((rec: any) => String(rec?.id || '')));
+    const allowedIncoming = body.evaluationRecords.filter(
+      (rec: any) =>
+        rec &&
+        typeof rec === 'object' &&
+        !othersIds.has(String(rec.id || '')) &&
+        matchesOwner(rec.supervisor, rec.evaluadoPorId)
+    );
+    scopedEvalRecords = [...othersRecords, ...allowedIncoming];
+  }
+
+  return {
+    incidents: scopedIncidents,
+    releases: scopedReleases,
+    evaluationRecords: scopedEvalRecords,
+  };
+}

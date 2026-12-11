@@ -532,7 +532,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   };
 
   const handleExportDirectoryExcel = async () => {
-    const XLSX = await import('xlsx');
+    const { exportSheetsToExcel } = await import('../../utils/excelReader');
     const rows = filteredEmployees.map(emp => ({
       Codigo_ID: emp.id,
       Nombre_Colaborador: emp.nombre,
@@ -561,11 +561,8 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
         : '',
     }));
 
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Padron_y_Listas');
-    XLSX.writeFile(
-      wb,
+    await exportSheetsToExcel(
+      [{ name: 'Padron_y_Listas', rows }],
       `Padron_Empleados_y_Listas_${new Date().toISOString().slice(0, 10)}.xlsx`
     );
   };

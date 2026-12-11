@@ -3,9 +3,9 @@
  * para el módulo de Evaluaciones de Desempeño Anuales (CemenQtime).
  */
 
-import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import saveAs from 'file-saver';
+import { readExcelWorkbook } from '../utils/excelReader';
 import {
   DEFAULT_CALIBRATION_CONFIG,
   EVALUATION_COMPETENCIES,
@@ -292,26 +292,22 @@ function generateRecordId(campaignId: string, rowIndex: number, empleadoId?: str
   return `eval_${campaignId}_${Date.now()}_${rowIndex}`;
 }
 
-export function parseEvaluationsExcelBuffer(
+export async function parseEvaluationsExcelBuffer(
   buffer: ArrayBuffer,
   campaignId: string,
   rules: IncidenceScoringRules,
-): { records: EmployeeEvaluationRecord[]; warnings: string[] } {
+): Promise<{ records: EmployeeEvaluationRecord[]; warnings: string[] }> {
   const warnings: string[] = [];
   const records: EmployeeEvaluationRecord[] = [];
 
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
+  const workbook = await readExcelWorkbook(buffer);
+  const firstSheetName = workbook.sheetNames[0];
   if (!firstSheetName) {
     warnings.push('El archivo Excel no contiene hojas de cálculo.');
     return { records, warnings };
   }
 
-  const sheet = workbook.Sheets[firstSheetName];
-  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-    defval: '',
-    raw: true,
-  });
+  const rawRows = workbook.getSheetObjects(firstSheetName, '');
 
   if (rawRows.length === 0) {
     warnings.push('La hoja principal está vacía o no contiene filas de colaboradores.');
@@ -1287,13 +1283,13 @@ export function extractUniqueCodesForColumn(
     }));
 }
 
-export function analyzeEvaluationsExcelBuffer(
+export async function analyzeEvaluationsExcelBuffer(
   buffer: ArrayBuffer,
   sheetName?: string,
   savedDict?: Record<string, ExcelMappingTarget>,
-): ExcelSheetAnalysis {
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
-  const sheetNames = workbook.SheetNames || [];
+): Promise<ExcelSheetAnalysis> {
+  const workbook = await readExcelWorkbook(buffer);
+  const sheetNames = workbook.sheetNames || [];
   if (sheetNames.length === 0) {
     return {
       sheetNames: [],
@@ -1326,12 +1322,7 @@ export function analyzeEvaluationsExcelBuffer(
 
   const selectedSheet =
     sheetName && sheetNames.includes(sheetName) ? sheetName : sheetNames[0];
-  const sheet = workbook.Sheets[selectedSheet];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    raw: true,
-  });
+  const matrix = workbook.getSheetMatrix(selectedSheet, '');
 
   // Detectar fila de encabezados dentro de las primeras 10 filas (la que tenga más celdas de texto no vacías)
   let headerRowIndex = 0;

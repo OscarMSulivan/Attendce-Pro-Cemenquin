@@ -142,10 +142,10 @@ export const KardexExcelImportModal: React.FC<KardexExcelImportModalProps> = ({
         const text = new TextDecoder('ISO-8859-1').decode(await file.arrayBuffer());
         loadedSheets = { CSV: parseCsvMatrix(text) };
       } else {
-        const XLSX = await import('xlsx');
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
-        for (const name of wb.SheetNames) {
-          loadedSheets[name] = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '' });
+        const { readExcelWorkbook } = await import('../../utils/excelReader');
+        const wb = await readExcelWorkbook(await file.arrayBuffer());
+        for (const name of wb.sheetNames) {
+          loadedSheets[name] = wb.getSheetMatrix(name, '');
         }
       }
       const names = Object.keys(loadedSheets);

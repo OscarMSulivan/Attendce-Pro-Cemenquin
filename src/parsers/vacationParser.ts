@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as XLSX from 'xlsx';
+import { excelSerialToDateParts, readExcelWorkbook } from '../utils/excelReader';
 import { parseCsvFileWithHeaders } from '../utils/csvParser';
 import { normalizeEmployeeId } from '../utils/calendarUtils';
 
@@ -31,7 +31,7 @@ function esFaltaInjustificada(desc: string): boolean {
 function parseVacationDateToISO(rawFecha: unknown): string | null {
   if (rawFecha === null || rawFecha === undefined) return null;
   if (typeof rawFecha === 'number') {
-    const d = XLSX.SSF.parse_date_code(rawFecha);
+    const d = excelSerialToDateParts(rawFecha);
     if (!d || !d.y || !d.m || !d.d) return null;
     return `${String(d.y).padStart(4, '0')}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
   }
@@ -78,9 +78,8 @@ export async function parseVacationsFile(file: File): Promise<ParseVacationsResu
 
   if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
     const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(buffer, { type: 'array' });
-    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<any[]>(firstSheet, { header: 1 });
+    const workbook = await readExcelWorkbook(buffer);
+    const rows = workbook.getSheetMatrix() as any[][];
 
     let headerRowIdx = -1;
     let colId = 0;

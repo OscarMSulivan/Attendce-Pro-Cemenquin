@@ -15,6 +15,7 @@ import {
   testZKTecoTcpConnection,
 } from '../../src/services/zkProtocol';
 import { getClientIp, isAdminOrRhUser } from '../../src/services/serverSecurity';
+import { validateDevicePayload } from '../../src/services/serverValidation';
 import type { ServerRouteContext } from './types';
 
 export function registerBiometricRoutes(ctx: ServerRouteContext): void {
@@ -506,10 +507,11 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
 
   app.post('/api/biometric/devices', requireAdminOrRh, (req, res) => {
     const body = req.body || {};
-    const name = String(body.name || '').trim();
-    if (!name) {
-      return res.status(400).json({ ok: false, error: 'El nombre del checador es obligatorio.' });
+    const validated = validateDevicePayload(body);
+    if (!validated.ok || !validated.value) {
+      return res.status(400).json({ ok: false, error: validated.error || 'Datos del checador inválidos.' });
     }
+    const name = validated.value.name;
     const store = readBiometricHub();
     const nowIso = new Date().toISOString();
     const id = String(body.id || '').trim() || `zk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;

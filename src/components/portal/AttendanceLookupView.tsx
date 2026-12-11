@@ -584,7 +584,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
 
   const handleExportSelectedExcel = async () => {
     if (!selectedEmployee) return;
-    const XLSX = await import('xlsx');
+    const { exportSheetsToExcel } = await import('../../utils/excelReader');
     const rows = buildEmployeeAuditRows(selectedEmployee).map(r => ({
       ID_Empleado: selectedEmployee.id,
       Colaborador: selectedEmployee.nombre,
@@ -600,11 +600,8 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
       Ultima_Checada: r.lastPunch || '',
       Validacion_vs_Horario: r.statusText,
     }));
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Consulta_Asistencias');
-    XLSX.writeFile(
-      wb,
+    await exportSheetsToExcel(
+      [{ name: 'Consulta_Asistencias', rows }],
       `Asistencias_${selectedEmployee.id}_${startDate}_a_${endDate}.xlsx`
     );
     onShowToast?.(`Excel descargado para #${selectedEmployee.id}.`, 'success');
@@ -617,7 +614,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
     }
     setIsExportingTeam(true);
     try {
-      const XLSX = await import('xlsx');
+      const { exportSheetsToExcel } = await import('../../utils/excelReader');
       const summaryRows: Array<Record<string, string | number>> = [];
       const detailRows: Array<Record<string, string | number>> = [];
 
@@ -681,14 +678,16 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
         });
       }
 
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Resumen_Equipo');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), 'Detalle_Diario');
-
       const safeTag = (supervisorFilter || deptFilter || 'Equipo')
         .replace(/[^a-zA-Z0-9_-]+/g, '_')
         .slice(0, 32);
-      XLSX.writeFile(wb, `Kardex_${safeTag}_${startDate}_a_${endDate}.xlsx`);
+      await exportSheetsToExcel(
+        [
+          { name: 'Resumen_Equipo', rows: summaryRows },
+          { name: 'Detalle_Diario', rows: detailRows },
+        ],
+        `Kardex_${safeTag}_${startDate}_a_${endDate}.xlsx`
+      );
       onShowToast?.(
         `Kárdex exportado: ${filteredEmployees.length} colaborador(es) (${detailRows.length} días).`,
         'success'

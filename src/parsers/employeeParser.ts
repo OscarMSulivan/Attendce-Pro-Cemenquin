@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as XLSX from 'xlsx';
+import { readExcelWorkbook } from '../utils/excelReader';
 import { parseCsvFileWithHeaders } from '../utils/csvParser';
 import { Employee } from '../types/attendance';
 import { normalizeEmployeeId, normalizeSupervisorName } from '../utils/calendarUtils';
@@ -127,9 +127,8 @@ export async function parseEmployeesFile(
 
   if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
     const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(buffer, { type: 'array' });
-    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<any[]>(firstSheet, { header: 1 });
+    const workbook = await readExcelWorkbook(buffer);
+    const rows = workbook.getSheetMatrix() as any[][];
 
     // 1. Buscar fila de encabezado y posible nombre de empresa en las filas superiores
     let headerRowIdx = -1;

@@ -1,4 +1,5 @@
 import type { ServerRouteContext } from './types';
+import { safeErrorMessage } from '../../src/services/serverValidation';
 
 export function registerPresenceRoutes(ctx: ServerRouteContext): void {
   const { app, requireAuth, readDatabase, writeDatabase, broadcastRealtimeEvent } = ctx;
@@ -174,7 +175,7 @@ export function registerPresenceRoutes(ctx: ServerRouteContext): void {
         activityFeed: liveGlobalActivityFeed.slice(0, 50),
       });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno procesando presencia.') });
     }
   });
 
@@ -278,7 +279,7 @@ export function registerPresenceRoutes(ctx: ServerRouteContext): void {
         activityFeed: feedSnapshot,
       });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno procesando presencia.') });
     }
   });
 
@@ -331,7 +332,7 @@ export function registerPresenceRoutes(ctx: ServerRouteContext): void {
 
       res.json({ ok: true, ping: pingPayload });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno procesando presencia.') });
     }
   });
 }

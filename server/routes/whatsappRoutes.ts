@@ -508,11 +508,12 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
   app.post('/api/whatsapp/webhook', async (req, res) => {
     const cfg = readWhatsAppBotConfig();
     const webhookSecret = String(cfg.appSecret || process.env.WHATSAPP_APP_SECRET || '').trim();
-    if (webhookSecret) {
+    const requireSecret = process.env.NODE_ENV === 'production' && Boolean(cfg.enabled);
+    if (webhookSecret || requireSecret) {
       const sigHeader = String(req.headers['x-hub-signature-256'] || '');
       const rawBody = (req as any).rawBody as Buffer | undefined;
-      if (!verifyMetaWebhookSignature(rawBody, sigHeader, webhookSecret)) {
-        console.warn('[WhatsAppBot] Firma X-Hub-Signature-256 inválida; solicitud rechazada.');
+      if (!verifyMetaWebhookSignature(rawBody, sigHeader, webhookSecret, { requireSecret })) {
+        console.warn('[WhatsAppBot] Firma X-Hub-Signature-256 ausente o inválida; solicitud rechazada.');
         return res.sendStatus(401);
       }
     }

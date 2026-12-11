@@ -164,8 +164,8 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
     }
   };
 
-  const runAnalysis = (buffer: ArrayBuffer, sheetName?: string) => {
-    const res = analyzeEvaluationsExcelBuffer(buffer, sheetName);
+  const runAnalysis = async (buffer: ArrayBuffer, sheetName?: string) => {
+    const res = await analyzeEvaluationsExcelBuffer(buffer, sheetName);
     setAnalysis(res);
     setMapping(res.suggestedMapping);
     syncCustomMetricsFromMapping(res.suggestedMapping);
@@ -202,7 +202,7 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
       ]);
       setScanProgress(100);
       setRawBuffer(buffer);
-      runAnalysis(buffer);
+      await runAnalysis(buffer);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
@@ -231,7 +231,7 @@ export const EvaluationExcelImportModal: React.FC<EvaluationExcelImportModalProp
 
   const handleSheetChange = (sheetName: string) => {
     if (!rawBuffer) return;
-    runAnalysis(rawBuffer, sheetName);
+    void runAnalysis(rawBuffer, sheetName);
   };
 
   const handleDownloadTemplate = async () => {

@@ -21,12 +21,21 @@ import {
   isAdminOrRhUser,
   isPasswordHashed,
   parseCookieHeader,
+  safeEqualStrings,
   sanitizePortalStateForUser,
   sanitizeUserForClient,
   signSessionToken,
   verifyPassword,
   verifySessionToken,
 } from './src/services/serverSecurity';
+import {
+  buildSecurityHeaders,
+  safeErrorMessage,
+  scopeSyncForNonAdmin,
+  validateBase64Attachment,
+  validateEmailSendPayload,
+  validatePasswordStrength,
+} from './src/services/serverValidation';
 import {
   appendAuditEvent,
   detectPortalSyncAuditEvents,
@@ -184,6 +193,11 @@ function ensureDataDir(): void {
 function offloadBase64String(raw: string, fieldName: string): string {
   if (!raw || typeof raw !== 'string' || raw.length < 256 || raw.startsWith('@upload:')) {
     return raw;
+  }
+  const check = validateBase64Attachment(raw);
+  if (!check.ok) {
+    console.warn(`[Security] Adjunto bloqueado en ${fieldName}: ${check.error}`);
+    return '';
   }
   try {
     ensureDataDir();
@@ -1257,13 +1271,28 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
 
-  // Cabeceras básicas de endurecimiento HTTP (clickjacking, MIME sniffing y política de permisos)
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
-    next();
+  // Redirección obligatoria HTTP -> HTTPS en producción (excluyendo /iclock/* de relojes ZKTeco y /api/health)
+  app.use((req, res, next) => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const isHttps = req.secure || forwardedProto === 'https';
+    if (
+      process.env.NODE_ENV === 'production' &&
+      !isHttps &&
+      forwardedProto === 'http' &&
+      !req.path.startsWith('/iclock') &&
+      req.path !== '/api/health'
+    ) {
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+      if (host) {
+        return res.redirect(301, `https://${host}${req.originalUrl}`);
+      }
+    }
+
+    const secHeaders = buildSecurityHeaders({ isHttps });
+    for (const [k, v] of Object.entries(secHeaders)) {
+      res.setHeader(k, v);
+    }
+    return next();
   });
 
   // Cuando el servidor opera como puente ADMS dedicado (ADMS_FORWARD_URL configurado en VPS),
@@ -1278,9 +1307,11 @@ async function startServer() {
     });
   }
 
-  // Protección anti fuerza bruta en autenticación y recuperación de contraseña
+  // Protección anti fuerza bruta en autenticación, 2FA, recuperación de contraseña y envío de correos
   const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
   const recoverLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 5 });
+  const verify2faLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
+  const emailLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 20 });
 
   // Soporte para subida de formatos firmados y Excels trabajados en base64 (hasta 50 MB)
   // y captura de rawBody para verificación HMAC de webhooks (Meta WhatsApp)
@@ -1395,11 +1426,17 @@ async function startServer() {
     res.setHeader('Set-Cookie', parts.join('; '));
   }
 
-  function clearSessionCookie(res: express.Response): void {
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
-    );
+  function clearSessionCookie(req: express.Request, res: express.Response): void {
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    const parts = [
+      `${SESSION_COOKIE_NAME}=`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      'Max-Age=0',
+    ];
+    if (isHttps) parts.push('Secure');
+    res.setHeader('Set-Cookie', parts.join('; '));
   }
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -1480,7 +1517,6 @@ async function startServer() {
         json: JSON.stringify({
           ...sanitized,
           serverInfo: {
-            hostname: os.hostname(),
             uptime: Math.round(process.uptime()),
           },
         }),
@@ -1595,11 +1631,37 @@ async function startServer() {
         }
       }
 
+      const nonAdminScoped = !allowAdminFields
+        ? scopeSyncForNonAdmin(
+            beforeDb as Record<string, any>,
+            {
+              incidents: body.incidents,
+              releases: body.releases,
+              evaluationRecords: sanitizedEvalRecords,
+            },
+            authUser
+          )
+        : null;
+
+      const finalIncidents = allowAdminFields
+        ? Array.isArray(body.incidents)
+          ? body.incidents
+          : undefined
+        : nonAdminScoped?.incidents;
+      const finalReleases = allowAdminFields
+        ? body.releases && typeof body.releases === 'object'
+          ? body.releases
+          : undefined
+        : nonAdminScoped?.releases;
+      const finalEvalRecords = allowAdminFields
+        ? sanitizedEvalRecords
+        : nonAdminScoped?.evaluationRecords;
+
       const updated = writeDatabase({
         ...(sanitizedUsers ? { users: sanitizedUsers } : {}),
         ...(allowAdminFields && Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
-        ...(Array.isArray(body.incidents) ? { incidents: body.incidents } : {}),
-        ...(body.releases && typeof body.releases === 'object' ? { releases: body.releases } : {}),
+        ...(Array.isArray(finalIncidents) ? { incidents: finalIncidents } : {}),
+        ...(finalReleases && typeof finalReleases === 'object' ? { releases: finalReleases } : {}),
         ...(allowAdminFields && Array.isArray(body.dispersals) ? { dispersals: body.dispersals } : {}),
         ...(allowAdminFields && body.deleteDispersal ? { deleteDispersal: true } : {}),
         ...(Array.isArray(body.notifications) ? { notifications: body.notifications } : {}),
@@ -1625,7 +1687,7 @@ async function startServer() {
         ...(allowAdminFields && Array.isArray(body.evaluationCampaigns)
           ? { evaluationCampaigns: body.evaluationCampaigns }
           : {}),
-        ...(sanitizedEvalRecords ? { evaluationRecords: sanitizedEvalRecords } : {}),
+        ...(finalEvalRecords ? { evaluationRecords: finalEvalRecords } : {}),
         ...(allowAdminFields && Array.isArray(body.departmentsCatalog)
           ? { departmentsCatalog: body.departmentsCatalog }
           : {}),
@@ -1689,7 +1751,7 @@ async function startServer() {
 
       res.json({ ok: true, updatedAt: updated.updatedAt });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -1768,7 +1830,7 @@ async function startServer() {
         summary: `Cerró sesión "${user.name || user.username}"`,
       });
     }
-    clearSessionCookie(res);
+    clearSessionCookie(req, res);
     return res.json({ ok: true });
   });
 
@@ -1842,7 +1904,8 @@ async function startServer() {
           emailPrefix === cleanId ||
           (uEmpId && (uEmpId === cleanId || uEmpId === paddedId));
         if (!matchesIdentity) return false;
-        const storedPass = String(u.password || u.employeeId || '12345');
+        const storedPass = String(u.password || u.employeeId || '').trim();
+        if (!storedPass) return false;
         return verifyPassword(cleanPass, storedPass);
       });
 
@@ -1955,13 +2018,21 @@ async function startServer() {
       setSessionCookie(req, res, matched);
       res.json({ ok: true, user: sanitizeUserForClient(matched) });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
   // Paso 2 del login cuando el usuario tiene 2FA (TOTP o OTP por correo)
   app.post('/api/auth/verify-2fa', (req, res) => {
     try {
+      const rate = verify2faLimiter.consume(`2fa:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          error: 'Demasiados intentos de verificación 2FA. Espera unos minutos antes de reintentar.',
+        });
+      }
       const { challengeToken, code } = req.body || {};
       const token = String(challengeToken || '').trim();
       const cleanCode = String(code || '').replace(/\s+/g, '');
@@ -1989,7 +2060,7 @@ async function startServer() {
       const valid =
         challenge.method === 'totp'
           ? verifyTotpCode(String(matched.twoFactorSecret || ''), cleanCode)
-          : Boolean(challenge.emailCode && challenge.emailCode === cleanCode);
+          : Boolean(challenge.emailCode && safeEqualStrings(challenge.emailCode, cleanCode));
 
       if (!valid) {
         challenge.attempts += 1;
@@ -2020,7 +2091,7 @@ async function startServer() {
       setSessionCookie(req, res, matched);
       return res.json({ ok: true, user: sanitizeUserForClient(matched) });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2048,8 +2119,8 @@ async function startServer() {
 
       // Si no es cambio obligatorio, exigir contraseña actual; si es obligatorio también la validamos si viene
       if (!target.mustChangePassword || cleanCurrent) {
-        const storedPass = String(target.password || target.employeeId || '12345');
-        if (!cleanCurrent || !verifyPassword(cleanCurrent, storedPass)) {
+        const storedPass = String(target.password || target.employeeId || '').trim();
+        if (!cleanCurrent || !storedPass || !verifyPassword(cleanCurrent, storedPass)) {
           return res.status(401).json({ ok: false, error: 'La contraseña actual no es correcta.' });
         }
       }
@@ -2074,7 +2145,7 @@ async function startServer() {
 
       return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2136,7 +2207,7 @@ async function startServer() {
         message: `Código de confirmación enviado a ${maskEmailAddress(targetEmail)}.`,
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Error iniciando 2FA.' });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error iniciando 2FA.') });
     }
   });
 
@@ -2154,7 +2225,7 @@ async function startServer() {
       const valid =
         pending.method === 'totp'
           ? verifyTotpCode(pending.secret || '', cleanCode)
-          : Boolean(pending.emailCode && pending.emailCode === cleanCode);
+          : Boolean(pending.emailCode && safeEqualStrings(pending.emailCode, cleanCode));
       if (!valid) {
         return res.status(400).json({ ok: false, error: 'Código de 6 dígitos incorrecto.' });
       }
@@ -2190,7 +2261,7 @@ async function startServer() {
 
       return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2205,7 +2276,8 @@ async function startServer() {
       if (!target) {
         return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
       }
-      if (!cleanPass || !verifyPassword(cleanPass, String(target.password || target.employeeId || '12345'))) {
+      const storedPass = String(target.password || target.employeeId || '').trim();
+      if (!cleanPass || !storedPass || !verifyPassword(cleanPass, storedPass)) {
         return res.status(401).json({ ok: false, error: 'Contraseña incorrecta.' });
       }
       const updatedUser = {
@@ -2228,7 +2300,7 @@ async function startServer() {
       });
       return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2341,7 +2413,7 @@ async function startServer() {
           : `Contraseña temporal generada (SMTP no configurado o falló${smtpError ? `: ${smtpError}` : ''}). Compártela manualmente; al entrar deberá cambiarla.`,
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2380,13 +2452,18 @@ async function startServer() {
         message: `2FA desactivado para ${target.name}.`,
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err.message });
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
   // Endpoint para probar conexión y credenciales SMTP
   app.post('/api/notifications/test-smtp', requireAdminOrRh, async (req, res) => {
     try {
+      const rate = emailLimiter.consume(`smtp-test:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        return res.status(429).json({ ok: false, error: 'Demasiadas pruebas SMTP. Espera unos minutos.' });
+      }
       const activeEmailConfig = resolveEmailConfig(req.body || {});
       const { transporter, cleanUser, cleanPass, host, port } = createSmtpTransporter(activeEmailConfig, 8000);
 
@@ -2450,7 +2527,7 @@ async function startServer() {
         requiresAppPassword = true;
         friendlyError =
           'Usuario o contraseña rechazados por el servidor (Código 535). Si usas Gmail u Office 365, asegúrate de colocar una Contraseña de Aplicación de 16 caracteres en lugar de tu contraseña habitual.';
-      } else if (rawMsg) {
+      } else if (rawMsg && process.env.NODE_ENV !== 'production') {
         friendlyError = `No se pudo conectar al servidor SMTP: ${rawMsg}`;
       }
 
@@ -2463,8 +2540,18 @@ async function startServer() {
   });
 
   // Endpoint para envío y registro de notificaciones por correo electrónico empresarial al dispersar listas
-  app.post('/api/notifications/send-email', requireAuth, async (req, res) => {
+  app.post('/api/notifications/send-email', requireAdminOrRh, async (req, res) => {
     try {
+      const rate = emailLimiter.consume(`send-email:${getClientIp(req)}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSec));
+        return res.status(429).json({ ok: false, error: 'Demasiados envíos de correo. Espera unos minutos.' });
+      }
+      const validation = validateEmailSendPayload(req.body);
+      if (!validation.ok) {
+        return res.status(400).json({ ok: false, error: validation.error });
+      }
+
       const {
         dispatches,
         semanaNumero,
@@ -2485,10 +2572,12 @@ async function startServer() {
         emailConfig?.portalUrl ||
         (req.headers.origin ? String(req.headers.origin) : `${req.protocol}://${req.get('host')}`);
 
-      // Inicializar transporte usando el estado emailConfig del proyecto (combinado con lo enviado en la petición)
+      // Inicializar transporte usando EXCLUSIVAMENTE credenciales SMTP almacenadas en servidor (ignorar smtpHost/smtpUser/smtpPass del cliente)
       const resolvedEmailConfig = resolveEmailConfig({
-        ...(emailConfig || {}),
-        ...(requestOrigin && !emailConfig?.portalUrl ? { portalUrl: requestOrigin } : {}),
+        ...(requestOrigin ? { portalUrl: requestOrigin } : {}),
+        ...(emailConfig?.textoBotonCorreo ? { textoBotonCorreo: emailConfig.textoBotonCorreo } : {}),
+        ...(emailConfig?.asuntoDispersion ? { asuntoDispersion: emailConfig.asuntoDispersion } : {}),
+        ...(emailConfig?.mensajeDispersion ? { mensajeDispersion: emailConfig.mensajeDispersion } : {}),
       });
       const buttonLabel =
         (resolvedEmailConfig.textoBotonCorreo || '').trim() ||
@@ -2662,7 +2751,7 @@ async function startServer() {
         timestamp: newEntry.sentAt,
       });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2694,7 +2783,7 @@ async function startServer() {
     } catch (err: any) {
       res.status(200).json({
         ok: false,
-        error: err?.message || 'Error al procesar recordatorios de vencimiento',
+        error: safeErrorMessage(err, 'Error al procesar recordatorios de vencimiento'),
       });
     }
   });
@@ -2721,7 +2810,7 @@ async function startServer() {
   }, 60000);
 
   // Endpoint para registrar cancelación de nómina dispersada
-  app.post('/api/notifications/cancel-email', requireAuth, async (req, res) => {
+  app.post('/api/notifications/cancel-email', requireAdminOrRh, async (req, res) => {
     try {
       const { semanaNumero, canceladoPor, targetSupervisors, motivo } = req.body || {};
       const current = readDatabase();
@@ -2752,7 +2841,7 @@ async function startServer() {
 
       res.json({ ok: true, timestamp: cancelEntry.cancelledAt });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
   });
 
@@ -2855,9 +2944,9 @@ async function startServer() {
           error: `Demasiadas solicitudes de recuperación. Espera ${waitMin} minuto(s) e intenta de nuevo.`,
         });
       }
-      const { identifier, users: clientUsers } = req.body || {};
+      const { identifier } = req.body || {};
       const cleanId = String(identifier || '').trim().toLowerCase();
-      if (!cleanId) {
+      if (!cleanId || cleanId.length > 160) {
         return res.status(200).json({
           ok: false,
           error: 'Por favor ingresa tu correo electrónico, usuario o número de empleado.',
@@ -2865,12 +2954,7 @@ async function startServer() {
       }
 
       const db = readDatabase();
-      const allUsers =
-        Array.isArray(db.users) && db.users.length > 0
-          ? db.users
-          : Array.isArray(clientUsers) && clientUsers.length > 0
-          ? clientUsers
-          : [];
+      const allUsers = Array.isArray(db.users) ? db.users : [];
 
       const cleanIdNumeric = cleanId.replace(/^0+/, '');
       const matchedUser: any = allUsers.find((u: any) => {
@@ -2944,24 +3028,24 @@ async function startServer() {
           });
           emailSent = true;
         } catch (err: any) {
-          smtpErrorMsg = String(err?.message || '');
+          smtpErrorMsg = safeErrorMessage(err, 'No se pudo enviar el correo de recuperación.');
         }
       }
 
+      const isProd = process.env.NODE_ENV === 'production';
       return res.status(200).json({
         ok: true,
         emailSent,
         userId: matchedUser.id,
-        userName: matchedUser.name,
-        userEmail: targetEmail,
-        // Nunca exponer fallbackCode si el servidor SMTP está configurado (evita secuestro si SMTP falla)
-        ...(!hasSmtpConfigured && !emailSent ? { fallbackCode: verificationCode } : {}),
+        userEmail: maskEmailAddress(targetEmail),
+        // Nunca exponer fallbackCode en producción ni si SMTP está configurado
+        ...(!isProd && !hasSmtpConfigured && !emailSent ? { fallbackCode: verificationCode } : {}),
         smtpErrorMsg: smtpErrorMsg || undefined,
       });
     } catch (err: any) {
       return res.status(200).json({
         ok: false,
-        error: err?.message || 'Error al procesar la solicitud de recuperación.',
+        error: safeErrorMessage(err, 'Error al procesar la solicitud de recuperación.'),
       });
     }
   });
@@ -2978,17 +3062,24 @@ async function startServer() {
           error: `Demasiados intentos de verificación. Espera ${waitMin} minuto(s) e intenta de nuevo.`,
         });
       }
-      const { userId, code, newPassword, users: clientUsers } = req.body || {};
+      const { userId, code, newPassword } = req.body || {};
       const cleanUserId = String(userId || '').trim();
       const cleanCode = String(code || '').trim();
-      const cleanPass = String(newPassword || '').trim();
+      const passCheck = validatePasswordStrength(newPassword, 8);
 
-      if (!cleanUserId || !cleanCode || cleanPass.length < 4) {
+      if (!cleanUserId || !/^\d{6}$/.test(cleanCode)) {
         return res.status(200).json({
           ok: false,
-          error: 'Datos incompletos o contraseña menor a 4 caracteres.',
+          error: 'Datos incompletos o código de verificación inválido.',
         });
       }
+      if (!passCheck.ok || !passCheck.value) {
+        return res.status(200).json({
+          ok: false,
+          error: passCheck.error || 'La nueva contraseña debe tener al menos 8 caracteres.',
+        });
+      }
+      const cleanPass = passCheck.value;
 
       const tokenEntry = passwordResetTokens.get(cleanUserId);
       if (!tokenEntry) {
@@ -3006,7 +3097,7 @@ async function startServer() {
         });
       }
 
-      if (tokenEntry.code !== cleanCode) {
+      if (!safeEqualStrings(tokenEntry.code, cleanCode)) {
         tokenEntry.attempts += 1;
         if (tokenEntry.attempts >= 5) {
           passwordResetTokens.delete(cleanUserId);
@@ -3025,16 +3116,11 @@ async function startServer() {
       passwordResetTokens.delete(cleanUserId);
 
       const db = readDatabase();
-      const baseUsers =
-        Array.isArray(db.users) && db.users.length > 0
-          ? db.users
-          : Array.isArray(clientUsers)
-          ? clientUsers
-          : [];
+      const baseUsers = Array.isArray(db.users) ? db.users : [];
 
       if (baseUsers.length > 0) {
         const updatedUsers = baseUsers.map((u: any) =>
-          String(u?.id) === cleanUserId ? { ...u, password: cleanPass } : u
+          String(u?.id) === cleanUserId ? { ...u, password: hashPassword(cleanPass), mustChangePassword: false } : u
         );
         writeDatabase({ users: updatedUsers });
       }
@@ -3054,7 +3140,7 @@ async function startServer() {
     } catch (err: any) {
       return res.status(200).json({
         ok: false,
-        error: err?.message || 'Error al verificar el código y restablecer la contraseña.',
+        error: safeErrorMessage(err, 'Error al verificar el código y restablecer la contraseña.'),
       });
     }
   });
