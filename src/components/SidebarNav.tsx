@@ -32,7 +32,6 @@ import {
   Building2,
   Cpu,
   Search,
-  Database,
 } from 'lucide-react';
 import {
   UserRole,
@@ -41,10 +40,6 @@ import {
   userHasModuleAccess,
   userHasAnyAdminPanelAccess,
 } from '../types/portal';
-
-const MysqlMigrationModal = React.lazy(() =>
-  import('./portal/MysqlMigrationModal').then((m) => ({ default: m.MysqlMigrationModal }))
-);
 
 interface SidebarNavProps {
   activeTab: string;
@@ -98,7 +93,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [systemOpen, setSystemOpen] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [isMysqlMigrationOpen, setIsMysqlMigrationOpen] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const isSupervisor = userRole === 'supervisor';
@@ -544,20 +538,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                     );
                   })}
 
-                  {isAdminOnly && !isLocalFile && (
-                    <button
-                      type="button"
-                      onClick={() => handleAction(() => setIsMysqlMigrationOpen(true))}
-                      title="Migrar datos selectivamente de JSON a MySQL"
-                      className={`w-full flex items-center ${
-                        isCompact ? 'justify-center px-2' : 'gap-2.5 px-2.5'
-                      } py-2 rounded-lg text-xs font-semibold text-teal-400 hover:bg-teal-500/10 transition-colors cursor-pointer`}
-                    >
-                      <Database className="w-3.5 h-3.5 shrink-0 text-teal-400" />
-                      {!isCompact && <span className="truncate">Migrar JSON → MySQL</span>}
-                    </button>
-                  )}
-
                   {canAccessBackupAndPortable && !isLocalFile && (
                     <button
                       type="button"
@@ -683,19 +663,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </div>
         )}
       </AnimatePresence>
-
-      {isAdminOnly && isMysqlMigrationOpen && (
-        <React.Suspense fallback={null}>
-          <MysqlMigrationModal
-            isOpen={isMysqlMigrationOpen}
-            onClose={() => setIsMysqlMigrationOpen(false)}
-            onMigrationComplete={() => {
-              // Recargar la vista para hidratar en UI todos los registros recién migrados a MySQL
-              window.setTimeout(() => window.location.reload(), 900);
-            }}
-          />
-        </React.Suspense>
-      )}
     </>
   );
 };

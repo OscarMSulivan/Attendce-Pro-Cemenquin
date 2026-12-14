@@ -64,9 +64,7 @@ import {
   loadPortalDbFromMysql,
   loadWhatsappConfigFromMysql,
   queryAuditLogsSql,
-  syncBiometricHubToMysql,
   syncPortalPartialToMysql,
-  syncWhatsappConfigToMysql,
 } from './server/db/mysqlStore';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -91,6 +89,7 @@ const PERSISTENT_BACKUP_SESSION_SECRET_FILE = path.join(PERSISTENT_BACKUP_DIR, '
 const PERSISTENT_BACKUP_AUDIT_FILE = path.join(PERSISTENT_BACKUP_DIR, 'audit_log.jsonl');
 
 let activeMysqlPool: SqlPool | null = null;
+let mysqlOnlyMode = false;
 
 function recordAudit(input: AuditEventInput): void {
   if (activeMysqlPool) {
@@ -389,7 +388,7 @@ function createInitialDefaultUsers(): Record<string, any>[] {
 }
 
 function readDatabase(): ServerPortalDatabase {
-  if (activeMysqlPool) {
+  if (activeMysqlPool || mysqlOnlyMode) {
     if (!cachedMemoryDb) {
       cachedMemoryDb = { users: createInitialDefaultUsers() };
     }
@@ -1337,6 +1336,7 @@ async function startServer() {
   let mysqlInitErrorCode: string | null = null;
 
   if (isMysqlEnabled()) {
+    mysqlOnlyMode = true;
     try {
       const pool = await initMysqlSchema();
       activeMysqlPool = pool;
@@ -1349,12 +1349,12 @@ async function startServer() {
       cachedMemoryDb = hydrated;
       initialBiometricHub = await loadBiometricHubFromMysql(pool);
       initialWhatsappConfig = await loadWhatsappConfigFromMysql(pool);
-      console.log('✓ Motor de base de datos activo: MySQL (12 tablas InnoDB inicializadas)');
+      console.log('✓ Motor de base de datos activo: MySQL exclusivo (12 tablas InnoDB — consultas JSON desactivadas)');
     } catch (err: any) {
       activeMysqlPool = null;
       mysqlInitErrorCode = String(err?.code || err?.errno || err?.name || 'MYSQL_INIT_ERROR').slice(0, 64);
       console.error(
-        `✗ Error inicializando MySQL (${mysqlInitErrorCode}). Usando fallback temporal JSON para evitar caída 503:`,
+        `✗ Error inicializando MySQL (${mysqlInitErrorCode}). Modo MySQL estricto activo (sin fallback a JSON):`,
         err?.message || err
       );
     }
@@ -1425,7 +1425,7 @@ async function startServer() {
     30_000,
     (Number.isFinite(Number(process.env.SESSION_IDLE_TIMEOUT_SEC))
       ? Number(process.env.SESSION_IDLE_TIMEOUT_SEC)
-      : 60) * 1000
+      : 360) * 1000
   );
   // Margen de 15s en servidor para que el reloj del cliente cierre primero de forma limpia
   const SERVER_IDLE_GRACE_MS = 15_000;
@@ -1868,20 +1868,53 @@ async function startServer() {
     return res.json({ ok: true, events });
   });
 
-  // Descarga directa de respaldo completo (data/ en .tar.gz) — exclusivo para perfil Administrador
-  app.get('/api/admin/backup', requireAuth, (req, res) => {
+  // Descarga directa de respaldo completo (.tar.gz) — desde MySQL si está activo, o desde data/ en modo JSON
+  app.get('/api/admin/backup', requireAuth, async (req, res) => {
     const authUser = (req as any).authUser as Record<string, any>;
     if (String(authUser?.role || '').toLowerCase() !== 'admin') {
       return res.status(403).json({ ok: false, error: 'Solo el Administrador General puede descargar respaldos completos.' });
     }
     ensureDataDir();
-    const targetDir = fs.existsSync(DATA_DIR) ? DATA_DIR : PERSISTENT_BACKUP_DIR;
-    if (!fs.existsSync(targetDir)) {
-      return res.status(404).json({ ok: false, error: 'No existe carpeta de datos para respaldar.' });
-    }
 
     const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
     const filename = `cemenqtime-backup-${stamp}.tar.gz`;
+
+    let targetDir = fs.existsSync(DATA_DIR) ? DATA_DIR : PERSISTENT_BACKUP_DIR;
+    let tempExportDir: string | null = null;
+
+    if (activeMysqlPool) {
+      try {
+        tempExportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cemenqtime-mysql-backup-'));
+        const [portalSnap, bioSnap, waSnap, auditSnap] = await Promise.all([
+          loadPortalDbFromMysql(activeMysqlPool),
+          loadBiometricHubFromMysql(activeMysqlPool),
+          loadWhatsappConfigFromMysql(activeMysqlPool),
+          queryAuditLogsSql(activeMysqlPool, { limit: 1000 }),
+        ]);
+        fs.writeFileSync(path.join(tempExportDir, 'portal_db.json'), JSON.stringify(portalSnap, null, 2), 'utf-8');
+        fs.writeFileSync(path.join(tempExportDir, 'biometric_hub.json'), JSON.stringify(bioSnap, null, 2), 'utf-8');
+        if (waSnap) {
+          fs.writeFileSync(path.join(tempExportDir, 'whatsapp_bot_config.json'), JSON.stringify(waSnap, null, 2), 'utf-8');
+        }
+        if (auditSnap.length > 0) {
+          fs.writeFileSync(
+            path.join(tempExportDir, 'audit_log.jsonl'),
+            auditSnap.map((e) => JSON.stringify(e)).join('\n') + '\n',
+            'utf-8'
+          );
+        }
+        if (fs.existsSync(UPLOADS_DIR)) {
+          fs.cpSync(UPLOADS_DIR, path.join(tempExportDir, 'uploads'), { recursive: true });
+        }
+        targetDir = tempExportDir;
+      } catch (err) {
+        if (tempExportDir) fs.rmSync(tempExportDir, { recursive: true, force: true });
+        return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'No se pudo generar el respaldo desde MySQL.') });
+      }
+    } else if (!fs.existsSync(targetDir)) {
+      return res.status(404).json({ ok: false, error: 'No existe carpeta de datos para respaldar.' });
+    }
+
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-store');
@@ -1896,10 +1929,23 @@ async function startServer() {
       summary: `Descargó respaldo completo del servidor (${filename})`,
     });
 
+    const cleanupTemp = () => {
+      if (tempExportDir) {
+        try {
+          fs.rmSync(tempExportDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+        tempExportDir = null;
+      }
+    };
+
     const tar = spawn('tar', ['-czf', '-', '--exclude=*.tmp.*', '-C', targetDir, '.']);
     tar.stdout.pipe(res);
+    tar.on('close', cleanupTemp);
     tar.on('error', (err) => {
       console.error('[Backup] Error ejecutando tar:', err);
+      cleanupTemp();
       if (!res.headersSent) {
         res.status(500).json({ ok: false, error: 'No se pudo generar el respaldo tar.gz en este servidor.' });
       } else {
@@ -1908,404 +1954,8 @@ async function startServer() {
     });
     req.on('close', () => {
       if (!tar.killed) tar.kill();
+      cleanupTemp();
     });
-  });
-
-  // --- MÓDULO VISUAL DE MIGRACIÓN SELECTIVA JSON -> MYSQL (EXCLUSIVO ADMINISTRADOR GENERAL) ---
-  function readJsonFromServerDirs<T>(primaryFile: string, mirrorFile: string): { data: T | null; found: boolean } {
-    for (const fp of [primaryFile, mirrorFile]) {
-      try {
-        if (fs.existsSync(fp)) {
-          return { data: JSON.parse(fs.readFileSync(fp, 'utf-8')) as T, found: true };
-        }
-      } catch {
-        // try next
-      }
-    }
-    return { data: null, found: false };
-  }
-
-  function readAuditLinesFromServerDirs(): { lines: string[]; found: boolean } {
-    for (const fp of [AUDIT_LOG_FILE, PERSISTENT_BACKUP_AUDIT_FILE]) {
-      try {
-        if (fs.existsSync(fp)) {
-          const lines = fs.readFileSync(fp, 'utf-8').split(/\r?\n/).filter((l) => l.trim());
-          return { lines, found: true };
-        }
-      } catch {
-        // try next
-      }
-    }
-    return { lines: [], found: false };
-  }
-
-  async function countMysqlTable(table: string): Promise<number> {
-    if (!activeMysqlPool) return 0;
-    try {
-      const [rows] = await activeMysqlPool.query(`SELECT COUNT(*) AS c FROM ${table}`);
-      return Number(Array.isArray(rows) && rows[0] ? (rows[0] as any).c : 0);
-    } catch {
-      return 0;
-    }
-  }
-
-  async function countMysqlKvKey(stateKey: string): Promise<number> {
-    if (!activeMysqlPool) return 0;
-    try {
-      const [rows] = await activeMysqlPool.execute(
-        'SELECT value_json FROM app_state_kv WHERE state_key = ?',
-        [stateKey]
-      );
-      const first = Array.isArray(rows) ? rows[0] : null;
-      if (!first || !(first as any).value_json) return 0;
-      const parsed = JSON.parse(String((first as any).value_json));
-      if (Array.isArray(parsed)) return parsed.length;
-      if (parsed && typeof parsed === 'object') return Object.keys(parsed).length;
-      return parsed ? 1 : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  app.get('/api/admin/mysql-migration/preview', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as any).authUser as Record<string, any>;
-      if (String(authUser?.role || '').toLowerCase() !== 'admin') {
-        return res.status(403).json({ ok: false, error: 'Solo el Administrador General puede usar el migrador MySQL.' });
-      }
-
-      const portalRes = readJsonFromServerDirs<Record<string, any>>(DB_FILE, PERSISTENT_BACKUP_DB_FILE);
-      const bioRes = readJsonFromServerDirs<Record<string, any>>(BIOMETRIC_HUB_FILE, PERSISTENT_BACKUP_BIOMETRIC_FILE);
-      const waRes = readJsonFromServerDirs<Record<string, any>>(WHATSAPP_BOT_FILE, PERSISTENT_BACKUP_WHATSAPP_FILE);
-      const auditRes = readAuditLinesFromServerDirs();
-
-      const p = portalRes.data || {};
-      const b = bioRes.data || {};
-      const w = waRes.data;
-
-      const [
-        mUsers,
-        mEmployees,
-        mDepts,
-        mSchedules,
-        mConfig,
-        mIncidents,
-        mDispersals,
-        mReleases,
-        mEvalCamps,
-        mEvalRecs,
-        mFieldCheckins,
-        mBioDevices,
-        mBioPunches,
-        mWaCfg,
-        mAuditLogs,
-      ] = await Promise.all([
-        countMysqlTable('users'),
-        countMysqlTable('employees'),
-        countMysqlKvKey('departmentsCatalog'),
-        countMysqlKvKey('horarios'),
-        countMysqlKvKey('emailConfig'),
-        countMysqlTable('incidents'),
-        countMysqlTable('dispersals'),
-        countMysqlTable('releases'),
-        countMysqlTable('evaluation_campaigns'),
-        countMysqlTable('evaluation_records'),
-        countMysqlTable('field_checkins'),
-        countMysqlTable('biometric_devices'),
-        countMysqlTable('biometric_punches'),
-        countMysqlKvKey('whatsapp_bot_config'),
-        countMysqlTable('audit_logs'),
-      ]);
-
-      const collections = [
-        {
-          key: 'users',
-          label: 'Usuarios y Accesos',
-          description: 'Cuentas de Admin, RH, Supervisores, contraseñas y configuración 2FA.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: Array.isArray(p.users) ? p.users.length : 0,
-          mysqlCount: mUsers,
-        },
-        {
-          key: 'employees',
-          label: 'Padrón de Empleados',
-          description: 'Kárdex completo de colaboradores, sueldos, puestos, CURP y listas asignadas.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: p.empleadosDB && typeof p.empleadosDB === 'object' ? Object.keys(p.empleadosDB).length : 0,
-          mysqlCount: mEmployees,
-        },
-        {
-          key: 'departments',
-          label: 'Catálogo de Departamentos y Gerencias',
-          description: 'Estructura organizacional usada en filtros y calibración salarial.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: Array.isArray(p.departmentsCatalog) ? p.departmentsCatalog.length : 0,
-          mysqlCount: mDepts,
-        },
-        {
-          key: 'schedules',
-          label: 'Horarios y Asignaciones de Turno',
-          description: 'Catálogo de horarios (ADMO, turnos) y asignaciones por empleado.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: p.horarios && typeof p.horarios === 'object' ? Object.keys(p.horarios).length : 0,
-          mysqlCount: mSchedules,
-        },
-        {
-          key: 'config',
-          label: 'Configuración General y Correo SMTP',
-          description: 'Credenciales SMTP, plantillas de correo y parámetros del sistema.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: p.config || p.emailConfig ? 1 : 0,
-          mysqlCount: mConfig > 0 ? 1 : 0,
-        },
-        {
-          key: 'biometric_devices',
-          label: 'Relojes Biométricos ZKTeco',
-          description: 'Equipos ADMS/TCP/LAN registrados, zonas horarias, delays y token de agente.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: Array.isArray(b.devices) ? b.devices.length : 0,
-          mysqlCount: mBioDevices,
-        },
-        {
-          key: 'whatsapp_config',
-          label: 'Bot de WhatsApp, Geocercas y Vínculos 1:1',
-          description: 'Configuración Meta Cloud API, geocercas y teléfonos ligados a empleados.',
-          category: 'catalogo',
-          recommendedForCleanCut: true,
-          jsonCount: w ? 1 : 0,
-          mysqlCount: mWaCfg > 0 ? 1 : 0,
-        },
-        {
-          key: 'dispersals',
-          label: 'Historial de Dispersiones de Nómina',
-          description: 'Semanas dispersadas anteriormente a supervisores.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: Array.isArray(p.dispersals) ? p.dispersals.length : 0,
-          mysqlCount: mDispersals,
-        },
-        {
-          key: 'releases',
-          label: 'Liberaciones de Nómina',
-          description: 'Estatus y aprobaciones de listas liberadas por semana.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: p.releases && typeof p.releases === 'object' ? Object.keys(p.releases).length : 0,
-          mysqlCount: mReleases,
-        },
-        {
-          key: 'incidents',
-          label: 'Bandeja de Incidencias',
-          description: 'Solicitudes de permisos, retardos, justificaciones y formatos.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: Array.isArray(p.incidents) ? p.incidents.length : 0,
-          mysqlCount: mIncidents,
-        },
-        {
-          key: 'evaluations',
-          label: 'Evaluaciones Anuales y Calibración',
-          description: 'Campañas de evaluación de desempeño y registros calificados.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount:
-            (Array.isArray(p.evaluationCampaigns) ? p.evaluationCampaigns.length : 0) +
-            (Array.isArray(p.evaluationRecords) ? p.evaluationRecords.length : 0),
-          mysqlCount: mEvalCamps + mEvalRecs,
-        },
-        {
-          key: 'field_checkins',
-          label: 'Checadas de Campo (WhatsApp)',
-          description: 'Registros históricos con GPS y fotografía de promotores en campo.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: Array.isArray(p.fieldCheckins) ? p.fieldCheckins.length : 0,
-          mysqlCount: mFieldCheckins,
-        },
-        {
-          key: 'punches',
-          label: 'Checadas Biométricas Históricas',
-          description: 'Marcajes descargados previamente de los relojes ZKTeco.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: Array.isArray(b.punches) ? b.punches.length : 0,
-          mysqlCount: mBioPunches,
-        },
-        {
-          key: 'audit_logs',
-          label: 'Bitácora de Auditoría',
-          description: 'Registro histórico de accesos y movimientos en el portal.',
-          category: 'historico',
-          recommendedForCleanCut: false,
-          jsonCount: auditRes.lines.length,
-          mysqlCount: mAuditLogs,
-        },
-      ];
-
-      return res.json({
-        ok: true,
-        dbEngine: activeMysqlPool ? 'mysql' : 'json',
-        sourceFiles: {
-          portalDb: portalRes.found,
-          biometricHub: bioRes.found,
-          whatsappConfig: waRes.found,
-          auditLog: auditRes.found,
-        },
-        collections,
-      });
-    } catch (err: any) {
-      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error analizando migración MySQL.') });
-    }
-  });
-
-  app.post('/api/admin/mysql-migration/run', requireAuth, async (req, res) => {
-    try {
-      const authUser = (req as any).authUser as Record<string, any>;
-      if (String(authUser?.role || '').toLowerCase() !== 'admin') {
-        return res.status(403).json({ ok: false, error: 'Solo el Administrador General puede ejecutar la migración.' });
-      }
-      if (!activeMysqlPool) {
-        return res.status(400).json({ ok: false, error: 'El servidor no está conectado a MySQL actualmente.' });
-      }
-
-      const body = req.body || {};
-      const groups = new Set<string>(Array.isArray(body.groups) ? body.groups.map((g: any) => String(g)) : []);
-      if (groups.size === 0) {
-        return res.status(400).json({ ok: false, error: 'Selecciona al menos una colección para migrar.' });
-      }
-
-      const isUpload = body.source === 'upload';
-      const uploaded = (body.uploaded && typeof body.uploaded === 'object' ? body.uploaded : {}) as Record<string, any>;
-
-      const portalDb: Record<string, any> = isUpload
-        ? uploaded.portalDb || {}
-        : readJsonFromServerDirs<Record<string, any>>(DB_FILE, PERSISTENT_BACKUP_DB_FILE).data || {};
-      const bioHub: Record<string, any> | null = isUpload
-        ? uploaded.biometricHub || null
-        : readJsonFromServerDirs<Record<string, any>>(BIOMETRIC_HUB_FILE, PERSISTENT_BACKUP_BIOMETRIC_FILE).data;
-      const waCfg: Record<string, any> | null = isUpload
-        ? uploaded.whatsappConfig || null
-        : readJsonFromServerDirs<Record<string, any>>(WHATSAPP_BOT_FILE, PERSISTENT_BACKUP_WHATSAPP_FILE).data;
-      const auditLines: string[] = isUpload
-        ? Array.isArray(uploaded.auditLines)
-          ? uploaded.auditLines
-          : []
-        : readAuditLinesFromServerDirs().lines;
-
-      const portalKeys = new Set<string>();
-      if (groups.has('users') && Array.isArray(portalDb.users)) {
-        portalKeys.add('users');
-        if (Array.isArray(portalDb.deletedUserIds)) portalKeys.add('deletedUserIds');
-      }
-      if (groups.has('employees') && portalDb.empleadosDB) {
-        portalKeys.add('empleadosDB');
-        if (Array.isArray(portalDb.deletedEmployeeIds)) portalKeys.add('deletedEmployeeIds');
-      }
-      if (groups.has('departments') && Array.isArray(portalDb.departmentsCatalog)) {
-        portalKeys.add('departmentsCatalog');
-      }
-      if (groups.has('schedules')) {
-        if (portalDb.horarios) portalKeys.add('horarios');
-        if (portalDb.asignaciones) portalKeys.add('asignaciones');
-        if (Array.isArray(portalDb.deletedHorarioCodes)) portalKeys.add('deletedHorarioCodes');
-      }
-      if (groups.has('config')) {
-        if (portalDb.config) portalKeys.add('config');
-        if (portalDb.emailConfig) portalKeys.add('emailConfig');
-      }
-      if (groups.has('incidents') && Array.isArray(portalDb.incidents)) portalKeys.add('incidents');
-      if (groups.has('dispersals') && Array.isArray(portalDb.dispersals)) portalKeys.add('dispersals');
-      if (groups.has('releases') && portalDb.releases) portalKeys.add('releases');
-      if (groups.has('evaluations')) {
-        if (Array.isArray(portalDb.evaluationCampaigns)) portalKeys.add('evaluationCampaigns');
-        if (Array.isArray(portalDb.evaluationRecords)) portalKeys.add('evaluationRecords');
-      }
-      if (groups.has('field_checkins') && Array.isArray(portalDb.fieldCheckins)) portalKeys.add('fieldCheckins');
-
-      if (portalKeys.size > 0) {
-        portalKeys.add('updatedAt');
-        const offloaded = transformBase64FieldsDeep(
-          { ...portalDb, updatedAt: new Date().toISOString() },
-          'offload'
-        ) as Record<string, any>;
-        await syncPortalPartialToMysql(activeMysqlPool, offloaded, portalKeys);
-
-        // Re-hidratar caché en memoria inmediatamente para que el portal muestre los datos sin reiniciar
-        const reloaded = await loadPortalDbFromMysql(activeMysqlPool);
-        cachedMemoryDb = transformBase64FieldsDeep(reloaded, 'hydrate') as ServerPortalDatabase;
-        invalidatePortalStateHttpCache();
-      }
-
-      if (bioHub && (groups.has('biometric_devices') || groups.has('punches'))) {
-        await syncBiometricHubToMysql(activeMysqlPool, {
-          devices: groups.has('biometric_devices') && Array.isArray(bioHub.devices) ? bioHub.devices : [],
-          punches: groups.has('punches') && Array.isArray(bioHub.punches) ? bioHub.punches : [],
-          agentToken: String(bioHub.agentToken || ''),
-          updatedAt: String(bioHub.updatedAt || new Date().toISOString()),
-        });
-      }
-
-      if (waCfg && groups.has('whatsapp_config')) {
-        await syncWhatsappConfigToMysql(activeMysqlPool, waCfg);
-      }
-
-      let migratedAudits = 0;
-      if (groups.has('audit_logs') && auditLines.length > 0) {
-        for (const line of auditLines) {
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed?.id) {
-              await appendAuditToMysql(activeMysqlPool, parsed);
-              migratedAudits += 1;
-            }
-          } catch {
-            // ignore malformed line
-          }
-        }
-      }
-
-      recordAudit({
-        category: 'system',
-        action: 'mysql_manual_migration',
-        actorId: String(authUser.id || ''),
-        actorName: String(authUser.name || authUser.username || ''),
-        actorRole: String(authUser.role || ''),
-        ip: getClientIp(req),
-        summary: `Ejecutó migración visual JSON -> MySQL (${Array.from(groups).join(', ')})`,
-        meta: { source: isUpload ? 'upload' : 'server', groups: Array.from(groups) },
-      });
-
-      const results: Array<{ key: string; label: string; migratedFromJson: number; mysqlCountAfter: number }> = [];
-      const addRes = async (key: string, label: string, fromJson: number, countFn: () => Promise<number>) => {
-        if (!groups.has(key)) return;
-        results.push({ key, label, migratedFromJson: fromJson, mysqlCountAfter: await countFn() });
-      };
-
-      await addRes('users', 'Usuarios', Array.isArray(portalDb.users) ? portalDb.users.length : 0, () => countMysqlTable('users'));
-      await addRes('employees', 'Empleados', portalDb.empleadosDB ? Object.keys(portalDb.empleadosDB).length : 0, () => countMysqlTable('employees'));
-      await addRes('departments', 'Departamentos', Array.isArray(portalDb.departmentsCatalog) ? portalDb.departmentsCatalog.length : 0, () => countMysqlKvKey('departmentsCatalog'));
-      await addRes('schedules', 'Horarios', portalDb.horarios ? Object.keys(portalDb.horarios).length : 0, () => countMysqlKvKey('horarios'));
-      await addRes('config', 'Configuración/SMTP', portalDb.config || portalDb.emailConfig ? 1 : 0, () => countMysqlKvKey('emailConfig'));
-      await addRes('biometric_devices', 'Relojes ZKTeco', Array.isArray(bioHub?.devices) ? bioHub!.devices.length : 0, () => countMysqlTable('biometric_devices'));
-      await addRes('whatsapp_config', 'WhatsApp Bot', waCfg ? 1 : 0, () => countMysqlKvKey('whatsapp_bot_config'));
-      await addRes('dispersals', 'Dispersiones', Array.isArray(portalDb.dispersals) ? portalDb.dispersals.length : 0, () => countMysqlTable('dispersals'));
-      await addRes('releases', 'Liberaciones', portalDb.releases ? Object.keys(portalDb.releases).length : 0, () => countMysqlTable('releases'));
-      await addRes('incidents', 'Incidencias', Array.isArray(portalDb.incidents) ? portalDb.incidents.length : 0, () => countMysqlTable('incidents'));
-      await addRes('evaluations', 'Evaluaciones', Array.isArray(portalDb.evaluationRecords) ? portalDb.evaluationRecords.length : 0, () => countMysqlTable('evaluation_records'));
-      await addRes('field_checkins', 'Checadas Campo', Array.isArray(portalDb.fieldCheckins) ? portalDb.fieldCheckins.length : 0, () => countMysqlTable('field_checkins'));
-      await addRes('punches', 'Checadas ZKTeco', Array.isArray(bioHub?.punches) ? bioHub!.punches.length : 0, () => countMysqlTable('biometric_punches'));
-      await addRes('audit_logs', 'Auditoría', migratedAudits, () => countMysqlTable('audit_logs'));
-
-      return res.json({ ok: true, results });
-    } catch (err: any) {
-      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error ejecutando la migración a MySQL.') });
-    }
   });
 
   // Endpoint para verificar sesión activa vía cookie HttpOnly
@@ -2333,6 +1983,69 @@ async function startServer() {
     }
     clearSessionCookie(req, res);
     return res.json({ ok: true });
+  });
+
+  // Desbloqueo de sesión tras pantalla de inactividad (6 min): confirma contraseña sin cerrar la vista ni perder trabajo
+  app.post('/api/auth/unlock-session', (req, res) => {
+    try {
+      const clientIp = getClientIp(req);
+      const ipLimit = loginLimiter.check(`unlock:${clientIp}`);
+      if (!ipLimit.allowed) {
+        res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          error: 'Demasiados intentos incorrectos. Espera unos minutos antes de reintentar.',
+        });
+      }
+
+      const cleanPass = String(req.body?.password || '').trim();
+      if (!cleanPass) {
+        return res.status(400).json({ ok: false, error: 'Ingresa tu contraseña para continuar.' });
+      }
+
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const payload = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
+      const requestedUserId = String(payload?.uid || req.body?.userId || '').trim();
+      if (!requestedUserId) {
+        return res.status(401).json({ ok: false, error: 'Tu sesión expiró. Inicia sesión nuevamente.' });
+      }
+
+      const db = readDatabase();
+      const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
+      const matched = usersList.find((u) => u && u.active !== false && String(u.id) === requestedUserId);
+      if (!matched) {
+        return res.status(401).json({ ok: false, error: 'Usuario no disponible.' });
+      }
+
+      const storedPass = String(matched.password || matched.employeeId || '').trim();
+      if (!storedPass || !verifyPassword(cleanPass, storedPass)) {
+        loginLimiter.recordFailure(`unlock:${clientIp}`);
+        return res.status(401).json({ ok: false, error: 'Contraseña incorrecta.' });
+      }
+
+      if (hasOtherActiveSession(req, String(matched.id))) {
+        const idleMin = Math.max(1, Math.round(SESSION_IDLE_TIMEOUT_MS / 60000));
+        return res.status(409).json({
+          ok: false,
+          error: `Tu usuario abrió sesión en otro dispositivo. Cierra la otra sesión o espera ${idleMin} min.`,
+        });
+      }
+
+      loginLimiter.reset(`unlock:${clientIp}`);
+      setSessionCookie(req, res, matched);
+      recordAudit({
+        category: 'auth',
+        action: 'session_unlocked',
+        actorId: String(matched.id),
+        actorName: String(matched.name || matched.username),
+        actorRole: String(matched.role || ''),
+        ip: clientIp,
+        summary: `Confirmó contraseña y reanudó sesión tras inactividad "${matched.name || matched.username}"`,
+      });
+      return res.json({ ok: true, user: sanitizeUserForClient(matched) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error validando contraseña.') });
+    }
   });
 
   interface TwoFactorChallenge {

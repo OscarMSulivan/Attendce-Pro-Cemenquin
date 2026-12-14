@@ -404,33 +404,29 @@ export default function App() {
   const [disperseSendEmail, setDisperseSendEmail] = useState<boolean>(true);
 
   const [isServerHydrated, setIsServerHydrated] = useState<boolean>(false);
-  const [sessionIdleTimeoutSec, setSessionIdleTimeoutSec] = useState<number>(60);
+  const [sessionIdleTimeoutSec, setSessionIdleTimeoutSec] = useState<number>(360);
   const [idleWarningSec, setIdleWarningSec] = useState<number | null>(null);
+  const [isSessionLocked, setIsSessionLocked] = useState<boolean>(false);
+  const [unlockPassword, setUnlockPassword] = useState<string>('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isUnlockingSession, setIsUnlockingSession] = useState<boolean>(false);
   const [sessionClosedNotice, setSessionClosedNotice] = useState<string | null>(null);
   const lastIdleActivityRef = useRef<number>(Date.now());
   const hasLocalEmailEditRef = useRef<boolean>(false);
 
   // Verificar cookie HttpOnly de sesión en el servidor al cargar la aplicación.
-  // Si esta pestaña no tiene marca en sessionStorage (pestaña nueva tras cerrar la anterior),
-  // cerramos la sesión del servidor para cumplir cierre al cerrar pestaña + 1 sesión única.
+  // Si cerraste la pestaña y vuelves antes de 6 minutos, la sesión sigue vigente;
+  // si pasaron más de 6 minutos sin actividad, el servidor ya la expiró automáticamente.
   useEffect(() => {
-    const hasTabSession = PortalService.isSessionAuthenticated();
     PortalService.checkServerSession().then(session => {
       if (!session) return;
       if (session.idleTimeoutSec) {
         setSessionIdleTimeoutSec(session.idleTimeoutSec);
       }
-      if (!hasTabSession) {
-        if (session.authenticated) {
-          void PortalService.logoutFromServer();
-        }
-        PortalService.setSessionAuthenticated(false);
-        setIsAuthenticated(false);
-        return;
-      }
       if (!session.authenticated) {
         PortalService.setSessionAuthenticated(false);
         setIsAuthenticated(false);
+        setIsSessionLocked(false);
         return;
       }
       if (session.user) {
@@ -448,9 +444,9 @@ export default function App() {
     });
   }, []);
 
-  // Cierre automático de sesión por inactividad (por defecto 1 minuto sin mover mouse/teclado/scroll)
+  // Bloqueo preventivo de pantalla tras 6 min de inactividad (sin cerrar la vista ni perder trabajo)
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || isSessionLocked) {
       setIdleWarningSec(null);
       return;
     }
@@ -464,8 +460,8 @@ export default function App() {
       if (now - lastIdleActivityRef.current > 500) {
         lastIdleActivityRef.current = now;
         setIdleWarningSec(null);
-        // Si el usuario está activo y pasaron >40s sin hablar con el servidor, renovar su actividad
-        if (now - lastServerKeepalive >= Math.max(20_000, timeoutMs - 20_000)) {
+        // Renovar actividad en servidor periódicamente mientras el usuario esté activo
+        if (now - lastServerKeepalive >= Math.min(120_000, Math.max(20_000, timeoutMs - 30_000))) {
           lastServerKeepalive = now;
           fetch('/api/auth/me', { cache: 'no-store' }).catch(() => {});
         }
@@ -488,13 +484,9 @@ export default function App() {
       if (remainingSec <= 0) {
         window.clearInterval(timer);
         setIdleWarningSec(null);
-        void PortalService.logoutFromServer();
-        PortalService.setSessionAuthenticated(false);
-        setIsAuthenticated(false);
-        setIsServerHydrated(false);
-        setSessionClosedNotice(
-          `Tu sesión se cerró automáticamente por inactividad (${Math.round(timeoutMs / 60000)} min).`
-        );
+        setUnlockPassword('');
+        setUnlockError(null);
+        setIsSessionLocked(true);
       } else if (remainingSec <= 15) {
         setIdleWarningSec(remainingSec);
       } else {
@@ -506,7 +498,41 @@ export default function App() {
       events.forEach(ev => window.removeEventListener(ev, markActivity));
       window.clearInterval(timer);
     };
-  }, [isAuthenticated, sessionIdleTimeoutSec]);
+  }, [isAuthenticated, isSessionLocked, sessionIdleTimeoutSec]);
+
+  const handleUnlockSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unlockPassword.trim()) {
+      setUnlockError('Ingresa tu contraseña para continuar.');
+      return;
+    }
+    setIsUnlockingSession(true);
+    setUnlockError(null);
+    try {
+      const res = await fetch('/api/auth/unlock-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          password: unlockPassword,
+          userId: currentUser?.id || activeUserId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setUnlockError(data.error || 'Contraseña incorrecta.');
+        return;
+      }
+      lastIdleActivityRef.current = Date.now();
+      setUnlockPassword('');
+      setUnlockError(null);
+      setIsSessionLocked(false);
+    } catch {
+      setUnlockError('Error de conexión al verificar tu contraseña. Intenta de nuevo.');
+    } finally {
+      setIsUnlockingSession(false);
+    }
+  };
 
   // Hidratar estado completo desde el servidor Express (/api/portal/state) solo cuando hay sesión autenticada
   useEffect(() => {
@@ -5710,9 +5736,85 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[#171821] text-slate-100 flex font-sans transition-colors">
-      {idleWarningSec !== null && (
+      {idleWarningSec !== null && !isSessionLocked && (
         <div className="ground-inverse fixed bottom-4 right-4 z-[95] px-4 py-2.5 rounded-xl bg-[#141722]/95 border border-amber-400/50 backdrop-blur-xl text-amber-100 text-xs font-bold shadow-2xl flex items-center gap-2">
-          <span>⏱ Cierre automático por inactividad en {idleWarningSec}s — mueve el mouse para continuar</span>
+          <span>⏱ Pausa por inactividad en {idleWarningSec}s — mueve el mouse para continuar</span>
+        </div>
+      )}
+
+      {isSessionLocked && (
+        <div
+          className="ground-inverse fixed inset-0 z-[200] bg-black/65 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-lock-title"
+        >
+          <form
+            onSubmit={handleUnlockSession}
+            className="w-full max-w-md rounded-2xl bg-[#181B26] border border-white/[0.12] shadow-2xl p-6 space-y-5 text-slate-100"
+          >
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[11px] font-bold uppercase tracking-wider">
+                <span>Sesión pausada por inactividad</span>
+              </div>
+              <h2 id="session-lock-title" className="text-lg font-bold text-white">
+                ¿Quieres seguir dentro de la página?
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Tu trabajo sigue intacto en pantalla. Confirma la contraseña de{' '}
+                <strong className="text-slate-200">{currentUser?.name || currentUser?.username}</strong>{' '}
+                para continuar donde te quedaste.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="session-unlock-password"
+                className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+              >
+                Contraseña de confirmación
+              </label>
+              <input
+                id="session-unlock-password"
+                type="password"
+                autoFocus
+                autoComplete="current-password"
+                value={unlockPassword}
+                onChange={(e) => {
+                  setUnlockPassword(e.target.value);
+                  if (unlockError) setUnlockError(null);
+                }}
+                placeholder="Ingresa tu contraseña"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#0F111A] border border-white/[0.12] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+              />
+              {unlockError && (
+                <p className="text-xs font-semibold text-rose-400">{unlockError}</p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isUnlockingSession}
+                onClick={() => {
+                  setIsSessionLocked(false);
+                  setUnlockPassword('');
+                  setUnlockError(null);
+                  handleLogout();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Cerrar sesión
+              </button>
+              <button
+                type="submit"
+                disabled={isUnlockingSession}
+                className="px-4 py-2.5 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isUnlockingSession ? 'Verificando...' : 'Continuar en la sesión'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
       {/* Barra Lateral de Navegación Inspirada en el Dashboard */}
