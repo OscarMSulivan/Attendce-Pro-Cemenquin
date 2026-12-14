@@ -233,6 +233,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
           to,
           ...messageBody,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -361,6 +362,7 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
       )}?fields=display_phone_number,verified_name,quality_rating`;
       const metaRes = await fetch(url, {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(10_000),
       });
       const data = await metaRes.json().catch(() => ({}));
       if (!metaRes.ok) {

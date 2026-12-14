@@ -1386,6 +1386,17 @@ async function startServer() {
     for (const [k, v] of Object.entries(secHeaders)) {
       res.setHeader(k, v);
     }
+
+    // Monitor ligero de peticiones lentas (> 500 ms) sin overhead ni servicios externos
+    if (req.path.startsWith('/api/') && req.path !== '/api/notifications/stream') {
+      const startedAt = process.hrtime.bigint();
+      res.on('finish', () => {
+        const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+        if (elapsedMs >= 500) {
+          console.warn(`[Perf:Slow] ${req.method} ${req.path} ${elapsedMs.toFixed(0)}ms (HTTP ${res.statusCode})`);
+        }
+      });
+    }
     return next();
   });
 
@@ -3394,7 +3405,10 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    const staticGzipCache = new Map<string, { buf: Buffer; contentType: string; isAsset: boolean }>();
+    const staticCompressedCache = new Map<
+      string,
+      { br?: Buffer; gzip?: Buffer; contentType: string; isAsset: boolean }
+    >();
     const COMPRESSIBLE_MIME: Record<string, string> = {
       '.js': 'application/javascript; charset=utf-8',
       '.mjs': 'application/javascript; charset=utf-8',
@@ -3404,13 +3418,19 @@ async function startServer() {
       '.json': 'application/json; charset=utf-8',
     };
 
-    // Servir JS/CSS/HTML/SVG comprimidos con GZIP en memoria (reduce ~75% el peso en carga inicial)
+    // Servir JS/CSS/HTML/SVG comprimidos con Brotli (br) o GZIP en memoria (~80% menos peso en móvil)
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       const acceptEnc = String(req.headers['accept-encoding'] || '');
-      if (!acceptEnc.includes('gzip')) return next();
+      const encoding: 'br' | 'gzip' | null = acceptEnc.includes('br')
+        ? 'br'
+        : acceptEnc.includes('gzip')
+          ? 'gzip'
+          : null;
+      if (!encoding) return next();
 
-      const cleanUrl = (req.path || '/').split('?')[0];
+      const rawPath = (req.path || '/').split('?')[0];
+      const cleanUrl = rawPath === '/' ? '/index.html' : rawPath;
       const ext = path.extname(cleanUrl).toLowerCase();
       const contentType = COMPRESSIBLE_MIME[ext];
       if (!contentType) return next();
@@ -3419,33 +3439,40 @@ async function startServer() {
       const normalizedDistPrefix = distPath.endsWith(path.sep) ? distPath : `${distPath}${path.sep}`;
       if (!resolved.startsWith(normalizedDistPrefix)) return next();
 
-      const cached = staticGzipCache.get(resolved);
-      if (cached) {
-        res.setHeader('Content-Type', cached.contentType);
-        res.setHeader('Content-Encoding', 'gzip');
+      let entry = staticCompressedCache.get(resolved);
+      if (entry && entry[encoding]) {
+        res.setHeader('Content-Type', entry.contentType);
+        res.setHeader('Content-Encoding', encoding);
         res.setHeader('Vary', 'Accept-Encoding');
         res.setHeader(
           'Cache-Control',
-          cached.isAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
+          entry.isAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
         );
-        return res.send(cached.buf);
+        return res.send(entry[encoding]);
       }
 
       try {
         if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return next();
         const rawBuf = fs.readFileSync(resolved);
-        const gzBuf = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
+        const compressed =
+          encoding === 'br'
+            ? zlib.brotliCompressSync(rawBuf, {
+                params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+              })
+            : zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
         const isAsset = cleanUrl.startsWith('/assets/');
-        staticGzipCache.set(resolved, { buf: gzBuf, contentType, isAsset });
+        entry = entry || { contentType, isAsset };
+        entry[encoding] = compressed;
+        staticCompressedCache.set(resolved, entry);
 
         res.setHeader('Content-Type', contentType);
-        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Encoding', encoding);
         res.setHeader('Vary', 'Accept-Encoding');
         res.setHeader(
           'Cache-Control',
           isAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
         );
-        return res.send(gzBuf);
+        return res.send(compressed);
       } catch {
         return next();
       }

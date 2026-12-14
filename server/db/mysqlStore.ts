@@ -71,20 +71,35 @@ async function replaceCollectionRows<T>(
   items: T[],
   buildRow: (item: T) => { pk: string; cols: string[]; vals: unknown[] }
 ): Promise<void> {
-  const keepIds: string[] = [];
+  const rows: Array<{ pk: string; cols: string[]; vals: unknown[] }> = [];
   for (const item of items) {
     const row = buildRow(item);
-    if (!row.pk) continue;
-    keepIds.push(row.pk);
-    const placeholders = row.cols.map(() => '?').join(', ');
-    const updates = row.cols
+    if (row.pk) rows.push(row);
+  }
+
+  const keepIds = rows.map((r) => r.pk);
+  if (rows.length > 0) {
+    const cols = rows[0].cols;
+    const singlePlaceholder = `(${cols.map(() => '?').join(', ')})`;
+    const updates = cols
       .filter((c) => c !== pkCol)
       .map((c) => `${c} = VALUES(${c})`)
       .join(', ');
-    await conn.execute(
-      `INSERT INTO ${table} (${row.cols.join(', ')}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updates}`,
-      row.vals
-    );
+
+    // Lotes de 200 filas por INSERT para eliminar N+1 (500 filas = 3 queries en vez de 500)
+    const BATCH_SIZE = 200;
+    for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+      const batch = rows.slice(i, i + BATCH_SIZE);
+      const placeholders = batch.map(() => singlePlaceholder).join(', ');
+      const flatVals: unknown[] = [];
+      for (const r of batch) {
+        flatVals.push(...r.vals);
+      }
+      await conn.execute(
+        `INSERT INTO ${table} (${cols.join(', ')}) VALUES ${placeholders} ON DUPLICATE KEY UPDATE ${updates}`,
+        flatVals
+      );
+    }
   }
 
   if (keepIds.length === 0) {

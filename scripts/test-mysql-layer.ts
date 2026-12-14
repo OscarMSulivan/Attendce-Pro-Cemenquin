@@ -272,3 +272,23 @@ test('MySQL Store: biométricos, consultas indexadas por fecha/empleado, WhatsAp
   assert.equal(logs.length, 1);
   assert.equal(logs[0].action, 'login_success');
 });
+
+test('MySQL Store: elimina N+1 agrupando 250 empleados en 2 INSERT por lotes en vez de 250 queries', async () => {
+  const mock = createMockMysqlPool();
+  await initMysqlSchema(mock.pool);
+  mock.executedSql.length = 0;
+
+  const empleadosDB: Record<string, any> = {};
+  for (let i = 1; i <= 250; i++) {
+    const id = String(i).padStart(5, '0');
+    empleadosDB[id] = { id, nombre: `Empleado ${i}`, jefe: 'SUPERVISOR 1', status: 'activo' };
+  }
+
+  await syncPortalPartialToMysql(mock.pool, { empleadosDB }, ['empleadosDB']);
+
+  const empInserts = mock.executedSql.filter((q) => q.sql.startsWith('INSERT INTO employees'));
+  assert.equal(empInserts.length, 2, `Esperaba 2 INSERT por lotes (200+50), recibió ${empInserts.length}`);
+
+  const loaded = await loadPortalDbFromMysql(mock.pool);
+  assert.equal(Object.keys(loaded.empleadosDB).length, 250);
+});
