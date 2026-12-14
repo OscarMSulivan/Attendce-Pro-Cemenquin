@@ -52,6 +52,20 @@ import { registerPresenceRoutes } from './server/routes/presenceRoutes';
 import { registerFieldCheckinRoutes } from './server/routes/fieldCheckinRoutes';
 import { registerBiometricRoutes } from './server/routes/biometricRoutes';
 import { registerWhatsappRoutes } from './server/routes/whatsappRoutes';
+import {
+  initMysqlSchema,
+  isMysqlEnabled,
+  type SqlPool,
+} from './server/db/mysqlPool';
+import {
+  appendAuditToMysql,
+  enqueueMysqlWrite,
+  loadBiometricHubFromMysql,
+  loadPortalDbFromMysql,
+  loadWhatsappConfigFromMysql,
+  queryAuditLogsSql,
+  syncPortalPartialToMysql,
+} from './server/db/mysqlStore';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.CEMENQTIME_DATA_DIR
@@ -74,7 +88,19 @@ const PERSISTENT_BACKUP_WHATSAPP_FILE = path.join(PERSISTENT_BACKUP_DIR, 'whatsa
 const PERSISTENT_BACKUP_SESSION_SECRET_FILE = path.join(PERSISTENT_BACKUP_DIR, '.session_secret');
 const PERSISTENT_BACKUP_AUDIT_FILE = path.join(PERSISTENT_BACKUP_DIR, 'audit_log.jsonl');
 
+let activeMysqlPool: SqlPool | null = null;
+
 function recordAudit(input: AuditEventInput): void {
+  if (activeMysqlPool) {
+    const entry = {
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      ts: input.ts || new Date().toISOString(),
+      ...input,
+    };
+    const pool = activeMysqlPool;
+    void enqueueMysqlWrite('audit_log', () => appendAuditToMysql(pool, entry));
+    return;
+  }
   appendAuditEvent(AUDIT_LOG_FILE, PERSISTENT_BACKUP_AUDIT_FILE, input);
 }
 const SESSION_COOKIE_NAME = 'cemenqtime_session';
@@ -361,6 +387,12 @@ function createInitialDefaultUsers(): Record<string, any>[] {
 }
 
 function readDatabase(): ServerPortalDatabase {
+  if (activeMysqlPool) {
+    if (!cachedMemoryDb) {
+      cachedMemoryDb = { users: createInitialDefaultUsers() };
+    }
+    return cachedMemoryDb;
+  }
   try {
     ensureDataDir();
     // Si la carpeta ./data del proyecto fue limpiada en un deploy/push, restaurar automáticamente del espejo en ~/.cemenqtime_data
@@ -878,6 +910,36 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
     updatedAt: new Date().toISOString(),
   };
   const diskSnapshot = transformBase64FieldsDeep(updated, 'offload');
+
+  if (activeMysqlPool) {
+    const pool = activeMysqlPool;
+    const changedKeys = new Set<string>(Object.keys(cleanPartial));
+    if (mergedUsers) changedKeys.add('users');
+    if (mergedDeletedUserIdsSet.size > 0) changedKeys.add('deletedUserIds');
+    if (mergedHorarios) changedKeys.add('horarios');
+    if (mergedDeletedHorariosSet.size > 0) changedKeys.add('deletedHorarioCodes');
+    if (mergedReleases) changedKeys.add('releases');
+    if (mergedIncidents) changedKeys.add('incidents');
+    if (mergedEmpleadosDB) changedKeys.add('empleadosDB');
+    if (mergedAsignaciones) changedKeys.add('asignaciones');
+    if (mergedEventosDB) changedKeys.add('eventosDB');
+    if (mergedReportes) changedKeys.add('reportes');
+    if (mergedDispersals) changedKeys.add('dispersals');
+    if (mergedConfig) changedKeys.add('config');
+    if (mergedEmailConfig) changedKeys.add('emailConfig');
+    if (mergedEvaluationCampaigns !== undefined) changedKeys.add('evaluationCampaigns');
+    if (mergedEvaluationRecords !== undefined) changedKeys.add('evaluationRecords');
+    if (mergedDepartmentsCatalog !== undefined) changedKeys.add('departmentsCatalog');
+    changedKeys.add('updatedAt');
+
+    invalidatePortalStateHttpCache();
+    cachedMemoryDb = updated;
+    void enqueueMysqlWrite('portal_db', () =>
+      syncPortalPartialToMysql(pool, diskSnapshot as Record<string, any>, changedKeys)
+    );
+    return updated;
+  }
+
   const serializedJson = JSON.stringify(diskSnapshot);
   const uniqueSuffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   const tmpFile = `${DB_FILE}.tmp.${uniqueSuffix}`;
@@ -1268,6 +1330,31 @@ function broadcastRealtimeEvent(payload: Record<string, unknown>) {
 }
 
 async function startServer() {
+  let initialBiometricHub: { devices: any[]; punches: any[]; agentToken: string; updatedAt: string } | null = null;
+  let initialWhatsappConfig: Record<string, any> | null = null;
+
+  if (isMysqlEnabled()) {
+    try {
+      const pool = await initMysqlSchema();
+      activeMysqlPool = pool;
+      const loadedDb = await loadPortalDbFromMysql(pool);
+      const hydrated = transformBase64FieldsDeep(loadedDb, 'hydrate') as ServerPortalDatabase;
+      if (!Array.isArray(hydrated.users) || hydrated.users.length === 0) {
+        hydrated.users = createInitialDefaultUsers();
+        await syncPortalPartialToMysql(pool, transformBase64FieldsDeep(hydrated, 'offload') as Record<string, any>, ['users']);
+      }
+      cachedMemoryDb = hydrated;
+      initialBiometricHub = await loadBiometricHubFromMysql(pool);
+      initialWhatsappConfig = await loadWhatsappConfigFromMysql(pool);
+      console.log('✓ Motor de base de datos activo: MySQL (12 tablas InnoDB inicializadas)');
+    } catch (err) {
+      console.error('✗ Error inicializando MySQL. Verifica variables MYSQL_*:', err);
+      throw err;
+    }
+  } else {
+    console.log('✓ Motor de base de datos activo: JSON local (data/)');
+  }
+
   const app = express();
   app.disable('x-powered-by');
 
@@ -1465,6 +1552,7 @@ async function startServer() {
     res.json({
       status: 'ok',
       service: 'CemenQtime — Servidor RH, Nóminas y CONTPAQi',
+      dbEngine: activeMysqlPool ? 'mysql' : 'json',
       uptime: Math.round(process.uptime()),
       connectedRealtimeClients: sseClients.size,
     });
@@ -1756,10 +1844,18 @@ async function startServer() {
   });
 
   // Consulta de bitácora de auditoría inmutable (solo lectura para Admin / RH)
-  app.get('/api/audit/logs', requireAdminOrRh, (req, res) => {
+  app.get('/api/audit/logs', requireAdminOrRh, async (req, res) => {
     const category = String(req.query.category || '').trim();
     const search = String(req.query.search || '').trim();
     const limit = Number(req.query.limit) || 200;
+    if (activeMysqlPool) {
+      try {
+        const events = await queryAuditLogsSql(activeMysqlPool, { category, search, limit });
+        return res.json({ ok: true, events });
+      } catch (err) {
+        return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error consultando auditoría.') });
+      }
+    }
     const events = readAuditEvents(AUDIT_LOG_FILE, { category, search, limit });
     return res.json({ ok: true, events });
   });
@@ -3162,6 +3258,9 @@ async function startServer() {
     whatsappBotFile: WHATSAPP_BOT_FILE,
     persistentBackupWhatsappFile: PERSISTENT_BACKUP_WHATSAPP_FILE,
     fieldCheckinTokens,
+    mysqlPool: activeMysqlPool,
+    initialBiometricHub,
+    initialWhatsappConfig,
   };
 
   registerPresenceRoutes(routeCtx);

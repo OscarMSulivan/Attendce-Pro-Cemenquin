@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { getClientIp, verifyMetaWebhookSignature } from '../../src/services/serverSecurity';
 import type { GeofenceConfig } from '../../src/utils/geofence';
+import { enqueueMysqlWrite, syncWhatsappConfigToMysql } from '../db/mysqlStore';
 import type { ServerRouteContext } from './types';
 
 export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
@@ -15,6 +16,8 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     persistentBackupDir: PERSISTENT_BACKUP_DIR,
     whatsappBotFile: WHATSAPP_BOT_FILE,
     persistentBackupWhatsappFile: PERSISTENT_BACKUP_WHATSAPP_FILE,
+    mysqlPool,
+    initialWhatsappConfig,
   } = ctx;
 
   const cleanupExpiredFieldTokens = () => {
@@ -72,7 +75,49 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
     return `${token.slice(0, 6)}••••••••${token.slice(-6)}`;
   }
 
+  let cachedWhatsappConfig: WhatsAppBotConfig | null = null;
+  if (mysqlPool && initialWhatsappConfig && typeof initialWhatsappConfig === 'object') {
+    cachedWhatsappConfig = {
+      enabled: Boolean(initialWhatsappConfig.enabled),
+      phoneNumberId: String(initialWhatsappConfig.phoneNumberId || '').trim(),
+      accessToken: String(initialWhatsappConfig.accessToken || '').trim(),
+      appSecret: String(initialWhatsappConfig.appSecret || '').trim(),
+      verifyToken:
+        String(initialWhatsappConfig.verifyToken || '').trim() ||
+        `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
+      portalUrl: String(initialWhatsappConfig.portalUrl || '').trim(),
+      geofences: Array.isArray(initialWhatsappConfig.geofences) ? initialWhatsappConfig.geofences : [],
+      phoneBindings:
+        initialWhatsappConfig.phoneBindings && typeof initialWhatsappConfig.phoneBindings === 'object'
+          ? initialWhatsappConfig.phoneBindings
+          : {},
+      recentLogs: Array.isArray(initialWhatsappConfig.recentLogs)
+        ? initialWhatsappConfig.recentLogs.slice(0, 40)
+        : [],
+      updatedAt: initialWhatsappConfig.updatedAt || new Date().toISOString(),
+    };
+  }
+
   function readWhatsAppBotConfig(): WhatsAppBotConfig {
+    if (mysqlPool) {
+      if (!cachedWhatsappConfig) {
+        cachedWhatsappConfig = {
+          enabled: false,
+          phoneNumberId: '',
+          accessToken: '',
+          appSecret: '',
+          verifyToken: `cemenqtime_wa_${crypto.randomBytes(6).toString('hex')}`,
+          portalUrl: '',
+          geofences: [],
+          phoneBindings: {},
+          recentLogs: [],
+          updatedAt: new Date().toISOString(),
+        };
+        writeWhatsAppBotConfig(cachedWhatsappConfig);
+      }
+      return cachedWhatsappConfig;
+    }
+
     ensureDataDir();
     const candidates = [WHATSAPP_BOT_FILE, PERSISTENT_BACKUP_WHATSAPP_FILE];
     for (const fp of candidates) {
@@ -120,9 +165,17 @@ export function registerWhatsappRoutes(ctx: ServerRouteContext): void {
   }
 
   function writeWhatsAppBotConfig(cfg: WhatsAppBotConfig): void {
-    ensureDataDir();
     cfg.updatedAt = new Date().toISOString();
     cfg.recentLogs = (cfg.recentLogs || []).slice(0, 40);
+    cachedWhatsappConfig = cfg;
+
+    if (mysqlPool) {
+      const snapshot = { ...cfg };
+      void enqueueMysqlWrite('whatsapp_config', () => syncWhatsappConfigToMysql(mysqlPool, snapshot));
+      return;
+    }
+
+    ensureDataDir();
     const payload = JSON.stringify(cfg);
     const tmp = `${WHATSAPP_BOT_FILE}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, payload, 'utf-8');

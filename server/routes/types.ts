@@ -5,6 +5,7 @@
 import type express from 'express';
 import type { AuditEventInput } from '../../src/services/serverAudit';
 import type { GeofenceConfig } from '../../src/utils/geofence';
+import type { SqlPool } from '../db/mysqlPool';
 
 export interface ServerFieldCheckinSession {
   token: string;
@@ -37,4 +38,7 @@ export interface ServerRouteContext {
   whatsappBotFile: string;
   persistentBackupWhatsappFile: string;
   fieldCheckinTokens: Map<string, ServerFieldCheckinSession>;
+  mysqlPool: SqlPool | null;
+  initialBiometricHub?: { devices: any[]; punches: any[]; agentToken: string; updatedAt: string } | null;
+  initialWhatsappConfig?: Record<string, any> | null;
 }

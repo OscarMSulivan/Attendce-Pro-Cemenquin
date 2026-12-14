@@ -12,7 +12,8 @@
     "start:ts": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "migrate:mysql": "tsx scripts/migrate-json-to-mysql.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -23,6 +24,7 @@
     "file-saver": "^2.0.5",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "mysql2": "^3.11.5",
     "nodemailer": "^10.4.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

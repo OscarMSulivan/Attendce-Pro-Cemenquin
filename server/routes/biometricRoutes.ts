@@ -16,6 +16,11 @@ import {
 } from '../../src/services/zkProtocol';
 import { getClientIp, isAdminOrRhUser } from '../../src/services/serverSecurity';
 import { validateDevicePayload } from '../../src/services/serverValidation';
+import {
+  enqueueMysqlWrite,
+  queryBiometricPunchesSql,
+  syncBiometricHubToMysql,
+} from '../db/mysqlStore';
 import type { ServerRouteContext } from './types';
 
 export function registerBiometricRoutes(ctx: ServerRouteContext): void {
@@ -28,6 +33,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     persistentBackupDir: PERSISTENT_BACKUP_DIR,
     biometricHubFile: BIOMETRIC_HUB_FILE,
     persistentBackupBiometricFile: PERSISTENT_BACKUP_BIOMETRIC_FILE,
+    mysqlPool,
+    initialBiometricHub,
   } = ctx;
 
   // ============================================================================
@@ -54,7 +61,33 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     }
   }
 
+  if (mysqlPool && initialBiometricHub) {
+    cachedBiometricHub = {
+      devices: Array.isArray(initialBiometricHub.devices) ? initialBiometricHub.devices : [],
+      punches: Array.isArray(initialBiometricHub.punches) ? initialBiometricHub.punches : [],
+      agentToken:
+        typeof initialBiometricHub.agentToken === 'string' && initialBiometricHub.agentToken.length >= 16
+          ? initialBiometricHub.agentToken
+          : crypto.randomBytes(24).toString('hex'),
+      updatedAt: initialBiometricHub.updatedAt || new Date().toISOString(),
+    };
+    refreshKnownSerials(cachedBiometricHub);
+  }
+
   function readBiometricHub(): BiometricHubStore {
+    if (mysqlPool) {
+      if (!cachedBiometricHub) {
+        cachedBiometricHub = {
+          devices: [],
+          punches: [],
+          agentToken: crypto.randomBytes(24).toString('hex'),
+          updatedAt: new Date().toISOString(),
+        };
+        writeBiometricHub(cachedBiometricHub);
+      }
+      return cachedBiometricHub;
+    }
+
     ensureDataDir();
     const candidates = [BIOMETRIC_HUB_FILE, PERSISTENT_BACKUP_BIOMETRIC_FILE];
     for (const filePath of candidates) {
@@ -96,20 +129,34 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return fresh;
   }
 
-  function writeBiometricHub(store: BiometricHubStore): void {
-    ensureDataDir();
+  function writeBiometricHub(store: BiometricHubStore, onlyNewPunches?: BiometricPunchRecord[]): void {
     store.updatedAt = new Date().toISOString();
+    cachedBiometricHub = store;
+    refreshKnownSerials(store);
+
+    if (mysqlPool) {
+      const snapshot = {
+        devices: [...store.devices],
+        punches: onlyNewPunches ? [...onlyNewPunches] : [...store.punches],
+        agentToken: store.agentToken,
+        updatedAt: store.updatedAt,
+      };
+      void enqueueMysqlWrite('biometric_hub', () =>
+        syncBiometricHubToMysql(mysqlPool, snapshot, onlyNewPunches ? { onlyNewPunches } : undefined)
+      );
+      return;
+    }
+
+    ensureDataDir();
     const payload = JSON.stringify(store);
     const tmp = `${BIOMETRIC_HUB_FILE}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, payload, 'utf-8');
     fs.renameSync(tmp, BIOMETRIC_HUB_FILE);
-    cachedBiometricHub = store;
     try {
       cachedBiometricMtimeMs = fs.statSync(BIOMETRIC_HUB_FILE).mtimeMs;
     } catch {
       cachedBiometricMtimeMs = Date.now();
     }
-    refreshKnownSerials(store);
 
     // Espejo asíncrono en respaldo persistente fuera del repo
     try {
@@ -1000,12 +1047,31 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     });
   });
 
-  app.get('/api/biometric/punches', requireAuth, (req, res) => {
+  app.get('/api/biometric/punches', requireAuth, async (req, res) => {
     const startDate = String(req.query.startDate || '').trim();
     const endDate = String(req.query.endDate || '').trim();
     const rawEmp = String(req.query.employeeId || '').trim();
     const normEmp = rawEmp ? normalizeBiometricEmpId(rawEmp) : '';
     const store = readBiometricHub();
+
+    if (mysqlPool) {
+      try {
+        const sqlRes = await queryBiometricPunchesSql(mysqlPool, {
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+          employeeId: normEmp || undefined,
+          limit: 5000,
+        });
+        return res.json({
+          ok: true,
+          punches: sqlRes.punches,
+          totalMatched: sqlRes.totalMatched,
+          totalStored: store.punches.length,
+        });
+      } catch (err) {
+        console.warn('[BiometricHub] Fallback a caché en memoria tras error SQL:', err);
+      }
+    }
 
     const filtered = store.punches.filter(p => {
       if (startDate && p.date < startDate) return false;
