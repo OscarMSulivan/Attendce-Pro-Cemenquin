@@ -58,8 +58,8 @@ export function isMysqlEnabled(): boolean {
   return Boolean(getMysqlEnvConfig());
 }
 
-export async function getMysqlPool(): Promise<SqlPool> {
-  if (sharedPool) return sharedPool;
+export async function getMysqlPool(hostOverride?: string): Promise<SqlPool> {
+  if (sharedPool && !hostOverride) return sharedPool;
   const cfg = getMysqlEnvConfig();
   if (!cfg) {
     throw new Error(
@@ -75,8 +75,8 @@ export async function getMysqlPool(): Promise<SqlPool> {
     throw new Error('El paquete mysql2/promise no expone createPool.');
   }
 
-  sharedPool = createPool({
-    host: cfg.host,
+  const pool = createPool({
+    host: hostOverride || cfg.host,
     port: cfg.port,
     database: cfg.database,
     user: cfg.user,
@@ -90,16 +90,43 @@ export async function getMysqlPool(): Promise<SqlPool> {
     timezone: 'Z',
   }) as SqlPool;
 
-  return sharedPool;
+  sharedPool = pool;
+  return pool;
 }
 
 export async function initMysqlSchema(pool?: SqlPool): Promise<SqlPool> {
-  const activePool = pool || (await getMysqlPool());
-  for (const stmt of MYSQL_SCHEMA_STATEMENTS) {
-    await activePool.query(stmt.sql);
+  if (pool) {
+    for (const stmt of MYSQL_SCHEMA_STATEMENTS) {
+      await pool.query(stmt.sql);
+    }
+    schemaReady = true;
+    return pool;
   }
-  schemaReady = true;
-  return activePool;
+
+  const cfg = getMysqlEnvConfig();
+  const tryInit = async (hostOverride?: string): Promise<SqlPool> => {
+    const activePool = await getMysqlPool(hostOverride);
+    for (const stmt of MYSQL_SCHEMA_STATEMENTS) {
+      await activePool.query(stmt.sql);
+    }
+    schemaReady = true;
+    return activePool;
+  };
+
+  try {
+    return await tryInit();
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const altHost =
+      cfg?.host === '127.0.0.1' ? 'localhost' : cfg?.host === 'localhost' ? '127.0.0.1' : null;
+    if (altHost && (code === 'ECONNREFUSED' || code === 'ENOENT' || code === 'ETIMEDOUT')) {
+      console.warn(`[MySQL] Falló conexión a ${cfg?.host} (${code}); reintentando con ${altHost}...`);
+      await closeMysqlPool().catch(() => {});
+      return await tryInit(altHost);
+    }
+    await closeMysqlPool().catch(() => {});
+    throw err;
+  }
 }
 
 export function isMysqlSchemaReady(): boolean {

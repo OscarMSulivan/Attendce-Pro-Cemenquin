@@ -1332,6 +1332,7 @@ function broadcastRealtimeEvent(payload: Record<string, unknown>) {
 async function startServer() {
   let initialBiometricHub: { devices: any[]; punches: any[]; agentToken: string; updatedAt: string } | null = null;
   let initialWhatsappConfig: Record<string, any> | null = null;
+  let mysqlInitErrorCode: string | null = null;
 
   if (isMysqlEnabled()) {
     try {
@@ -1347,9 +1348,13 @@ async function startServer() {
       initialBiometricHub = await loadBiometricHubFromMysql(pool);
       initialWhatsappConfig = await loadWhatsappConfigFromMysql(pool);
       console.log('✓ Motor de base de datos activo: MySQL (12 tablas InnoDB inicializadas)');
-    } catch (err) {
-      console.error('✗ Error inicializando MySQL. Verifica variables MYSQL_*:', err);
-      throw err;
+    } catch (err: any) {
+      activeMysqlPool = null;
+      mysqlInitErrorCode = String(err?.code || err?.errno || err?.name || 'MYSQL_INIT_ERROR').slice(0, 64);
+      console.error(
+        `✗ Error inicializando MySQL (${mysqlInitErrorCode}). Usando fallback temporal JSON para evitar caída 503:`,
+        err?.message || err
+      );
     }
   } else {
     console.log('✓ Motor de base de datos activo: JSON local (data/)');
@@ -1552,7 +1557,8 @@ async function startServer() {
     res.json({
       status: 'ok',
       service: 'CemenQtime — Servidor RH, Nóminas y CONTPAQi',
-      dbEngine: activeMysqlPool ? 'mysql' : 'json',
+      dbEngine: activeMysqlPool ? 'mysql' : mysqlInitErrorCode ? 'json_fallback' : 'json',
+      ...(mysqlInitErrorCode ? { mysqlErrorCode: mysqlInitErrorCode } : {}),
       uptime: Math.round(process.uptime()),
       connectedRealtimeClients: sseClients.size,
     });
