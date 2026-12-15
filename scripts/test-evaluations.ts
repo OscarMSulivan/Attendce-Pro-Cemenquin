@@ -627,5 +627,57 @@ test('11. Importación Excel detecta e importa Sueldo, Departamento y Gerencia s
   assert.equal(carlos.incidencias.retardos, 2);
 });
 
+test('14. Liberación paulatina por secciones (Departamentos, Listas, Gerencias) valida fechas inicio/fin', async () => {
+  const { getRecordSectionAccess } = await import('../src/types/evaluations');
+  const baseCamp: any = {
+    id: 'camp_sec',
+    nombre: 'Anual 2026',
+    anioEmision: 2026,
+    anioIncidencias: 2025,
+    status: 'activa',
+    rules: DEFAULT_INCIDENCE_RULES,
+    sectionReleaseEnabled: true,
+    sectionReleaseMode: 'departamento',
+    sectionReleases: {
+      PRODUCCION: { habilitada: true, fechaInicio: '2026-12-10', fechaFin: '2026-12-20' },
+      OPERACIONES: { habilitada: true, fechaInicio: '2026-12-21', fechaFin: '2026-12-28' },
+      ALMACEN: { habilitada: true, fechaInicio: '2026-12-01', fechaFin: '2026-12-05' },
+    },
+    creadaPor: 'RH',
+    creadaEn: '2026-12-01T00:00:00Z',
+  };
+
+  const rProd = { supervisor: 'JUAN', departamento: 'Produccion', area: 'Planta', gerencia: 'Industrial' };
+  const rOper = { supervisor: 'MARIA', departamento: 'Operaciones', area: 'Planta', gerencia: 'Logistica' };
+  const rAlm = { supervisor: 'LUIS', departamento: 'Almacen', area: 'Bodega', gerencia: 'Logistica' };
+  const rOtro = { supervisor: 'ANA', departamento: 'Ventas', area: 'Comercial', gerencia: 'Comercial' };
+
+  assert.equal(getRecordSectionAccess(baseCamp, rProd, '2026-12-15').open, true);
+  assert.equal(getRecordSectionAccess(baseCamp, rOper, '2026-12-15').open, false);
+  assert.equal(getRecordSectionAccess(baseCamp, rOper, '2026-12-15').status, 'programada');
+  assert.equal(getRecordSectionAccess(baseCamp, rAlm, '2026-12-15').open, false);
+  assert.equal(getRecordSectionAccess(baseCamp, rAlm, '2026-12-15').status, 'vencida');
+  assert.equal(getRecordSectionAccess(baseCamp, rOtro, '2026-12-15').open, false);
+  assert.equal(getRecordSectionAccess(baseCamp, rOtro, '2026-12-15').status, 'pendiente');
+
+  // Modo por Listas de Supervisor y por Gerencias
+  const supCamp = {
+    ...baseCamp,
+    sectionReleaseMode: 'supervisor',
+    sectionReleases: { JUAN: { habilitada: true, fechaInicio: '2026-12-10', fechaFin: '2026-12-20' } },
+  };
+  assert.equal(getRecordSectionAccess(supCamp, rProd, '2026-12-15').open, true);
+  assert.equal(getRecordSectionAccess(supCamp, rOper, '2026-12-15').open, false);
+
+  const gerCamp = {
+    ...baseCamp,
+    sectionReleaseMode: 'gerencia',
+    sectionReleases: { LOGISTICA: { habilitada: true, fechaInicio: '2026-12-10', fechaFin: '2026-12-20' } },
+  };
+  assert.equal(getRecordSectionAccess(gerCamp, rOper, '2026-12-15').open, true);
+  assert.equal(getRecordSectionAccess(gerCamp, rProd, '2026-12-15').open, false);
+});
+
+
 
 

@@ -126,3 +126,29 @@ test('3. ConversiÃ³n a EventsDB (DayEventStore) con filtro de semana y generaciÃ
   assert.equal(script.includes('tok_test_1234567890'), true);
   assert.equal(script.includes('192.168.1.201'), true);
 });
+
+test('mergeEventsDBWithDbPriority da prioridad absoluta a BD sobre Excel por empleado', async () => {
+  const { mergeEventsDBWithDbPriority } = await import('../src/parsers/biometricParser');
+  const dbPunches = parseAdmsAttlogBody(
+    ['615\t2026-11-30 08:01:00\t0\t1', '615\t2026-11-30 17:05:00\t1\t1'].join('\n'),
+    { deviceName: 'UA860' }
+  );
+  const excelPunches = parseAdmsAttlogBody(
+    [
+      '615\t2026-11-30 09:30:00\t0\t1', // Debe IGNORARSE porque 00615 ya existe en BD
+      '700\t2026-11-30 07:50:00\t0\t1', // Debe TOMARSE porque 00700 NO tiene checadas en BD
+    ].join('\n'),
+    { deviceName: 'Excel' }
+  );
+
+  const dbEvents = convertBiometricPunchesToEventsDB(dbPunches).eventsDB;
+  const excelEvents = convertBiometricPunchesToEventsDB(excelPunches).eventsDB;
+
+  const res = mergeEventsDBWithDbPriority(dbEvents, excelEvents, '2026-11-30', '2026-12-06');
+  assert.deepEqual(res.dbEmployeeIds, ['00615']);
+  assert.deepEqual(res.excelFallbackEmployeeIds, ['00700']);
+  assert.deepEqual(res.ignoredExcelEmployeeIds, ['00615']);
+  assert.deepEqual(res.merged['00615']['2026-11-30'].todas, ['08:01', '17:05']);
+  assert.deepEqual(res.merged['00700']['2026-11-30'].todas, ['07:50']);
+});
+

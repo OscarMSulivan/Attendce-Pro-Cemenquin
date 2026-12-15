@@ -334,3 +334,97 @@ export function mergeEventsDB(base: EventsDB, incoming: EventsDB): EventsDB {
   return merged;
 }
 
+/**
+ * Combina checadas de la BD del servidor (Relojes Biométricos + WhatsApp) con un archivo Excel/CSV subido,
+ * aplicando PRIORIDAD ABSOLUTA a la BD por empleado:
+ * - Si un empleado tiene al menos 1 checada en `dbEvents` dentro del rango `[startISO, endISO]`,
+ *   se usan EXCLUSIVAMENTE sus checadas de la BD (lo que venga en `excelEvents` para ese empleado se ignora).
+ * - Solo si el empleado NO tiene checadas en `dbEvents` en el periodo, se toman sus eventos de `excelEvents`.
+ */
+export function mergeEventsDBWithDbPriority(
+  dbEvents: EventsDB,
+  excelEvents: EventsDB,
+  startISO?: string,
+  endISO?: string
+): {
+  merged: EventsDB;
+  dbEmployeeIds: string[];
+  excelFallbackEmployeeIds: string[];
+  ignoredExcelEmployeeIds: string[];
+} {
+  const inRange = (iso: string) => {
+    if (startISO && iso < startISO) return false;
+    if (endISO && iso > endISO) return false;
+    return true;
+  };
+
+  const dayHasPunches = (d?: EventsDB[string][string]): boolean => {
+    if (!d) return false;
+    if (Array.isArray(d.registrosCrudos) && d.registrosCrudos.length > 0) return true;
+    if (Array.isArray(d.todas) && d.todas.length > 0) return true;
+    if (Object.values(d.entradas || {}).some(arr => Array.isArray(arr) && arr.length > 0)) return true;
+    if (Object.values(d.salidas || {}).some(arr => Array.isArray(arr) && arr.length > 0)) return true;
+    return false;
+  };
+
+  const dbEmployeeSet = new Set<string>();
+  const filteredDbEvents: EventsDB = {};
+
+  Object.entries(dbEvents || {}).forEach(([empId, empDates]) => {
+    const normId = normalizeEmployeeId(empId) || empId;
+    Object.entries(empDates || {}).forEach(([iso, day]) => {
+      if (!inRange(iso) || !dayHasPunches(day)) return;
+      if (!filteredDbEvents[normId]) filteredDbEvents[normId] = {};
+      filteredDbEvents[normId][iso] = day;
+      dbEmployeeSet.add(normId);
+    });
+  });
+
+  const excelFallbackSet = new Set<string>();
+  const ignoredExcelSet = new Set<string>();
+  const filteredExcelEvents: EventsDB = {};
+
+  Object.entries(excelEvents || {}).forEach(([empId, empDates]) => {
+    const normId = normalizeEmployeeId(empId) || empId;
+    let hasExcelInWeek = false;
+    Object.entries(empDates || {}).forEach(([iso, day]) => {
+      if (!inRange(iso) || !dayHasPunches(day)) return;
+      hasExcelInWeek = true;
+      if (dbEmployeeSet.has(normId)) {
+        ignoredExcelSet.add(normId);
+        return;
+      }
+      if (!filteredExcelEvents[normId]) filteredExcelEvents[normId] = {};
+      filteredExcelEvents[normId][iso] = day;
+      excelFallbackSet.add(normId);
+    });
+    if (hasExcelInWeek && dbEmployeeSet.has(normId)) {
+      ignoredExcelSet.add(normId);
+    }
+  });
+
+  // Preservar también días fuera de la semana actual de excelEvents para no perder otras semanas cargadas en memoria
+  const preservedOtherWeeks: EventsDB = {};
+  Object.entries(excelEvents || {}).forEach(([empId, empDates]) => {
+    const normId = normalizeEmployeeId(empId) || empId;
+    Object.entries(empDates || {}).forEach(([iso, day]) => {
+      if (inRange(iso) || !day) return;
+      if (!preservedOtherWeeks[normId]) preservedOtherWeeks[normId] = {};
+      preservedOtherWeeks[normId][iso] = day;
+    });
+  });
+
+  const merged = mergeEventsDB(
+    mergeEventsDB(preservedOtherWeeks, filteredExcelEvents),
+    filteredDbEvents
+  );
+
+  return {
+    merged,
+    dbEmployeeIds: Array.from(dbEmployeeSet),
+    excelFallbackEmployeeIds: Array.from(excelFallbackSet),
+    ignoredExcelEmployeeIds: Array.from(ignoredExcelSet),
+  };
+}
+
+

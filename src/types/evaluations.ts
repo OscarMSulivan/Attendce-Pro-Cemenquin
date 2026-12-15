@@ -185,6 +185,16 @@ export const DEFAULT_CALIBRATION_CONFIG: CalibrationConfig = {
   gerenciasConfirmadas: {},
 };
 
+export type SectionReleaseMode = 'departamento' | 'supervisor' | 'gerencia';
+
+export interface EvaluationSectionRelease {
+  habilitada: boolean;
+  fechaInicio?: string; // YYYY-MM-DD
+  fechaFin?: string;    // YYYY-MM-DD
+  liberadaEn?: string;
+  liberadaPor?: string;
+}
+
 export interface EvaluationCampaign {
   id: string;
   nombre: string;
@@ -194,11 +204,95 @@ export interface EvaluationCampaign {
   fechaLimite?: string;
   rules: IncidenceScoringRules;
   calibrationConfig?: CalibrationConfig;
+  /** Liberación paulatina por secciones (Listas de Supervisor, Departamentos o Gerencias) */
+  sectionReleaseEnabled?: boolean;
+  sectionReleaseMode?: SectionReleaseMode;
+  sectionReleases?: Record<string, EvaluationSectionRelease>;
   creadaPor: string;
   creadaEn: string;
   abiertaEn?: string;
   cerradaEn?: string;
   actualizadaEn?: string;
+}
+
+export function getRecordSectionKey(
+  campaign: EvaluationCampaign,
+  record: Pick<EmployeeEvaluationRecord, 'supervisor' | 'departamento' | 'area' | 'gerencia'>
+): string {
+  const mode: SectionReleaseMode = campaign.sectionReleaseMode || 'departamento';
+  if (mode === 'supervisor') {
+    return (record.supervisor || 'SIN LISTA').trim().toUpperCase();
+  }
+  if (mode === 'gerencia') {
+    const dept = (record.departamento || record.area || '').trim();
+    const mapped =
+      record.gerencia ||
+      campaign.calibrationConfig?.departamentoGerenciaMap?.[dept] ||
+      campaign.calibrationConfig?.departamentoGerenciaMap?.[dept.toUpperCase()];
+    return (mapped || 'SIN GERENCIA').trim().toUpperCase();
+  }
+  return (record.departamento || record.area || 'SIN DEPARTAMENTO').trim().toUpperCase();
+}
+
+export function getRecordSectionAccess(
+  campaign: EvaluationCampaign,
+  record: Pick<EmployeeEvaluationRecord, 'supervisor' | 'departamento' | 'area' | 'gerencia'>,
+  todayISO: string = new Date().toISOString().slice(0, 10)
+): {
+  open: boolean;
+  status: 'abierta' | 'pendiente' | 'programada' | 'vencida' | 'cerrada';
+  sectionKey: string;
+  reason: string;
+  fechaInicio?: string;
+  fechaFin?: string;
+} {
+  const sectionKey = getRecordSectionKey(campaign, record);
+  if (campaign.status === 'cerrada') {
+    return { open: false, status: 'cerrada', sectionKey, reason: 'Campaña cerrada' };
+  }
+  if (campaign.status !== 'activa') {
+    return { open: false, status: 'pendiente', sectionKey, reason: 'Campaña en borrador' };
+  }
+  if (!campaign.sectionReleaseEnabled) {
+    return { open: true, status: 'abierta', sectionKey, reason: 'Abierta' };
+  }
+  const rel = campaign.sectionReleases?.[sectionKey];
+  if (!rel || !rel.habilitada) {
+    return {
+      open: false,
+      status: 'pendiente',
+      sectionKey,
+      reason: `Sección "${sectionKey}" aún no liberada por RH`,
+    };
+  }
+  if (rel.fechaInicio && todayISO < rel.fechaInicio) {
+    return {
+      open: false,
+      status: 'programada',
+      sectionKey,
+      fechaInicio: rel.fechaInicio,
+      fechaFin: rel.fechaFin,
+      reason: `Programada del ${rel.fechaInicio}${rel.fechaFin ? ` al ${rel.fechaFin}` : ''}`,
+    };
+  }
+  if (rel.fechaFin && todayISO > rel.fechaFin) {
+    return {
+      open: false,
+      status: 'vencida',
+      sectionKey,
+      fechaInicio: rel.fechaInicio,
+      fechaFin: rel.fechaFin,
+      reason: `Periodo cerrado el ${rel.fechaFin}`,
+    };
+  }
+  return {
+    open: true,
+    status: 'abierta',
+    sectionKey,
+    fechaInicio: rel.fechaInicio,
+    fechaFin: rel.fechaFin,
+    reason: rel.fechaFin ? `Abierta hasta ${rel.fechaFin}` : 'Abierta',
+  };
 }
 
 export type EvaluationRecordStatus = 'pendiente' | 'en_progreso' | 'completada';

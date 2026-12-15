@@ -1039,11 +1039,37 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const startDate = String(req.query.startDate || '').trim() || undefined;
     const endDate = String(req.query.endDate || '').trim() || undefined;
     const store = readBiometricHub();
-    const converted = convertBiometricPunchesToEventsDB(store.punches, { startDate, endDate });
+
+    // Unificar checadas de Relojes Biométricos + Checadas de WhatsApp/Campo almacenadas en BD
+    const db = ctx.readDatabase();
+    const fieldCheckins = Array.isArray(db.fieldCheckins) ? (db.fieldCheckins as any[]) : [];
+    const waPunches: BiometricPunchRecord[] = fieldCheckins
+      .filter(fc => fc && fc.employeeId && fc.isoDate && fc.hora)
+      .map(fc => {
+        const ts = String(fc.timestamp || `${fc.isoDate}T${fc.hora}:00`);
+        return {
+          id: String(fc.id || `wa_${fc.employeeId}_${fc.isoDate}_${fc.hora}`),
+          deviceId: 'whatsapp_gps',
+          deviceName: `WhatsApp GPS (${fc.puntoVenta || 'Campo'})`,
+          employeeId: normalizeBiometricEmpId(String(fc.employeeId)),
+          timestamp: ts,
+          date: String(fc.isoDate),
+          time: String(fc.hora).slice(0, 5),
+          punchState: fc.tipo === 'salida' ? '1' : '0',
+          verifyMode: 'WhatsApp GPS',
+          source: 'adms',
+          receivedAt: ts,
+        };
+      });
+
+    const combinedPunches = [...store.punches, ...waPunches];
+    const converted = convertBiometricPunchesToEventsDB(combinedPunches, { startDate, endDate });
     return res.json({
       ok: true,
       ...converted,
-      totalStoredPunches: store.punches.length,
+      biometricStoredPunches: store.punches.length,
+      whatsappStoredPunches: waPunches.length,
+      totalStoredPunches: combinedPunches.length,
     });
   });
 

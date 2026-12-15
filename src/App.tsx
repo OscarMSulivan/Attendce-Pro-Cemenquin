@@ -186,6 +186,19 @@ export default function App() {
     fileName: string;
     skippedCount: number;
   } | null>(null);
+  const [pendingRedispersePrompt, setPendingRedispersePrompt] = useState<{
+    reason: string;
+    semanaNumero: number;
+    semanaPeriodo: string;
+    affectedSupervisors: string[];
+  } | null>(null);
+  const [pendingRedisperseReminder, setPendingRedisperseReminder] = useState<{
+    semanaNumero: number;
+    semanaPeriodo: string;
+    affectedSupervisors: string[];
+    changesCount: number;
+  } | null>(null);
+  const [isExplicitSaving, setIsExplicitSaving] = useState<boolean>(false);
 
   // Semanas de nómina (soporte multi-año 2025-2028+)
   const [selectedYear, setSelectedYear] = useState<number>(() => {
@@ -2644,9 +2657,14 @@ export default function App() {
     try {
       const [startISO, endISO] = selectedWeek.split('|');
 
-      // 1. Consultar automáticamente si ya existen checadas descargadas en Relojes Biométricos para esta semana
+      // 1. Consultar automáticamente checadas en nuestras BDs (Relojes Biométricos + WhatsApp GPS)
+      //    PRIORIDAD ABSOLUTA A LA BD: si el empleado tiene checadas en BD en la semana,
+      //    el archivo Excel/CSV subido NO reemplaza ni mezcla sus registros.
       let combinedEvents = eventosDB;
       let biometricMatchedCount = 0;
+      let dbPriorityEmpCount = 0;
+      let excelFallbackEmpCount = 0;
+      let ignoredExcelEmpCount = 0;
       try {
         const bioRes = await fetch(
           `/api/biometric/events?startDate=${encodeURIComponent(startISO)}&endDate=${encodeURIComponent(endISO)}`
@@ -2654,9 +2672,18 @@ export default function App() {
         if (bioRes.ok) {
           const bioData = await bioRes.json();
           if (bioData?.ok && bioData.eventsDB && Object.keys(bioData.eventsDB).length > 0) {
-            const { mergeEventsDB } = await import('./parsers/biometricParser');
-            combinedEvents = mergeEventsDB(combinedEvents, bioData.eventsDB);
+            const { mergeEventsDBWithDbPriority } = await import('./parsers/biometricParser');
+            const priorityResult = mergeEventsDBWithDbPriority(
+              bioData.eventsDB,
+              eventosDB,
+              startISO,
+              endISO
+            );
+            combinedEvents = priorityResult.merged;
             biometricMatchedCount = Number(bioData.matchedCount || 0);
+            dbPriorityEmpCount = priorityResult.dbEmployeeIds.length;
+            excelFallbackEmpCount = priorityResult.excelFallbackEmployeeIds.length;
+            ignoredExcelEmpCount = priorityResult.ignoredExcelEmployeeIds.length;
           }
         }
       } catch (bioErr) {
@@ -2665,9 +2692,9 @@ export default function App() {
 
       if (Object.keys(combinedEvents).length === 0) {
         setIsGenerating(false);
-        setStatusMessage('No se encontraron checadas en los relojes biométricos ni en Excel para esta semana.');
+        setStatusMessage('No se encontraron checadas en las BDs (Relojes/WhatsApp) ni en Excel para esta semana.');
         setStatusType('warning');
-        alert('No se encontraron checadas en los relojes biométricos para este periodo. Sube un archivo Excel o descarga las checadas desde Relojes Checadores.');
+        alert('No se encontraron checadas en las BDs para este periodo. Sube un archivo Excel o descarga las checadas desde Relojes Checadores.');
         return;
       }
 
@@ -2780,14 +2807,21 @@ export default function App() {
         return next;
       });
 
-      const bioHint =
-        biometricMatchedCount > 0
-          ? ` (incluye ${biometricMatchedCount} checadas biométricas automáticas)`
-          : '';
-      setStatusMessage(
-        `✓ Reporte Semana ${targetWeekNum} generado (${syncedCalculados.length} colaboradores${bioHint}). Guardado en historial como "Pendiente de dispersar".`
-      );
+      const priorityParts: string[] = [];
+      if (dbPriorityEmpCount > 0) {
+        priorityParts.push(`${dbPriorityEmpCount} desde BD (Relojes/WhatsApp · ${biometricMatchedCount} checadas)`);
+      }
+      if (excelFallbackEmpCount > 0) {
+        priorityParts.push(`${excelFallbackEmpCount} complementados con Excel`);
+      }
+      if (ignoredExcelEmpCount > 0) {
+        priorityParts.push(`${ignoredExcelEmpCount} protegidos contra sobrescritura del Excel`);
+      }
+      const bioHint = priorityParts.length > 0 ? ` [${priorityParts.join(' · ')}]` : '';
+      const genMsg = `✓ Reporte Semana ${targetWeekNum} generado (${syncedCalculados.length} colaboradores)${bioHint}. Prioridad absoluta a BD.`;
+      setStatusMessage(genMsg);
       setStatusType('success');
+      showToast(genMsg, 'success', 'Listas Generadas (Prioridad BD)');
     } catch (err: any) {
       console.error(err);
       setStatusMessage(`✗ Error en cálculo: ${err.message}`);
@@ -3067,6 +3101,10 @@ export default function App() {
       `Registró "${newIncidence || 'Asistencia'}" en #${normTargetId} (${isoDate})`,
       true
     );
+    checkAndPromptRedisperse(
+      `Modificaste la incidencia del colaborador #${normTargetId} (${isoDate})`,
+      [normTargetId]
+    );
   };
 
   // Actualización en tiempo real cuando el usuario corrige o intercambia Entrada / Salida manualmente en la tabla
@@ -3203,6 +3241,10 @@ export default function App() {
       'working',
       `Editó checada de #${normTargetId} (${newEntrada} - ${newSalida})`,
       true
+    );
+    checkAndPromptRedisperse(
+      `Modificaste las checadas de #${normTargetId} (${isoDate}: ${newEntrada || '—'} / ${newSalida || '—'})`,
+      [normTargetId]
     );
   };
 
@@ -3916,6 +3958,77 @@ export default function App() {
     ]
   );
 
+  // Detectar si un cambio de horario o checada afecta listas ya dispersadas y pedir re-dispersión al usuario
+  const checkAndPromptRedisperse = useCallback(
+    (reason: string, affectedEmployeeIds?: string[]) => {
+      if (currentUser.role !== 'admin' && currentUser.role !== 'rh') return;
+      const openDispersed =
+        dispersals.find(
+          d =>
+            !d.cancelada &&
+            !d.cerrada &&
+            !d.pendienteDispersar &&
+            d.semanaPeriodo === selectedWeek
+        ) ||
+        dispersals.find(d => !d.cancelada && !d.cerrada && !d.pendienteDispersar);
+      if (!openDispersed) return;
+
+      const notifiedList = Array.isArray(openDispersed.supervisoresNotificados)
+        ? openDispersed.supervisoresNotificados
+        : [];
+      let affectedSupervisors: string[] = [];
+
+      if (Array.isArray(affectedEmployeeIds) && affectedEmployeeIds.length > 0) {
+        const supSet = new Set<string>();
+        affectedEmployeeIds.forEach(rawId => {
+          const normId = normalizeEmployeeId(rawId) || rawId;
+          const emp = empleadosDB[normId] || empleadosDB[rawId];
+          if (emp?.jefe) {
+            const sup = normalizeSupervisorName(emp.jefe);
+            if (notifiedList.length === 0 || notifiedList.includes(sup)) {
+              supSet.add(sup);
+            }
+          }
+        });
+        affectedSupervisors = Array.from(supSet);
+      } else {
+        affectedSupervisors = notifiedList;
+      }
+
+      if (affectedSupervisors.length === 0) return;
+
+      setPendingRedispersePrompt({
+        reason,
+        semanaNumero: openDispersed.semanaNumero,
+        semanaPeriodo: openDispersed.semanaPeriodo,
+        affectedSupervisors,
+      });
+    },
+    [currentUser.role, dispersals, empleadosDB, selectedWeek]
+  );
+
+  // Guardado explícito bajo demanda para dar certeza al usuario de que sus cambios quedaron persistidos en MySQL
+  const handleExplicitSaveAll = useCallback(async () => {
+    setIsExplicitSaving(true);
+    try {
+      await PortalService.pushToServer({
+        horarios,
+        asignaciones,
+        empleadosDB,
+        reportes,
+        resumen,
+        dispersals,
+      });
+      setStatusMessage('✓ Todos los cambios fueron guardados y confirmados en el servidor (MySQL).');
+      setStatusType('success');
+      showToast('Todos los horarios, asignaciones y checadas quedaron guardados en MySQL.', 'success', 'Cambios Guardados');
+    } catch {
+      showToast('No se pudo confirmar el guardado con el servidor. Intenta de nuevo.', 'error', 'Error al Guardar');
+    } finally {
+      setIsExplicitSaving(false);
+    }
+  }, [horarios, asignaciones, empleadosDB, reportes, resumen, dispersals, showToast]);
+
   // Guardar Horario
   const handleSaveHorario = (code: string, newConfig: ScheduleConfig) => {
     const cleanCode = code.trim().toUpperCase();
@@ -3928,10 +4041,19 @@ export default function App() {
     StorageService.saveEmployees(mergedEmp);
 
     recalculateReportsWithUpdatedSchedules(mergedEmp, updated, eventosDB, asignaciones);
+    void PortalService.pushToServer({ horarios: updated, empleadosDB: mergedEmp });
 
-    setStatusMessage(`✓ Horario "${cleanCode}" guardado y sincronizado con la lista`);
+    const affectedIds = Object.entries(asignaciones)
+      .filter(([, hor]) => (hor || '').trim().toUpperCase() === cleanCode)
+      .map(([id]) => id);
+    checkAndPromptRedisperse(
+      `Modificaste el horario "${cleanCode}"`,
+      affectedIds.length > 0 ? affectedIds : undefined
+    );
+
+    setStatusMessage(`✓ Horario "${cleanCode}" guardado en MySQL y sincronizado con la lista`);
     setStatusType('success');
-    showToast(`Horario "${cleanCode}" guardado y recalculado en todos los colaboradores asignados.`, 'success', 'Turno Guardado');
+    showToast(`Horario "${cleanCode}" guardado en MySQL y recalculado en todos los colaboradores asignados.`, 'success', 'Turno Guardado');
   };
 
   // Eliminar Horario
@@ -3997,10 +4119,15 @@ export default function App() {
     StorageService.saveEmployees(updatedEmp);
 
     recalculateReportsWithUpdatedSchedules(updatedEmp, horarios, eventosDB, updatedAsig);
+    void PortalService.pushToServer({ asignaciones: updatedAsig, empleadosDB: updatedEmp });
+    checkAndPromptRedisperse(
+      `Cambiaste el horario de ${baseEmp.nombre || `#${normId}`} a ${cleanCode || 'ADMO'}`,
+      [normId]
+    );
 
-    setStatusMessage(`✓ Horario ${cleanCode || 'ADMO'} asignado y recalculado para colaborador #${normId}`);
+    setStatusMessage(`✓ Horario ${cleanCode || 'ADMO'} guardado y recalculado para colaborador #${normId}`);
     setStatusType('success');
-    showToast(`Horario ${cleanCode || 'ADMO'} asignado y recalculado en la nómina del colaborador #${normId}.`, 'success', 'Horario Asignado');
+    showToast(`Horario ${cleanCode || 'ADMO'} guardado en MySQL y recalculado en la nómina del colaborador #${normId}.`, 'success', 'Horario Asignado');
   };
 
   // Asignar Horario Masivo
@@ -4033,10 +4160,15 @@ export default function App() {
     StorageService.saveEmployees(finalEmp);
 
     recalculateReportsWithUpdatedSchedules(finalEmp, horarios, eventosDB, updatedAsig);
+    void PortalService.pushToServer({ asignaciones: updatedAsig, empleadosDB: finalEmp });
+    checkAndPromptRedisperse(
+      `Asignaste el horario ${cleanCode || 'ADMO'} a ${empIds.length} colaborador(es)`,
+      empIds
+    );
 
-    setStatusMessage(`✓ Horario ${cleanCode || 'ADMO'} asignado y recalculado en ${empIds.length} colaboradores`);
+    setStatusMessage(`✓ Horario ${cleanCode || 'ADMO'} guardado y recalculado en ${empIds.length} colaboradores`);
     setStatusType('success');
-    showToast(`Horario ${cleanCode || 'ADMO'} asignado y recalculado en ${empIds.length} colaboradores.`, 'success', 'Asignación Masiva');
+    showToast(`Horario ${cleanCode || 'ADMO'} guardado en MySQL y recalculado en ${empIds.length} colaboradores.`, 'success', 'Asignación Masiva');
   };
 
   // Exportar respaldo JSON
@@ -6590,6 +6722,138 @@ export default function App() {
         onConfirm={handleConfirmNewEmployees}
         onClose={() => setPendingNewEmployees(null)}
       />
+
+      {/* Modal de confirmación para Re-dispersar listas cuando RH/Admin modifica un horario o checada */}
+      {pendingRedispersePrompt && (
+        <div
+          className="fixed inset-0 z-[190] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-[#1C1F2B] border border-white/[0.12] shadow-2xl p-6 space-y-4 text-slate-100">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Cambio guardado en MySQL
+                </span>
+                <h3 className="text-base font-extrabold text-white mt-2">
+                  ¿Re-dispersar listas actualizadas?
+                </h3>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              <strong className="text-white">{pendingRedispersePrompt.reason}.</strong> Esto afecta a{' '}
+              <strong className="text-[#A9DFD8]">
+                {pendingRedispersePrompt.affectedSupervisors.length} lista(s)
+              </strong>{' '}
+              que ya estaban dispersadas en la{' '}
+              <strong className="text-white">Semana {pendingRedispersePrompt.semanaNumero}</strong>:
+            </p>
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2.5 rounded-xl bg-black/25 border border-white/[0.06]">
+              {pendingRedispersePrompt.affectedSupervisors.map(sup => (
+                <span
+                  key={sup}
+                  className="px-2 py-0.5 rounded-md bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/25 text-[11px] font-bold"
+                >
+                  {sup}
+                </span>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Si re-dispersas ahora, el supervisor recibirá inmediatamente la lista recalculada con tu cambio. Si vas a hacer más ajustes, puedes guardar y re-dispersar todo junto al terminar.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingRedisperseReminder(prev => {
+                    const mergedSups = Array.from(
+                      new Set([
+                        ...(prev?.semanaNumero === pendingRedispersePrompt.semanaNumero
+                          ? prev.affectedSupervisors
+                          : []),
+                        ...pendingRedispersePrompt.affectedSupervisors,
+                      ])
+                    );
+                    return {
+                      semanaNumero: pendingRedispersePrompt.semanaNumero,
+                      semanaPeriodo: pendingRedispersePrompt.semanaPeriodo,
+                      affectedSupervisors: mergedSups,
+                      changesCount:
+                        (prev?.semanaNumero === pendingRedispersePrompt.semanaNumero
+                          ? prev.changesCount
+                          : 0) + 1,
+                    };
+                  });
+                  setPendingRedispersePrompt(null);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                Solo guardar (re-dispersar después)
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const p = pendingRedispersePrompt;
+                  setPendingRedispersePrompt(null);
+                  setPendingRedisperseReminder(null);
+                  await handleExplicitSaveAll();
+                  handleDisperseWeek(
+                    p.semanaNumero,
+                    p.semanaPeriodo,
+                    `Actualización de horario/checadas: ${p.reason}`,
+                    p.affectedSupervisors,
+                    true
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d6ce] text-[#171821] text-xs font-extrabold cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Guardar y Re-dispersar ahora
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barra flotante discreta para Admin/RH: Guardar cambios explícitamente en MySQL y/o Re-dispersar listas pendientes */}
+      {(currentUser.role === 'admin' || currentUser.role === 'rh') &&
+        (portalTab === 'nomina' || portalTab === 'empleados' || portalTab === 'consultas') && (
+          <div className="fixed bottom-4 left-4 lg:left-[272px] z-[80] flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isExplicitSaving}
+              onClick={() => void handleExplicitSaveAll()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1C1F2B]/95 hover:bg-[#25293A] border border-[#A9DFD8]/35 text-[#A9DFD8] text-xs font-bold shadow-xl backdrop-blur-md cursor-pointer disabled:opacity-60"
+              title="Guarda y confirma explícitamente tus cambios de horarios, asignaciones y checadas en MySQL"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {isExplicitSaving ? 'Guardando en MySQL...' : 'Guardar cambios'}
+            </button>
+            {pendingRedisperseReminder && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const rem = pendingRedisperseReminder;
+                  setPendingRedisperseReminder(null);
+                  await handleExplicitSaveAll();
+                  handleDisperseWeek(
+                    rem.semanaNumero,
+                    rem.semanaPeriodo,
+                    `Actualización acumulada (${rem.changesCount} cambio(s) de horario/checadas)`,
+                    rem.affectedSupervisors,
+                    true
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 text-xs font-bold shadow-xl backdrop-blur-md cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Re-dispersar Semana {pendingRedisperseReminder.semanaNumero} ({pendingRedisperseReminder.affectedSupervisors.length} lista(s))
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Paleta de comandos global (Ctrl+K / ⌘K) */}
       <CommandPalette

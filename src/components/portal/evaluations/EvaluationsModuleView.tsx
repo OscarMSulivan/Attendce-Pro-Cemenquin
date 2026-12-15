@@ -36,11 +36,14 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_INCIDENCE_RULES,
+  getRecordSectionAccess,
   type EmployeeEvaluationRecord,
   type EvaluationCampaign,
   type EvaluationCampaignStatus,
   type EvaluationRecordStatus,
+  type EvaluationSectionRelease,
   type IncidenceScoringRules,
+  type SectionReleaseMode,
 } from '../../../types/evaluations';
 import {
   getUserAllowedLists,
@@ -62,6 +65,7 @@ import { EvaluationExcelImportModal } from './EvaluationExcelImportModal';
 import { EvaluationFormModal } from './EvaluationFormModal';
 import { PaginationBar } from '../../ui/PaginationBar';
 import { CalibrationPanel } from './CalibrationPanel';
+import { SectionReleasesPanel } from './SectionReleasesPanel';
 
 export interface EvaluationsModuleViewProps {
   currentUser: PortalUser;
@@ -674,7 +678,7 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
     );
   };
 
-  // Aplicar incidencias mapeadas desde el analizador inteligente de Excel
+  // Aplicar incidencias mapeadas desde Excel (re-dispersión segura: JAMAŚ sobrescribe evaluaciones ya contestadas)
   const handleApplyMappedRecords = (
     finalCampaignRecords: EmployeeEvaluationRecord[],
     summary: { matchedCount: number; untouchedCount: number; addedUnmatchedCount: number },
@@ -683,14 +687,81 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
     const otherCampaignRecords = records.filter(
       (r) => r.campaignId !== activeCampaign.id,
     );
-    onSaveBundle(campaigns, [...otherCampaignRecords, ...finalCampaignRecords]);
+    const existingById = new Map<string, EmployeeEvaluationRecord>(
+      records
+        .filter((r) => r.campaignId === activeCampaign.id)
+        .map((r) => [r.id, r]),
+    );
+
+    let preservedEvaluatedCount = 0;
+    const safeMergedRecords = finalCampaignRecords.map((incoming) => {
+      const prev = existingById.get(incoming.id);
+      if (!prev) return incoming;
+      const hasAnyCompetency = Object.values(prev.competencias || {}).some(
+        (v) => v !== null && v !== undefined,
+      );
+      const alreadyEvaluated =
+        prev.status === 'completada' || prev.status === 'en_progreso' || hasAnyCompetency;
+      if (!alreadyEvaluated) return incoming;
+
+      preservedEvaluatedCount++;
+      // Conservar intacto todo lo ya evaluado/calibrado y actualizar únicamente incidencias + recalcular final
+      const merged: EmployeeEvaluationRecord = {
+        ...prev,
+        incidencias: incoming.incidencias,
+        incidenciasPersonalizadas:
+          incoming.incidenciasPersonalizadas ?? prev.incidenciasPersonalizadas,
+        actualizadaEn: new Date().toISOString(),
+      };
+      return recalculateRecordWithRules(merged, activeCampaign.rules);
+    });
+
+    onSaveBundle(campaigns, [...otherCampaignRecords, ...safeMergedRecords]);
     setShowImportModal(false);
     const extraText =
       summary.addedUnmatchedCount > 0
-        ? ` y ${summary.addedUnmatchedCount} agregado(s) fuera del padrón`
+        ? ` · ${summary.addedUnmatchedCount} agregado(s) fuera del padrón`
+        : '';
+    const preservedText =
+      preservedEvaluatedCount > 0
+        ? ` · ${preservedEvaluatedCount} evaluación(es) ya contestadas conservadas intactas`
         : '';
     onShowToast(
-      `Incidencias vinculadas por No. Empleado: ${summary.matchedCount} actualizado(s)${extraText}.`,
+      `Incidencias re-dispersadas: ${summary.matchedCount} actualizado(s)${extraText}${preservedText}.`,
+      'success',
+    );
+  };
+
+  // Guardar configuración de liberación paulatina por secciones (Listas / Departamentos / Gerencias)
+  const handleSaveSectionConfig = (next: {
+    sectionReleaseEnabled: boolean;
+    sectionReleaseMode: SectionReleaseMode;
+    sectionReleases: Record<string, EvaluationSectionRelease>;
+  }) => {
+    if (!activeCampaign) return;
+    const now = new Date().toISOString();
+    const updatedCampaigns = campaigns.map((c) =>
+      c.id === activeCampaign.id
+        ? {
+            ...c,
+            sectionReleaseEnabled: next.sectionReleaseEnabled,
+            sectionReleaseMode: next.sectionReleaseMode,
+            sectionReleases: next.sectionReleases,
+            actualizadaEn: now,
+          }
+        : c,
+    );
+    onSaveBundle(updatedCampaigns, records);
+    const modeLabel =
+      next.sectionReleaseMode === 'supervisor'
+        ? 'Listas de Supervisor'
+        : next.sectionReleaseMode === 'gerencia'
+        ? 'Gerencias'
+        : 'Departamentos';
+    onShowToast(
+      next.sectionReleaseEnabled
+        ? `Liberación por secciones (${modeLabel}) guardada en MySQL.`
+        : 'Liberación global activada (todas las secciones abiertas).',
       'success',
     );
   };
@@ -1217,6 +1288,15 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
               </div>
 
               {/* Avance por Supervisor (solo isManager, contraíble por defecto) */}
+              {isManager && activeCampaign.status !== 'cerrada' && (
+                <SectionReleasesPanel
+                  campaign={activeCampaign}
+                  records={campaignRecords}
+                  currentUserName={currentUser.name}
+                  onSaveSectionConfig={handleSaveSectionConfig}
+                />
+              )}
+
               {isManager && supervisorProgress.length > 0 && (
                 <div className="bg-[#21222D] border border-white/[0.08] rounded-2xl overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
@@ -1655,9 +1735,10 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                       </thead>
                       <tbody className="divide-y divide-white/[0.05] text-sm">
                         {paginatedRecords.map((rec) => {
+                          const sectionAccess = getRecordSectionAccess(activeCampaign, rec);
                           const isReadOnly =
                             activeCampaign.status === 'cerrada' ||
-                            (!isManager && rec.status === 'completada');
+                            (!isManager && (rec.status === 'completada' || !sectionAccess.open));
                           const statusMeta = RECORD_STATUS_META[rec.status];
 
                           return (
@@ -1729,6 +1810,15 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
                                 >
                                   {statusMeta.label}
                                 </span>
+                                {activeCampaign.sectionReleaseEnabled && (
+                                  <div
+                                    className={`text-[10px] mt-0.5 font-semibold ${
+                                      sectionAccess.open ? 'text-emerald-300/80' : 'text-amber-300/90'
+                                    }`}
+                                  >
+                                    {sectionAccess.reason}
+                                  </div>
+                                )}
                                 {rec.reabiertaPor &&
                                   rec.status === 'en_progreso' && (
                                     <div className="text-[10px] text-amber-300/80 mt-0.5">
@@ -1973,7 +2063,9 @@ export const EvaluationsModuleView: React.FC<EvaluationsModuleViewProps> = ({
           currentUser={currentUser}
           readOnly={
             activeCampaign.status === 'cerrada' ||
-            (!isManager && selectedRecord.status === 'completada')
+            (!isManager &&
+              (selectedRecord.status === 'completada' ||
+                !getRecordSectionAccess(activeCampaign, selectedRecord).open))
           }
           onSave={handleSaveEvaluation}
           onClose={() => setSelectedRecord(null)}
