@@ -66,6 +66,12 @@ import { SupervisorReleaseModal } from './components/portal/SupervisorReleaseMod
 import { SendPayrollEmailModal } from './components/portal/SendPayrollEmailModal';
 import { LoginView } from './components/portal/LoginView';
 import { ForcePasswordChangeModal } from './components/portal/ForcePasswordChangeModal';
+import { ForceTwoFactorSetupModal } from './components/portal/ForceTwoFactorSetupModal';
+import { RolePickerModal } from './components/portal/RolePickerModal';
+import {
+  NewEmployeeAssignmentDraft,
+  NewEmployeesDetectedModal,
+} from './components/portal/NewEmployeesDetectedModal';
 import { DisperseByListModal } from './components/portal/DisperseByListModal';
 import {
   DayResolutionPayload,
@@ -123,6 +129,7 @@ import { PushNotificationService } from './services/pushNotificationService';
 import {
   DepartmentRecord,
   PortalUser,
+  UserRole,
   IncidentRequest,
   PayrollRelease,
   PayrollDispersal,
@@ -133,6 +140,7 @@ import {
   UserLivePresence,
   LiveActivityLogEntry,
   getUserAllowedLists,
+  getUserRoles,
   userHasModuleAccess,
   userHasAnyAdminPanelAccess,
   doesIncidentSkipRHValidation,
@@ -172,6 +180,12 @@ export default function App() {
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isExportingAll, setIsExportingAll] = useState<boolean>(false);
   const [isSendEmailModalOpen, setIsSendEmailModalOpen] = useState<boolean>(false);
+  const [pendingRoleSelection, setPendingRoleSelection] = useState<boolean>(false);
+  const [pendingNewEmployees, setPendingNewEmployees] = useState<{
+    employees: Employee[];
+    fileName: string;
+    skippedCount: number;
+  } | null>(null);
 
   // Semanas de nómina (soporte multi-año 2025-2028+)
   const [selectedYear, setSelectedYear] = useState<number>(() => {
@@ -1958,7 +1972,7 @@ export default function App() {
   // 1. Cargar Base de Empleados (Fusión Acumulativa Multi-Empresa + sincronización de Status Activo/Inactivo)
   const handleLoadEmployees = async (file: File, empresaOverride?: string) => {
     setIsLoadingEmployees(true);
-    setStatusMessage('Fusionando catálogo de empleados y sincronizando estatus Activo/Inactivo...');
+    setStatusMessage('Validando IDs de empleados contra el padrón actual (sin sobrescribir registros existentes)...');
     setStatusType('info');
 
     try {
@@ -1970,86 +1984,96 @@ export default function App() {
         ...empleadosDB,
       };
 
-      const nextAsignaciones = { ...asignaciones };
+      const existingIds = new Set<string>();
+      Object.keys(baseCatalog).forEach(k => {
+        const nid = normalizeEmployeeId(k) || k;
+        if (nid) existingIds.add(nid);
+      });
+
       const nowISO = new Date().toISOString();
-      let addedCount = 0;
-      let updatedCount = 0;
-      let deactivatedCount = 0;
-      let reactivatedCount = 0;
-      const inactiveIdsSet = new Set<string>();
+      const detectedNew: Employee[] = [];
+      let skippedExistingCount = 0;
 
       Object.values(result.empleados).forEach(incEmp => {
         const normId = normalizeEmployeeId(incEmp.id) || incEmp.id;
-        const existing = baseCatalog[normId];
-        if (!existing) {
-          addedCount++;
-        } else {
-          updatedCount++;
+        if (!normId) return;
+        if (existingIds.has(normId)) {
+          skippedExistingCount++;
+          return;
         }
-
-        // Determinar el estatus final del colaborador
-        const prevStatus: 'activo' | 'inactivo' = existing?.status || 'activo';
-        const nextStatus: 'activo' | 'inactivo' = incEmp.status
-          ? incEmp.status
-          : result.hasStatusColumn
-          ? 'activo'
-          : prevStatus;
-
-        if (nextStatus === 'inactivo') {
-          inactiveIdsSet.add(normId);
-          if (prevStatus !== 'inactivo' || !existing) {
-            deactivatedCount++;
-          }
-        } else if (prevStatus === 'inactivo' && nextStatus === 'activo') {
-          reactivatedCount++;
-        }
-
-        // Si el empleado ya tenía una lista fijada manualmente en el sistema, protegerla
-        const keepCustomList = Boolean(existing?.listaPersonalizada);
-        const resolvedJefe = keepCustomList
-          ? existing.jefe
-          : incEmp.jefe && incEmp.jefe !== 'GENERAL' && incEmp.jefe !== 'General'
-          ? normalizeSupervisorName(incEmp.jefe)
-          : existing?.jefe || normalizeSupervisorName(incEmp.jefe || 'GENERAL');
-
-        const resolvedHorario =
-          nextAsignaciones[normId] ||
-          incEmp.horario ||
-          existing?.horario ||
-          '';
-
-        if (resolvedHorario && !nextAsignaciones[normId]) {
-          nextAsignaciones[normId] = resolvedHorario;
-        }
-
-        baseCatalog[normId] = {
-          ...(existing || {}),
+        // Solo agregar a la lista de nuevos empleados detectados (sin tocar existentes)
+        existingIds.add(normId);
+        detectedNew.push({
           ...incEmp,
           id: normId,
-          nombre: incEmp.nombre || existing?.nombre || '',
-          jefe: resolvedJefe,
-          listaPersonalizada: keepCustomList,
-          horario: resolvedHorario,
-          empresa: incEmp.empresa || existing?.empresa || result.empresaDetectada,
+          nombre: incEmp.nombre || '',
+          jefe: normalizeSupervisorName(incEmp.jefe || 'GENERAL'),
+          empresa: incEmp.empresa || result.empresaDetectada,
           origenArchivo: file.name,
           actualizadoEn: nowISO,
-          status: nextStatus,
-          fechaBaja: nextStatus === 'inactivo' ? existing?.fechaBaja || incEmp.fechaBaja || nowISO : undefined,
+          status: incEmp.status || 'activo',
+        });
+      });
+
+      if (detectedNew.length === 0) {
+        const msg = `✓ Validación completada (${file.name}): 0 empleados nuevos detectados. ${skippedExistingCount} empleado(s) existente(s) protegidos sin sobrescribir.`;
+        setStatusMessage(msg);
+        setStatusType('info');
+        showToast(msg, 'info', 'Sin Empleados Nuevos');
+        return;
+      }
+
+      setPendingNewEmployees({
+        employees: detectedNew,
+        fileName: file.name,
+        skippedCount: skippedExistingCount,
+      });
+      const msg = `Se detectaron ${detectedNew.length} empleado(s) nuevo(s) en ${file.name}. Asigna su supervisor y horario en la ventana emergente.`;
+      setStatusMessage(msg);
+      setStatusType('info');
+    } catch (err: any) {
+      console.error(err);
+      setStatusMessage(`✗ Error al validar empleados: ${err.message || 'Formato no soportado'}`);
+      setStatusType('error');
+    } finally {
+      setIsLoadingEmployees(false);
+    }
+  };
+
+  // Confirmar alta de empleados nuevos detectados con Supervisor y Horario asignados (sin tocar existentes)
+  const handleConfirmNewEmployees = useCallback(
+    (assignments: NewEmployeeAssignmentDraft[]) => {
+      if (!assignments || assignments.length === 0) {
+        setPendingNewEmployees(null);
+        return;
+      }
+      const nowISO = new Date().toISOString();
+      const nextCatalog: Record<string, Employee> = { ...empleadosDB };
+      const nextAsignaciones: Record<string, string> = { ...asignaciones };
+      let addedCount = 0;
+
+      for (const draft of assignments) {
+        const normId = normalizeEmployeeId(draft.employee.id) || draft.employee.id;
+        if (!normId || nextCatalog[normId]) continue; // Doble protección: jamás sobrescribir existentes
+        const sup = normalizeSupervisorName(draft.supervisor || draft.employee.jefe || 'GENERAL');
+        const hor = (draft.horario || '').trim();
+        nextCatalog[normId] = {
+          ...draft.employee,
+          id: normId,
+          jefe: sup,
+          listaPersonalizada: true,
+          horario: hor,
+          status: draft.employee.status || 'activo',
+          actualizadoEn: nowISO,
         };
-      });
-
-      // Incluir todos los inactivos del catálogo resultante para limpiarlos de listas semanales vigentes
-      Object.values(baseCatalog).forEach(emp => {
-        if (!isEmployeeActive(emp)) {
-          const nid = normalizeEmployeeId(emp.id) || emp.id;
-          inactiveIdsSet.add(nid);
+        if (hor) {
+          nextAsignaciones[normId] = hor;
         }
-      });
+        addedCount++;
+      }
 
-      const withAssignments = mergeAsignaciones(baseCatalog, nextAsignaciones);
-      const totalStored = Object.keys(withAssignments).length;
+      const withAssignments = mergeAsignaciones(nextCatalog, nextAsignaciones);
       const totalActivos = Object.values(withAssignments).filter(isEmployeeActive).length;
-      const totalInactivos = totalStored - totalActivos;
 
       setAsignaciones(nextAsignaciones);
       StorageService.saveAsignaciones(nextAsignaciones);
@@ -2060,92 +2084,19 @@ export default function App() {
         savedAt: nowISO,
       });
 
-      // Quitar inmediatamente a los empleados inactivos de los reportes semanales activos y dispersiones abiertas
-      let removedFromWeeklyCount = 0;
-      let nextReportesPayload: EmployeeReport[] | undefined;
-      let nextResumenPayload: PayrollSummary | undefined;
-      let nextDispersalsPayload: PayrollDispersal[] | undefined;
-
-      if (inactiveIdsSet.size > 0 && reportes.length > 0) {
-        const filteredReportes = reportes.filter(r => {
-          const nid = normalizeEmployeeId(r.empleado.id) || r.empleado.id;
-          return !inactiveIdsSet.has(nid);
-        });
-        removedFromWeeklyCount = reportes.length - filteredReportes.length;
-        if (removedFromWeeklyCount > 0) {
-          const nextRes = recomputeSummaryFromReports(filteredReportes);
-          nextReportesPayload = filteredReportes;
-          nextResumenPayload = nextRes;
-          setReportes(filteredReportes);
-          setResumen(nextRes);
-          StorageService.saveReportesState({
-            reportes: filteredReportes,
-            resumen: nextRes,
-            selectedWeek,
-          });
-        }
-      }
-
-      if (inactiveIdsSet.size > 0 && dispersals.length > 0) {
-        let changedDispersals = false;
-        const cleanedDispersals = dispersals.map(disp => {
-          if (disp.cerrada || disp.cancelada || !Array.isArray(disp.reportesSnapshot)) return disp;
-          const prevLen = disp.reportesSnapshot.length;
-          const nextSnap = (disp.reportesSnapshot as EmployeeReport[]).filter(r => {
-            const nid = normalizeEmployeeId(r.empleado?.id || '') || r.empleado?.id || '';
-            return !inactiveIdsSet.has(nid);
-          });
-          if (nextSnap.length !== prevLen) {
-            changedDispersals = true;
-            return {
-              ...disp,
-              reportesSnapshot: nextSnap,
-              resumenSnapshot: recomputeSummaryFromReports(nextSnap),
-            };
-          }
-          return disp;
-        });
-        if (changedDispersals) {
-          nextDispersalsPayload = cleanedDispersals;
-          setDispersals(cleanedDispersals);
-          PortalService.saveDispersals(cleanedDispersals);
-        }
-      }
-
       PortalService.pushToServer({
         empleadosDB: withAssignments,
         asignaciones: nextAsignaciones,
-        ...(nextReportesPayload ? { reportes: nextReportesPayload, resumen: nextResumenPayload } : {}),
-        ...(nextDispersalsPayload ? { dispersals: nextDispersalsPayload } : {}),
       });
 
-      const bajaSummary =
-        deactivatedCount > 0
-          ? `, ${deactivatedCount} baja(s)/inactivo(s)${
-              removedFromWeeklyCount > 0
-                ? ` (${removedFromWeeklyCount} retirado(s) de listas semanales)`
-                : ''
-            }`
-          : '';
-      const reactSummary = reactivatedCount > 0 ? `, ${reactivatedCount} reactivado(s)` : '';
-      const summaryMsg = `✓ ${result.count} empleados procesados (${addedCount} nuevos, ${updatedCount} actualizados${bajaSummary}${reactSummary} · Empresa: ${result.empresaDetectada}). Activos: ${totalActivos} · Bajas: ${totalInactivos}.`;
-      setStatusMessage(summaryMsg);
+      setPendingNewEmployees(null);
+      const msg = `✓ ${addedCount} empleado(s) nuevo(s) dados de alta con su supervisor y horario asignados. Ningún registro previo fue sobrescrito.`;
+      setStatusMessage(msg);
       setStatusType('success');
-      showToast(
-        summaryMsg,
-        'success',
-        deactivatedCount > 0
-          ? 'Padrón Actualizado y Bajas Aplicadas'
-          : 'Base Fusionada en Padrón Permanente'
-      );
-    } catch (err: any) {
-      console.error(err);
-      setStatusMessage(`✗ Error al cargar empleados: ${err.message || 'Formato no soportado'}`);
-      setStatusType('error');
-    } finally {
-      setIsLoadingEmployees(false);
-    }
-  };
+      showToast(msg, 'success', 'Nuevos Empleados Registrados');
+    },
+    [empleadosDB, asignaciones, mergeAsignaciones, showToast]
+  );
 
   // Importar lote de Kardex mapeado desde Excel/CSV conservando horarios y listas fijadas
   const handleImportKardexEmployees = useCallback(
@@ -4394,30 +4345,13 @@ export default function App() {
     }
   }, [isAuthenticated, isServerHydrated, pendingEmailAction, currentUser, applyEmailRedirectAction]);
 
-  // Cambiar usuario / rol o iniciar sesión
-  const handleSwitchUser = (userId: string) => {
-    setActiveUserId(userId);
-    PortalService.setSessionAuthenticated(true, userId);
-    setIsAuthenticated(true);
-    const targetUser = portalUsers.find(u => u.id === userId);
-    if (targetUser) {
-      const lists = getUserAllowedLists(targetUser);
-      if (lists.length > 0) {
-        setSelectedSupervisor(lists[0]);
-      }
-      if (
-        userHasModuleAccess(targetUser, 'trabajar_listas') &&
-        !userHasModuleAccess(targetUser, 'nomina')
-      ) {
-        setPortalTab('trabajar_listas');
-      } else if (userHasModuleAccess(targetUser, 'nomina')) {
-        setPortalTab('nomina');
-      } else {
-        setPortalTab('inicio');
-      }
-    }
-    setStatusMessage(`Sesión activa: ${targetUser?.name || userId}`);
-    setStatusType('info');
+  // Cambio de usuario deshabilitado: ningún administrador ni usuario puede suplantar otra cuenta
+  const handleSwitchUser = (_userId: string) => {
+    showToast(
+      'Por seguridad, el cambio entre cuentas de usuario está deshabilitado. Cada usuario solo accede a su propia cuenta.',
+      'warning',
+      'Acción Restringida'
+    );
   };
 
   const handleLoginSuccess = (user: PortalUser) => {
@@ -4425,12 +4359,64 @@ export default function App() {
       const exists = prev.some(u => u.id === user.id);
       return exists ? prev.map(u => (u.id === user.id ? { ...u, ...user } : u)) : [...prev, user];
     });
-    handleSwitchUser(user.id);
+    setActiveUserId(user.id);
+    PortalService.setSessionAuthenticated(true, user.id);
+    setIsAuthenticated(true);
+
+    const allowedRoles = getUserRoles(user);
+    setPendingRoleSelection(allowedRoles.length > 1);
+
+    const lists = getUserAllowedLists(user);
+    if (lists.length > 0) {
+      setSelectedSupervisor(lists[0]);
+    }
+    setStatusMessage(`Sesión activa: ${user.name || user.username}`);
+    setStatusType('info');
+
     if (pendingEmailAction) {
       applyEmailRedirectAction(user, pendingEmailAction);
+    } else if (allowedRoles.length <= 1 && user.role === 'supervisor') {
+      setPortalTab('trabajar_listas');
     } else {
       setPortalTab('inicio');
     }
+  };
+
+  // Selección de rol activo en sesión para usuarios multi-rol
+  const handleSelectSessionRole = async (chosenRole: UserRole) => {
+    const res = await fetch('/api/auth/select-role', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ role: chosenRole }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'No se pudo activar el rol seleccionado.');
+    }
+    const updatedUser: PortalUser | undefined = data.user;
+    if (updatedUser) {
+      setPortalUsers(prev =>
+        prev.map(u =>
+          u.id === updatedUser.id
+            ? { ...u, role: chosenRole, roles: updatedUser.roles || u.roles }
+            : u
+        )
+      );
+      const lists = getUserAllowedLists({ ...updatedUser, role: chosenRole });
+      if (lists.length > 0) {
+        setSelectedSupervisor(lists[0]);
+      }
+    }
+    setPendingRoleSelection(false);
+    setPortalTab(chosenRole === 'supervisor' ? 'trabajar_listas' : 'inicio');
+    const roleLabel =
+      chosenRole === 'admin'
+        ? 'Administrador'
+        : chosenRole === 'rh'
+        ? 'RH / Nóminas'
+        : 'Supervisor';
+    showToast(`Ingresaste con el rol activo: ${roleLabel}.`, 'success', 'Rol Seleccionado');
   };
 
   const handleLogout = () => {
@@ -4439,6 +4425,7 @@ export default function App() {
     PortalService.setSessionAuthenticated(false);
     setIsAuthenticated(false);
     setIsServerHydrated(false);
+    setPendingRoleSelection(false);
     setStatusMessage('Sesión cerrada correctamente');
     setStatusType('info');
   };
@@ -5726,8 +5713,35 @@ export default function App() {
         user={currentUser}
         onPasswordChanged={(updated) => {
           setPortalUsers(prev => prev.map(u => (u.id === updated.id ? { ...u, ...updated } : u)));
-          showToast('Contraseña personal guardada. ¡Bienvenido a CemenQtime!', 'success');
+          showToast('Contraseña personal guardada. Ahora configura tu código OTP para continuar.', 'success');
         }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  // OTP (2FA) obligatorio para TODOS los usuarios del sistema
+  if (currentUser && !currentUser.twoFactorEnabled) {
+    return (
+      <ForceTwoFactorSetupModal
+        user={currentUser}
+        onCompleted={(updated) => {
+          setPortalUsers(prev => prev.map(u => (u.id === updated.id ? { ...u, ...updated, twoFactorEnabled: true } : u)));
+          showToast('Verificación en dos pasos (OTP) activada correctamente.', 'success', 'Cuenta Protegida');
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  // Selector de rol al iniciar sesión para usuarios con múltiples roles asignados
+  const currentUserRoles = currentUser ? getUserRoles(currentUser) : [];
+  if (currentUser && pendingRoleSelection && currentUserRoles.length > 1) {
+    return (
+      <RolePickerModal
+        user={currentUser}
+        availableRoles={currentUserRoles}
+        onSelectRole={handleSelectSessionRole}
         onLogout={handleLogout}
       />
     );
@@ -6564,6 +6578,18 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Pop-up de empleados nuevos detectados al validar base de datos (sin sobrescribir existentes) */}
+      <NewEmployeesDetectedModal
+        isOpen={Boolean(pendingNewEmployees && pendingNewEmployees.employees.length > 0)}
+        newEmployees={pendingNewEmployees?.employees || []}
+        existingSupervisors={supervisorsList}
+        schedules={horarios}
+        sourceFileName={pendingNewEmployees?.fileName || ''}
+        skippedExistingCount={pendingNewEmployees?.skippedCount || 0}
+        onConfirm={handleConfirmNewEmployees}
+        onClose={() => setPendingNewEmployees(null)}
+      />
 
       {/* Paleta de comandos global (Ctrl+K / ⌘K) */}
       <CommandPalette

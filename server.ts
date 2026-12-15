@@ -1487,6 +1487,18 @@ async function startServer() {
     return usersList.find(u => u && String(u.id) === uid) || null;
   }
 
+  function resolveUserAllowedRoles(user: Record<string, any>): string[] {
+    const raw = Array.isArray(user?.roles) && user.roles.length > 0 ? user.roles : [user?.role];
+    const out: string[] = [];
+    for (const r of raw) {
+      const clean = String(r || '').trim().toLowerCase();
+      if ((clean === 'admin' || clean === 'rh' || clean === 'supervisor') && !out.includes(clean)) {
+        out.push(clean);
+      }
+    }
+    return out.length > 0 ? out : [String(user?.role || 'supervisor').toLowerCase()];
+  }
+
   function getSessionUser(req: express.Request): Record<string, any> | null {
     const cookies = parseCookieHeader(req.headers.cookie);
     const token = cookies[SESSION_COOKIE_NAME];
@@ -1501,10 +1513,19 @@ async function startServer() {
     const db = readDatabase();
     const usersList = (Array.isArray(db.users) ? db.users : []) as Array<Record<string, any>>;
     const matched = usersList.find(u => u && u.active !== false && String(u.id) === uid);
-    return matched || null;
+    if (!matched) return null;
+    const allowedRoles = resolveUserAllowedRoles(matched);
+    const tokenRole = String(payload.role || '').toLowerCase();
+    const effectiveRole = allowedRoles.includes(tokenRole) ? tokenRole : allowedRoles[0];
+    return { ...matched, role: effectiveRole, roles: allowedRoles };
   }
 
-  function setSessionCookie(req: express.Request, res: express.Response, user: Record<string, any>): void {
+  function setSessionCookie(
+    req: express.Request,
+    res: express.Response,
+    user: Record<string, any>,
+    roleOverride?: string
+  ): void {
     const uid = String(user.id);
     const sid = crypto.randomBytes(16).toString('hex');
     const now = Date.now();
@@ -1515,8 +1536,14 @@ async function startServer() {
       startedAt: now,
       lastActivityAt: now,
     });
+    const allowedRoles = resolveUserAllowedRoles(user);
+    const cleanOverride = String(roleOverride || '').toLowerCase();
+    const effectiveRole =
+      cleanOverride && allowedRoles.includes(cleanOverride)
+        ? cleanOverride
+        : allowedRoles[0] || String(user.role || 'supervisor');
     const token = signSessionToken(
-      { uid, role: String(user.role || 'supervisor'), exp: now + SESSION_TTL_MS, sid },
+      { uid, role: effectiveRole, exp: now + SESSION_TTL_MS, sid },
       sessionSecret
     );
     const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
@@ -2056,6 +2083,38 @@ async function startServer() {
       return res.json({ ok: true, user: sanitizeUserForClient(matched) });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error validando contraseña.') });
+    }
+  });
+
+  // Selección de rol activo para usuarios multi-rol (ej. Admin + Supervisor)
+  app.post('/api/auth/select-role', requireAuth, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const chosenRole = String(req.body?.role || '').trim().toLowerCase();
+      const allowedRoles = resolveUserAllowedRoles(authUser);
+      if (!chosenRole || !allowedRoles.includes(chosenRole)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'No tienes permiso para iniciar sesión con ese rol.',
+        });
+      }
+
+      setSessionCookie(req, res, authUser, chosenRole);
+      recordAudit({
+        category: 'auth',
+        action: 'role_selected',
+        actorId: String(authUser.id),
+        actorName: String(authUser.name || authUser.username),
+        actorRole: chosenRole,
+        ip: getClientIp(req),
+        summary: `Seleccionó rol activo "${chosenRole}" en su sesión multi-rol`,
+      });
+      return res.json({
+        ok: true,
+        user: { ...sanitizeUserForClient(authUser), role: chosenRole, roles: allowedRoles },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error seleccionando rol.') });
     }
   });
 

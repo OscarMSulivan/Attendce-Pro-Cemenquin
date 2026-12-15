@@ -543,6 +543,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [email, setEmail] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [role, setRole] = useState<UserRole>('supervisor');
+  const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(['supervisor']);
   const [allowedModules, setAllowedModules] = useState<PortalModule[]>([
     'trabajar_listas',
     'incidencias',
@@ -595,6 +596,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEmail('');
     setEmployeeId('');
     setRole(presetRole);
+    setSelectedRoles([presetRole]);
     setAllowedModules(getDefaultModulesForRole(presetRole));
     const initialList =
       presetRole === 'supervisor' && supervisorsInCatalog[0] ? [supervisorsInCatalog[0]] : [];
@@ -626,7 +628,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setShowPassword(false);
     setEmail(u.email);
     setEmployeeId(u.employeeId || '');
-    setRole(u.role);
+    const initialRoles: UserRole[] =
+      Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
+    setRole(initialRoles[0]);
+    setSelectedRoles(initialRoles);
     setAllowedModules(getUserAllowedModules(u));
     const currentLists = Array.from(
       new Set([
@@ -739,13 +744,23 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setCustomDeptInput('');
   };
 
-  const handleSelectRoleInModal = (newRole: UserRole) => {
-    setRole(newRole);
-    if (newRole === 'admin') {
-      setAllowedModules([...ALL_PORTAL_MODULES]);
-    } else {
-      setAllowedModules(getDefaultModulesForRole(newRole));
-    }
+  const handleSelectRoleInModal = (toggledRole: UserRole) => {
+    setSelectedRoles(prev => {
+      const exists = prev.includes(toggledRole);
+      let next: UserRole[];
+      if (exists) {
+        if (prev.length <= 1) return prev; // Siempre conservar al menos 1 rol
+        next = prev.filter(r => r !== toggledRole);
+      } else {
+        next = [...prev, toggledRole];
+      }
+      const primary = next[0];
+      setRole(primary);
+      // Unir módulos por defecto de todos los roles seleccionados
+      const mergedMods = Array.from(new Set(next.flatMap(r => getDefaultModulesForRole(r))));
+      setAllowedModules(mergedMods);
+      return next;
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -765,12 +780,15 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         : employeeId.trim()
       : undefined;
 
+    const finalRoles: UserRole[] = selectedRoles.length > 0 ? selectedRoles : [role];
+    const primaryRole: UserRole = finalRoles[0];
+
     const baseModules: PortalModule[] =
-      role === 'admin'
+      finalRoles.includes('admin')
         ? [...ALL_PORTAL_MODULES]
         : allowedModules.length > 0
         ? [...allowedModules]
-        : getDefaultModulesForRole(role);
+        : getDefaultModulesForRole(primaryRole);
 
     if (isGerente && !baseModules.includes('calibracion')) {
       baseModules.push('calibracion');
@@ -779,7 +797,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     const finalModules: PortalModule[] = Array.from(new Set(baseModules));
 
     const hasWorkListsAccess =
-      role === 'supervisor' ||
+      finalRoles.includes('supervisor') ||
       finalModules.includes('trabajar_listas') ||
       finalModules.includes('evaluaciones');
 
@@ -807,7 +825,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       username: username.trim(),
       password: password.trim(),
       email: email.trim(),
-      role,
+      role: primaryRole,
+      roles: finalRoles,
       employeeId: formattedEmployeeId,
       allowedModules: finalModules,
       supervisorName: cleanLists.length > 0 ? cleanLists[0] : undefined,
@@ -2527,9 +2546,16 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                 {modalTab === 'cuenta' && (
                   <div className="space-y-5">
                     <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-2">
-                        Rol Base del Usuario
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <label className="block text-xs font-bold text-slate-300">
+                          Roles del Usuario (Multi-Rol: puedes marcar uno o varios)
+                        </label>
+                        {selectedRoles.length > 1 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#A9DFD8]/15 text-[#A9DFD8] border border-[#A9DFD8]/30">
+                            Al iniciar sesión elegirá con cuál rol entrar
+                          </span>
+                        )}
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         {[
                           {
@@ -2551,30 +2577,33 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                 },
                               ]
                             : []),
-                        ].map(item => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleSelectRoleInModal(item.id)}
-                            className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-                              role === item.id
-                                ? 'bg-[#A9DFD8]/15 text-[#A9DFD8] border-[#A9DFD8]'
-                                : 'bg-[#171821] text-slate-200 border-white/[0.08] hover:border-white/20'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-extrabold">{item.title}</span>
-                              {role === item.id && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </div>
-                            <p
-                              className={`text-[11px] mt-1 leading-snug ${
-                                role === item.id ? 'text-slate-200' : 'text-[#87888C]'
+                        ].map(item => {
+                          const isChecked = selectedRoles.includes(item.id);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectRoleInModal(item.id)}
+                              className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                isChecked
+                                  ? 'bg-[#A9DFD8]/15 text-[#A9DFD8] border-[#A9DFD8]'
+                                  : 'bg-[#171821] text-slate-200 border-white/[0.08] hover:border-white/20'
                               }`}
                             >
-                              {item.desc}
-                            </p>
-                          </button>
-                        ))}
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-extrabold">{item.title}</span>
+                                {isChecked && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </div>
+                              <p
+                                className={`text-[11px] mt-1 leading-snug ${
+                                  isChecked ? 'text-slate-200' : 'text-[#87888C]'
+                                }`}
+                              >
+                                {item.desc}
+                              </p>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 

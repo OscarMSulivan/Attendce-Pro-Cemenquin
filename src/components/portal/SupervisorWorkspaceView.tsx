@@ -620,26 +620,124 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
               <span>
                 Lista activa: <strong className="text-amber-700 dark:text-amber-300">{targetSupervisor}</strong> · {activeListEmployees.length} colaboradores en esta lista.
               </span>
-              {userAssignedLists.length > 1 && (
-                <div className="flex items-center gap-1.5 ml-1">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Cambiar lista asignada:</span>
-                  {userAssignedLists.map((lName) => (
-                    <button
-                      key={lName}
-                      type="button"
-                      onClick={() => setSelectedListForWork(lName)}
-                      className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
-                        targetSupervisor === lName
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
-                          : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-800 hover:border-amber-500/40'
-                      }`}
-                    >
-                      {lName}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
+
+            {userAssignedLists.length > 1 && (() => {
+              const listEntries = userAssignedLists.map((lName) => {
+                const upper = lName.trim().toUpperCase();
+                const dispForList =
+                  dispersals.find(
+                    (d) =>
+                      d.semanaNumero === currentWeekNumber &&
+                      !d.cancelada &&
+                      !d.cerrada &&
+                      d.supervisoresNotificados.some((s) => s.trim().toUpperCase() === upper)
+                  ) ||
+                  dispersals.find(
+                    (d) =>
+                      !d.cancelada &&
+                      !d.cerrada &&
+                      d.supervisoresNotificados.some((s) => s.trim().toUpperCase() === upper)
+                  );
+                const wk = dispForList?.semanaNumero ?? currentWeekNumber;
+                const rel = releases[`${wk}_${lName}`] || releases[`${wk}_${upper}`];
+                const released = rel?.status === 'liberado';
+                const empCount = assignedEmployees.filter(
+                  (e) => (e.jefe || '').trim().toUpperCase() === upper
+                ).length;
+                return { name: lName, week: wk, released, dispersed: Boolean(dispForList), empCount };
+              });
+              const pendingLists = listEntries.filter((x) => !x.released);
+              const releasedLists = listEntries.filter((x) => x.released);
+              return (
+                <div className="mt-3 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#171821] p-3 space-y-2.5 max-w-2xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Tus listas asignadas ({userAssignedLists.length})
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                        Pendientes: {pendingLists.length}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                        Liberadas (Auditar): {releasedLists.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Pendientes de liberar */}
+                  <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
+                    {pendingLists.length === 0 ? (
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-300 px-2.5 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+                        ✓ Todas tus listas asignadas ya fueron liberadas. Puedes auditarlas abajo.
+                      </div>
+                    ) : (
+                      pendingLists.map((item) => {
+                        const isActive = targetSupervisor === item.name;
+                        return (
+                          <button
+                            key={item.name}
+                            type="button"
+                            onClick={() => setSelectedListForWork(item.name)}
+                            className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-3 transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-amber-500/15 border-amber-400 text-amber-950 dark:text-amber-200'
+                                : 'bg-white dark:bg-[#21222D] border-slate-200 dark:border-white/[0.06] text-slate-700 dark:text-slate-300 hover:border-amber-400/50'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate">{item.name}</div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {item.empCount} colaboradores · Sem. {item.week}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              {isActive ? 'Trabajando' : 'Pendiente →'}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Liberadas disponibles para auditar */}
+                  {releasedLists.length > 0 && (
+                    <details className="pt-1 border-t border-slate-200 dark:border-white/[0.06]">
+                      <summary className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer select-none py-1">
+                        Ver listas liberadas para auditar ({releasedLists.length})
+                      </summary>
+                      <div className="mt-1.5 space-y-1 max-h-36 overflow-y-auto pr-1">
+                        {releasedLists.map((item) => {
+                          const isActive = targetSupervisor === item.name;
+                          return (
+                            <button
+                              key={item.name}
+                              type="button"
+                              onClick={() => setSelectedListForWork(item.name)}
+                              className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-3 transition-all cursor-pointer ${
+                                isActive
+                                  ? 'bg-emerald-500/15 border-emerald-400 text-emerald-950 dark:text-emerald-200'
+                                  : 'bg-white dark:bg-[#21222D] border-slate-200 dark:border-white/[0.06] text-slate-700 dark:text-slate-300 hover:border-emerald-400/50'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold truncate">{item.name}</div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {item.empCount} colaboradores · Liberada Sem. {item.week}
+                                </div>
+                              </div>
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                {isActive ? 'Auditando' : 'Auditar'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Estado de la Nómina Activa */}

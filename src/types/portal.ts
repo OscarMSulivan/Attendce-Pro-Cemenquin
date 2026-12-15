@@ -169,11 +169,26 @@ export interface PortalUser {
   delegatedSupervisor?: string;
   active: boolean;
   notes?: string;
+  // Soporte multi-rol: si un usuario tiene varios roles (ej. ['admin', 'supervisor']),
+  // al iniciar sesión elige con cuál rol ingresar. `role` siempre refleja el rol activo o principal.
+  roles?: UserRole[];
   // Seguridad de acceso: invitación por correo, cambio obligatorio en primer login y 2FA (OTP)
   mustChangePassword?: boolean;
   invitedAt?: string;
   twoFactorEnabled?: boolean;
   twoFactorMethod?: 'totp' | 'email';
+}
+
+export function getUserRoles(user: Pick<PortalUser, 'role' | 'roles'> | null | undefined): UserRole[] {
+  if (!user) return [];
+  const raw = Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
+  const valid: UserRole[] = [];
+  for (const r of raw) {
+    if ((r === 'admin' || r === 'rh' || r === 'supervisor') && !valid.includes(r)) {
+      valid.push(r);
+    }
+  }
+  return valid.length > 0 ? valid : [user.role || 'supervisor'];
 }
 
 /**
