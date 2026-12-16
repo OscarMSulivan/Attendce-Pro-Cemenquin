@@ -479,6 +479,26 @@ export async function syncWhatsappConfigToMysql(pool: SqlPool, cfg: Record<strin
 }
 
 // ============================================================================
+// BIOMETRIC VAULT (USERS, CARDS, FINGERS, FACES FOR DEVICE MIGRATION)
+// ============================================================================
+
+export async function loadBiometricVaultFromMysql(pool: SqlPool): Promise<Record<string, any> | null> {
+  const [rows] = await pool.execute(
+    'SELECT value_json FROM app_state_kv WHERE state_key = ?',
+    ['biometric_vault']
+  );
+  const first = Array.isArray(rows) ? rows[0] : null;
+  if (!first) return null;
+  return safeParseJson<Record<string, any> | null>((first as any).value_json, null);
+}
+
+export async function syncBiometricVaultToMysql(pool: SqlPool, vault: Record<string, any>): Promise<void> {
+  await withTransaction(pool, async (conn) => {
+    await upsertKv(conn, 'biometric_vault', vault);
+  });
+}
+
+// ============================================================================
 // AUDIT LOGS
 // ============================================================================
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   Clock,
   Cloud,
@@ -22,6 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { BiometricMigrationPanel } from './BiometricMigrationPanel';
 import type { EventsDB } from '../../types/attendance';
 import {
   BIOMETRIC_MODEL_OPTIONS,
@@ -82,6 +84,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [showGuide, setShowGuide] = useState(false);
   const [guideTab, setGuideTab] = useState<'adms' | 'agent'>('adms');
   const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [activeSubView, setActiveSubView] = useState<'devices' | 'migration'>('devices');
 
   // Modal Alta / Edición de Reloj
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -474,6 +477,41 @@ location /iclock/ {
         </div>
       </div>
 
+      {/* Selector de sub-vista: Relojes vs Respaldo y Migración Biométrica */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveSubView('devices')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+            activeSubView === 'devices'
+              ? 'bg-[#A9DFD8]/15 text-[#A9DFD8] border-[#A9DFD8]/45'
+              : 'bg-[#21222D] text-slate-300 border-white/[0.08] hover:border-white/20'
+          }`}
+        >
+          <Cpu className="w-3.5 h-3.5" />
+          Relojes Checadores ({devices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubView('migration')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+            activeSubView === 'migration'
+              ? 'bg-[#A9DFD8]/15 text-[#A9DFD8] border-[#A9DFD8]/45'
+              : 'bg-[#21222D] text-slate-300 border-white/[0.08] hover:border-white/20'
+          }`}
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" />
+          Respaldo y Migración (Clonar Checador)
+        </button>
+      </div>
+
+      {activeSubView === 'migration' ? (
+        <BiometricMigrationPanel
+          devices={devices}
+          onShowToast={(msg, type) => onShowToast?.(msg, type === 'warning' ? 'info' : type)}
+        />
+      ) : (
+      <>
       {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-[#21222D] border border-white/[0.07] rounded-2xl p-4">
@@ -958,6 +996,9 @@ location /iclock/ {
       </div>
 
       {/* Modal Alta / Edición de Reloj */}
+      </>
+      )}
+
       {isModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"

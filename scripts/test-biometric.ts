@@ -152,3 +152,46 @@ test('mergeEventsDBWithDbPriority da prioridad absoluta a BD sobre Excel por emp
   assert.deepEqual(res.merged['00700']['2026-11-30'].todas, ['07:50']);
 });
 
+test('zkBiometricVault: parsea OPERLOG (USER+Card, FP, FACE/BIODATA), construye comandos ADMS y valida compatibilidad UA860', async () => {
+  const {
+    parseAdmsOperlogPayload,
+    buildAdmsUserUpdateCommand,
+    buildAdmsFingerUpdateCommand,
+    modelSupportsFace,
+    parseAdmsDeviceCmdAck,
+  } = await import('../src/services/zkBiometricVault');
+
+  const sampleOperlog = [
+    'USER PIN=615\tName=OSCAR SULIVAN\tPri=0\tPasswd=1234\tCard=98765432\tGrp=1\tTZ=0000000100000000',
+    'FP PIN=615\tFID=0\tSize=512\tValid=1\tTMP=QWERTYBASE64HUELLA==',
+    'FACE PIN=615\tFID=0\tSize=1024\tValid=1\tTMP=FACEBASE64==',
+  ].join('\n');
+
+  const parsed = parseAdmsOperlogPayload(sampleOperlog, 'MB360SN01');
+  assert.equal(parsed.users.length, 1);
+  assert.equal(parsed.users[0].pin, '00615');
+  assert.equal(parsed.users[0].card, '98765432');
+  assert.equal(parsed.fingers.length, 1);
+  assert.equal(parsed.fingers[0].key, '00615|0');
+  assert.equal(parsed.faces.length, 1);
+
+  const cmdWithCard = buildAdmsUserUpdateCommand(parsed.users[0], { includeCard: true });
+  const cmdNoCard = buildAdmsUserUpdateCommand(parsed.users[0], { includeCard: false });
+  assert.equal(cmdWithCard.includes('Card=98765432'), true);
+  assert.equal(cmdNoCard.includes('Card=\t'), true);
+
+  const fpCmd = buildAdmsFingerUpdateCommand(parsed.fingers[0]);
+  assert.equal(fpCmd.startsWith('DATA UPDATE FINGERTMP PIN=615\tFID=0\t'), true);
+
+  assert.equal(modelSupportsFace('MB360ID'), true);
+  assert.equal(modelSupportsFace('UA860'), false);
+  assert.equal(modelSupportsFace('K40'), false);
+
+  const acks = parseAdmsDeviceCmdAck('ID=101&Return=0&CMD=DATA\nID=102&Return=-1&CMD=DATA\n');
+  assert.equal(acks.length, 2);
+  assert.equal(acks[0].id, 101);
+  assert.equal(acks[0].returnCode, 0);
+  assert.equal(acks[1].returnCode, -1);
+});
+
+

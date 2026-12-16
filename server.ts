@@ -61,6 +61,7 @@ import {
   appendAuditToMysql,
   enqueueMysqlWrite,
   loadBiometricHubFromMysql,
+  loadBiometricVaultFromMysql,
   loadPortalDbFromMysql,
   loadWhatsappConfigFromMysql,
   queryAuditLogsSql,
@@ -1333,6 +1334,7 @@ function broadcastRealtimeEvent(payload: Record<string, unknown>) {
 
 async function startServer() {
   let initialBiometricHub: { devices: any[]; punches: any[]; agentToken: string; updatedAt: string } | null = null;
+  let initialBiometricVault: Record<string, any> | null = null;
   let initialWhatsappConfig: Record<string, any> | null = null;
   let mysqlInitErrorCode: string | null = null;
 
@@ -1349,6 +1351,7 @@ async function startServer() {
       }
       cachedMemoryDb = hydrated;
       initialBiometricHub = await loadBiometricHubFromMysql(pool);
+      initialBiometricVault = await loadBiometricVaultFromMysql(pool);
       initialWhatsappConfig = await loadWhatsappConfigFromMysql(pool);
       console.log('✓ Motor de base de datos activo: MySQL exclusivo (12 tablas InnoDB — consultas JSON desactivadas)');
     } catch (err: any) {
@@ -3566,6 +3569,7 @@ async function startServer() {
     fieldCheckinTokens,
     mysqlPool: activeMysqlPool,
     initialBiometricHub,
+    initialBiometricVault,
     initialWhatsappConfig,
   };
 

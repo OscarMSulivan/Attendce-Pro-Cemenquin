@@ -1,7 +1,14 @@
 import express from 'express';
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
-import type { BiometricDevice, BiometricPunchRecord } from '../../src/types/biometric';
+import type {
+  BiometricCloneMode,
+  BiometricDevice,
+  BiometricMigrationJob,
+  BiometricPunchRecord,
+  BiometricVaultSnapshot,
+} from '../../src/types/biometric';
 import {
   convertBiometricPunchesToEventsDB,
   fetchZKTecoAttendanceLogs,
@@ -14,12 +21,23 @@ import {
   setZKTecoDeviceTime,
   testZKTecoTcpConnection,
 } from '../../src/services/zkProtocol';
+import {
+  buildAdmsFaceUpdateCommand,
+  buildAdmsFingerUpdateCommand,
+  buildAdmsUserUpdateCommand,
+  createEmptyBiometricVault,
+  modelSupportsFace,
+  normalizeVaultPin,
+  parseAdmsDeviceCmdAck,
+  parseAdmsOperlogPayload,
+} from '../../src/services/zkBiometricVault';
 import { getClientIp, isAdminOrRhUser } from '../../src/services/serverSecurity';
 import { validateDevicePayload } from '../../src/services/serverValidation';
 import {
   enqueueMysqlWrite,
   queryBiometricPunchesSql,
   syncBiometricHubToMysql,
+  syncBiometricVaultToMysql,
 } from '../db/mysqlStore';
 import type { ServerRouteContext } from './types';
 
@@ -30,11 +48,13 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     requireAdminOrRh,
     ensureDataDir,
     recordAudit,
+    dataDir: DATA_DIR,
     persistentBackupDir: PERSISTENT_BACKUP_DIR,
     biometricHubFile: BIOMETRIC_HUB_FILE,
     persistentBackupBiometricFile: PERSISTENT_BACKUP_BIOMETRIC_FILE,
     mysqlPool,
     initialBiometricHub,
+    initialBiometricVault,
   } = ctx;
 
   // ============================================================================
@@ -52,6 +72,69 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   let cachedBiometricHub: BiometricHubStore | null = null;
   let cachedBiometricMtimeMs = 0;
   const knownAdmsSerials = new Set<string>();
+
+  // --- BÓVEDA BIOMÉTRICA (USUARIOS, TARJETAS RFID, HUELLAS Y ROSTROS) ---
+  const BIOMETRIC_VAULT_FILE = path.join(DATA_DIR, 'biometric_vault.json');
+  let cachedBiometricVault: BiometricVaultSnapshot | null = null;
+  if (mysqlPool && initialBiometricVault && typeof initialBiometricVault === 'object') {
+    cachedBiometricVault = {
+      usersByPin:
+        initialBiometricVault.usersByPin && typeof initialBiometricVault.usersByPin === 'object'
+          ? initialBiometricVault.usersByPin
+          : {},
+      fingersByKey:
+        initialBiometricVault.fingersByKey && typeof initialBiometricVault.fingersByKey === 'object'
+          ? initialBiometricVault.fingersByKey
+          : {},
+      facesByKey:
+        initialBiometricVault.facesByKey && typeof initialBiometricVault.facesByKey === 'object'
+          ? initialBiometricVault.facesByKey
+          : {},
+      updatedAt: String(initialBiometricVault.updatedAt || new Date().toISOString()),
+    };
+  }
+
+  function readBiometricVault(): BiometricVaultSnapshot {
+    if (cachedBiometricVault) return cachedBiometricVault;
+    if (!mysqlPool) {
+      try {
+        if (fs.existsSync(BIOMETRIC_VAULT_FILE)) {
+          const parsed = JSON.parse(fs.readFileSync(BIOMETRIC_VAULT_FILE, 'utf-8'));
+          if (parsed && typeof parsed === 'object') {
+            cachedBiometricVault = {
+              usersByPin: parsed.usersByPin || {},
+              fingersByKey: parsed.fingersByKey || {},
+              facesByKey: parsed.facesByKey || {},
+              updatedAt: parsed.updatedAt || new Date().toISOString(),
+            };
+            return cachedBiometricVault;
+          }
+        }
+      } catch {
+        // ignore read error
+      }
+    }
+    cachedBiometricVault = createEmptyBiometricVault();
+    return cachedBiometricVault;
+  }
+
+  function writeBiometricVault(vault: BiometricVaultSnapshot): void {
+    vault.updatedAt = new Date().toISOString();
+    cachedBiometricVault = vault;
+    if (mysqlPool) {
+      const snapshot = { ...vault };
+      void enqueueMysqlWrite('biometric_vault', () => syncBiometricVaultToMysql(mysqlPool, snapshot));
+      return;
+    }
+    try {
+      ensureDataDir();
+      const tmp = `${BIOMETRIC_VAULT_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, JSON.stringify(vault), 'utf-8');
+      fs.renameSync(tmp, BIOMETRIC_VAULT_FILE);
+    } catch {
+      // ignore local fallback error
+    }
+  }
 
   function refreshKnownSerials(store: BiometricHubStore): void {
     knownAdmsSerials.clear();
@@ -435,6 +518,38 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       console.log(
         `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} bytes=${rawBody.length} leídas=${parsed.length} nuevas=${added}`
       );
+    } else if (
+      table === 'OPERLOG' ||
+      table === 'USERINFO' ||
+      table === 'FINGERTMP' ||
+      table === 'FACE' ||
+      table === 'BIODATA'
+    ) {
+      const parsed = parseAdmsOperlogPayload(rawBody, sn);
+      const totalVaultItems = parsed.users.length + parsed.fingers.length + parsed.faces.length;
+      if (totalVaultItems > 0) {
+        const vault = readBiometricVault();
+        for (const u of parsed.users) {
+          const prev = vault.usersByPin[u.pin];
+          vault.usersByPin[u.pin] = {
+            ...(prev || {}),
+            ...u,
+            name: u.name || prev?.name || '',
+            card: u.card || prev?.card || '',
+          };
+        }
+        for (const f of parsed.fingers) {
+          vault.fingersByKey[f.key] = f;
+        }
+        for (const fc of parsed.faces) {
+          vault.facesByKey[fc.key] = fc;
+        }
+        writeBiometricVault(vault);
+        added = totalVaultItems;
+        console.log(
+          `[ADMS-VAULT] SN=${sn} (${table}): +${parsed.users.length} usuario(s), +${parsed.fingers.length} huella(s), +${parsed.faces.length} rostro(s) guardados en Bóveda.`
+        );
+      }
     } else if (sn) {
       const store = readBiometricHub();
       const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
@@ -450,20 +565,26 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return res.send(`OK: ${added}\n`);
   });
 
-  // Cola de comandos remotos ADMS por número de serie (se entregan en el siguiente /iclock/getrequest del reloj)
+  // Cola de comandos remotos ADMS por número de serie (despacho seguro en lotes de 15 comandos por poll)
+  const ADMS_CMD_BATCH_SIZE = 15;
   let admsCmdSeq = Math.floor(Date.now() / 1000) % 100000;
-  const admsCommandQueue = new Map<string, Array<{ id: number; cmd: string }>>();
+  const admsCommandQueue = new Map<string, Array<{ id: number; cmd: string; jobId?: string }>>();
+  const migrationJobs: BiometricMigrationJob[] = [];
+  const cmdIdToJobId = new Map<number, string>();
 
-  function enqueueAdmsCommands(sn: string, cmds: string[]): number[] {
+  function enqueueAdmsCommands(sn: string, cmds: string[], jobId?: string): number[] {
     const key = sn.trim().toUpperCase();
     const list = admsCommandQueue.get(key) || [];
     const ids: number[] = [];
     for (const cmd of cmds) {
       admsCmdSeq += 1;
-      list.push({ id: admsCmdSeq, cmd });
+      list.push({ id: admsCmdSeq, cmd, jobId });
       ids.push(admsCmdSeq);
+      if (jobId) {
+        cmdIdToJobId.set(admsCmdSeq, jobId);
+      }
     }
-    admsCommandQueue.set(key, list.slice(-20));
+    admsCommandQueue.set(key, list);
     return ids;
   }
 
@@ -485,9 +606,25 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       }
       const pending = admsCommandQueue.get(sn);
       if (pending && pending.length > 0) {
-        admsCommandQueue.delete(sn);
-        const payload = pending.map(c => `C:${c.id}:${c.cmd}`).join('\n') + '\n';
-        console.log(`[ADMS-CMD] Enviando ${pending.length} comando(s) a SN=${sn}: ${pending.map(c => c.cmd).join(' | ')}`);
+        const batch = pending.splice(0, ADMS_CMD_BATCH_SIZE);
+        if (pending.length === 0) {
+          admsCommandQueue.delete(sn);
+        } else {
+          admsCommandQueue.set(sn, pending);
+        }
+        for (const item of batch) {
+          if (item.jobId) {
+            const job = migrationJobs.find(j => j.id === item.jobId);
+            if (job && job.status !== 'cancelled') {
+              job.status = 'running';
+              job.sentCommands += 1;
+            }
+          }
+        }
+        const payload = batch.map(c => `C:${c.id}:${c.cmd}`).join('\n') + '\n';
+        console.log(
+          `[ADMS-CMD] Enviando lote de ${batch.length} comando(s) a SN=${sn} (restantes en cola: ${pending.length})`
+        );
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.send(payload);
       }
@@ -502,6 +639,26 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     if (sn) admsLastSeenMem.set(sn, new Date().toISOString());
     if (body.trim()) {
       console.log(`[ADMS-CMD-ACK] SN=${sn || 'N/A'} -> ${body.trim().slice(0, 200)}`);
+      const acks = parseAdmsDeviceCmdAck(body);
+      for (const ack of acks) {
+        const jobId = cmdIdToJobId.get(ack.id);
+        if (jobId) {
+          cmdIdToJobId.delete(ack.id);
+          const job = migrationJobs.find(j => j.id === jobId);
+          if (job && job.status !== 'cancelled') {
+            if (ack.returnCode === 0) {
+              job.ackCommands += 1;
+            } else {
+              job.failedCommands += 1;
+              job.lastError = `Comando #${ack.id} (${ack.cmd || 'DATA'}) devolvió Return=${ack.returnCode}`;
+            }
+            if (job.ackCommands + job.failedCommands >= job.totalCommands) {
+              job.status = job.failedCommands > 0 && job.ackCommands === 0 ? 'failed' : 'completed';
+              job.finishedAt = new Date().toISOString();
+            }
+          }
+        }
+      }
       const dtMatch = body.match(/(?:DateTime|DeviceTime|~DeviceTime)\s*=\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})/i);
       if (sn && dtMatch?.[1]) {
         const store = readBiometricHub();
@@ -1173,4 +1330,314 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.send(script);
   });
+
+  // ============================================================================
+  // API DE BÓVEDA BIOMÉTRICA Y MIGRACIÓN ENTRE CHECADORES (ej. MB360 -> UA860)
+  // ============================================================================
+
+  app.get('/api/biometric/vault', requireAdminOrRh, (_req, res) => {
+    const vault = readBiometricVault();
+    const fingerCountByPin: Record<string, number> = {};
+    for (const f of Object.values(vault.fingersByKey)) {
+      fingerCountByPin[f.pin] = (fingerCountByPin[f.pin] || 0) + 1;
+    }
+    const faceCountByPin: Record<string, number> = {};
+    for (const fc of Object.values(vault.facesByKey)) {
+      faceCountByPin[fc.pin] = (faceCountByPin[fc.pin] || 0) + 1;
+    }
+    const users = Object.values(vault.usersByPin)
+      .map(u => ({
+        pin: u.pin,
+        rawPin: u.rawPin,
+        name: u.name,
+        privilege: u.privilege,
+        hasPassword: Boolean(u.password),
+        card: u.card || '',
+        sourceSn: u.sourceSn,
+        updatedAt: u.updatedAt,
+        fingerCount: fingerCountByPin[u.pin] || 0,
+        faceCount: faceCountByPin[u.pin] || 0,
+      }))
+      .sort((a, b) => a.pin.localeCompare(b.pin, 'es'));
+
+    const totalCards = users.filter(u => Boolean(u.card)).length;
+    const totalFingers = Object.keys(vault.fingersByKey).length;
+    const totalFaces = Object.keys(vault.facesByKey).length;
+
+    return res.json({
+      ok: true,
+      updatedAt: vault.updatedAt,
+      totals: {
+        users: users.length,
+        cards: totalCards,
+        fingers: totalFingers,
+        faces: totalFaces,
+      },
+      users,
+      jobs: migrationJobs.slice(0, 15),
+    });
+  });
+
+  app.post('/api/biometric/vault/backup', requireAdminOrRh, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    const deviceId = String(req.body?.deviceId || '').trim();
+    const store = readBiometricHub();
+    const dev = store.devices.find(
+      d => d.id === deviceId || (d.serialNumber && d.serialNumber.trim().toUpperCase() === deviceId.toUpperCase())
+    );
+    if (!dev) {
+      return res.status(404).json({ ok: false, error: 'Checador origen no encontrado.' });
+    }
+    const sn = String(dev.serialNumber || '').trim().toUpperCase();
+    if (!sn) {
+      return res.status(400).json({
+        ok: false,
+        error: 'El checador origen no tiene Número de Serie ADMS registrado. Conéctalo por ADMS primero.',
+      });
+    }
+
+    const normalDelay =
+      Number.isFinite(Number(dev.pollDelaySec)) && Number(dev.pollDelaySec) >= 30
+        ? Math.round(Number(dev.pollDelaySec))
+        : ADMS_POLL_DELAY_MANUAL;
+    const supportsFace = modelSupportsFace(dev.model);
+    const cmds: string[] = [
+      'SET OPTION Delay=5',
+      'DATA QUERY USERINFO',
+      'DATA QUERY FINGERTMP',
+    ];
+    if (supportsFace) {
+      cmds.push('DATA QUERY FACE');
+    }
+    cmds.push(`SET OPTION Delay=${normalDelay}`);
+
+    const job: BiometricMigrationJob = {
+      id: `job_bkp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      type: 'backup',
+      sourceSn: sn,
+      targetName: dev.name,
+      status: 'queued',
+      totalCommands: cmds.length,
+      sentCommands: 0,
+      ackCommands: 0,
+      failedCommands: 0,
+      includeUsers: true,
+      includeCards: true,
+      includeFingers: true,
+      includeFaces: supportsFace,
+      startedAt: new Date().toISOString(),
+    };
+    migrationJobs.unshift(job);
+    if (migrationJobs.length > 25) migrationJobs.length = 25;
+    enqueueAdmsCommands(sn, cmds, job.id);
+
+    recordAudit({
+      category: 'biometric',
+      action: 'biometric_vault_backup_started',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || 'Admin'),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Inició respaldo biométrico (usuarios/tarjetas/huellas${supportsFace ? '/rostros' : ''}) desde ${dev.name} (SN=${sn})`,
+    });
+
+    return res.json({
+      ok: true,
+      job,
+      message: `Respaldo encolado para ${dev.name} (${sn}). En el próximo contacto del reloj descargará usuarios, tarjetas y huellas hacia tu Bóveda MySQL.`,
+    });
+  });
+
+  app.post('/api/biometric/vault/clone', requireAdminOrRh, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    const body = req.body || {};
+    const targetDeviceId = String(body.targetDeviceId || '').trim();
+    const mode: BiometricCloneMode = body.mode === 'replace' ? 'replace' : 'additive';
+    const includeUsers = body.includeUsers !== false;
+    const includeCards = body.includeCards !== false;
+    const includeFingers = body.includeFingers !== false;
+    const includeFacesRequested = Boolean(body.includeFaces);
+    const requestedPins: string[] | null = Array.isArray(body.pins)
+      ? body.pins.map((p: unknown) => normalizeVaultPin(String(p || ''))).filter(Boolean)
+      : null;
+
+    const store = readBiometricHub();
+    const target = store.devices.find(
+      d => d.id === targetDeviceId || (d.serialNumber && d.serialNumber.trim().toUpperCase() === targetDeviceId.toUpperCase())
+    );
+    if (!target) {
+      return res.status(404).json({ ok: false, error: 'Checador destino no encontrado.' });
+    }
+    const targetSn = String(target.serialNumber || '').trim().toUpperCase();
+    if (!targetSn) {
+      return res.status(400).json({
+        ok: false,
+        error: 'El checador destino no tiene Número de Serie ADMS registrado.',
+      });
+    }
+
+    const vault = readBiometricVault();
+    const allUsers = Object.values(vault.usersByPin);
+    const pinFilter = requestedPins && requestedPins.length > 0 ? new Set(requestedPins) : null;
+    const selectedUsers = pinFilter
+      ? allUsers.filter(u => pinFilter.has(u.pin))
+      : allUsers;
+
+    if (selectedUsers.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'No hay usuarios seleccionados en la Bóveda Biométrica para transferir.',
+      });
+    }
+
+    const selectedPinSet = new Set(selectedUsers.map(u => u.pin));
+    const targetSupportsFace = modelSupportsFace(target.model);
+    const includeFaces = includeFacesRequested && targetSupportsFace;
+
+    const normalDelay =
+      Number.isFinite(Number(target.pollDelaySec)) && Number(target.pollDelaySec) >= 30
+        ? Math.round(Number(target.pollDelaySec))
+        : ADMS_POLL_DELAY_MANUAL;
+
+    const cmds: string[] = ['SET OPTION Delay=5'];
+    if (mode === 'replace') {
+      cmds.push('CLEAR DATA');
+    }
+
+    if (includeUsers || includeCards) {
+      for (const u of selectedUsers) {
+        cmds.push(buildAdmsUserUpdateCommand(u, { includeCard: includeCards }));
+      }
+    }
+
+    if (includeFingers) {
+      for (const fp of Object.values(vault.fingersByKey)) {
+        if (selectedPinSet.has(fp.pin)) {
+          cmds.push(buildAdmsFingerUpdateCommand(fp));
+        }
+      }
+    }
+
+    let skippedFacesCount = 0;
+    const matchingFaces = Object.values(vault.facesByKey).filter(fc => selectedPinSet.has(fc.pin));
+    if (includeFaces) {
+      for (const fc of matchingFaces) {
+        cmds.push(buildAdmsFaceUpdateCommand(fc));
+      }
+    } else if (includeFacesRequested && !targetSupportsFace) {
+      skippedFacesCount = matchingFaces.length;
+    }
+
+    cmds.push(`SET OPTION Delay=${normalDelay}`);
+
+    const job: BiometricMigrationJob = {
+      id: `job_cln_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      type: 'clone',
+      sourceSn: 'VAULT',
+      targetSn,
+      targetName: target.name,
+      mode,
+      status: 'queued',
+      totalCommands: cmds.length,
+      sentCommands: 0,
+      ackCommands: 0,
+      failedCommands: 0,
+      selectedUsersCount: selectedUsers.length,
+      includeUsers,
+      includeCards,
+      includeFingers,
+      includeFaces,
+      skippedFacesCount,
+      startedAt: new Date().toISOString(),
+    };
+    migrationJobs.unshift(job);
+    if (migrationJobs.length > 25) migrationJobs.length = 25;
+    enqueueAdmsCommands(targetSn, cmds, job.id);
+
+    recordAudit({
+      category: 'biometric',
+      action: 'biometric_vault_clone_started',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || 'Admin'),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Inició migración (${mode}) de ${selectedUsers.length} colaborador(es) (${cmds.length} comandos) hacia ${target.name} (SN=${targetSn})`,
+    });
+
+    return res.json({
+      ok: true,
+      job,
+      message: `Migración encolada hacia ${target.name} (${targetSn}): ${selectedUsers.length} colaborador(es) en ${cmds.length} comandos por lotes de ${ADMS_CMD_BATCH_SIZE}.`,
+    });
+  });
+
+  app.post('/api/biometric/vault/jobs/:id/cancel', requireAdminOrRh, (req, res) => {
+    const jobId = String(req.params.id || '').trim();
+    const job = migrationJobs.find(j => j.id === jobId);
+    if (!job) {
+      return res.status(404).json({ ok: false, error: 'Trabajo no encontrado.' });
+    }
+    const snKey = (job.targetSn || job.sourceSn || '').trim().toUpperCase();
+    const pending = admsCommandQueue.get(snKey);
+    if (pending) {
+      const remaining = pending.filter(c => c.jobId !== jobId);
+      if (remaining.length === 0) {
+        admsCommandQueue.delete(snKey);
+      } else {
+        admsCommandQueue.set(snKey, remaining);
+      }
+    }
+    job.status = 'cancelled';
+    job.finishedAt = new Date().toISOString();
+    return res.json({ ok: true, job });
+  });
+
+  app.get('/api/biometric/vault/export', requireAdminOrRh, (_req, res) => {
+    const vault = readBiometricVault();
+    const filename = `cemenqtime_boveda_biometrica_${new Date().toISOString().slice(0, 10)}.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(JSON.stringify(vault, null, 2));
+  });
+
+  app.post('/api/biometric/vault/import', requireAdminOrRh, (req, res) => {
+    const payload = req.body;
+    if (!payload || typeof payload !== 'object' || (!payload.usersByPin && !payload.fingersByKey)) {
+      return res.status(400).json({ ok: false, error: 'Archivo de respaldo biométrico inválido.' });
+    }
+    const vault = readBiometricVault();
+    let usersAdded = 0;
+    let fingersAdded = 0;
+    let facesAdded = 0;
+    if (payload.usersByPin && typeof payload.usersByPin === 'object') {
+      for (const [k, u] of Object.entries(payload.usersByPin)) {
+        if (u && typeof u === 'object') {
+          vault.usersByPin[k] = u as any;
+          usersAdded++;
+        }
+      }
+    }
+    if (payload.fingersByKey && typeof payload.fingersByKey === 'object') {
+      for (const [k, f] of Object.entries(payload.fingersByKey)) {
+        if (f && typeof f === 'object') {
+          vault.fingersByKey[k] = f as any;
+          fingersAdded++;
+        }
+      }
+    }
+    if (payload.facesByKey && typeof payload.facesByKey === 'object') {
+      for (const [k, fc] of Object.entries(payload.facesByKey)) {
+        if (fc && typeof fc === 'object') {
+          vault.facesByKey[k] = fc as any;
+          facesAdded++;
+        }
+      }
+    }
+    writeBiometricVault(vault);
+    return res.json({
+      ok: true,
+      imported: { users: usersAdded, fingers: fingersAdded, faces: facesAdded },
+    });
+  });
 }
+

@@ -122,3 +122,83 @@ export interface BiometricHubStatusResponse {
   dateRange?: { minDate: string; maxDate: string } | null;
   recentPunches: BiometricPunchRecord[];
 }
+
+// ============================================================================
+// BÓVEDA BIOMÉTRICA Y MIGRACIÓN ENTRE CHECADORES (ej. MB360 -> UA860)
+// ============================================================================
+
+export type BiometricCloneMode = 'additive' | 'replace';
+
+export interface BiometricUserRecord {
+  /** ID de empleado / PIN en el reloj (normalizado a 5 dígitos para cruce, conservando rawPin) */
+  pin: string;
+  rawPin?: string;
+  name: string;
+  privilege: number; // 0=Usuario, 14=Admin
+  password: string;
+  card: string; // Número de tarjeta RFID (vacío o '0' si no tiene)
+  group: string;
+  tz: string;
+  sourceSn: string;
+  updatedAt: string;
+}
+
+export interface BiometricFingerTemplate {
+  /** Clave única `${pin}|${fid}` */
+  key: string;
+  pin: string;
+  rawPin?: string;
+  /** Índice de dedo 0..9 */
+  fid: number;
+  size: number;
+  valid: number;
+  tmp: string;
+  sourceSn: string;
+  updatedAt: string;
+}
+
+export interface BiometricFaceTemplate {
+  /** Clave única `${pin}|${fid}` */
+  key: string;
+  pin: string;
+  rawPin?: string;
+  fid: number;
+  size: number;
+  valid: number;
+  tmp: string;
+  format: 'face' | 'biodata';
+  extraParams?: string;
+  sourceSn: string;
+  updatedAt: string;
+}
+
+export interface BiometricVaultSnapshot {
+  usersByPin: Record<string, BiometricUserRecord>;
+  fingersByKey: Record<string, BiometricFingerTemplate>;
+  facesByKey: Record<string, BiometricFaceTemplate>;
+  updatedAt: string;
+}
+
+export interface BiometricMigrationJob {
+  id: string;
+  type: 'backup' | 'clone';
+  sourceSn: string;
+  targetSn?: string;
+  targetName?: string;
+  mode?: BiometricCloneMode;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  totalCommands: number;
+  sentCommands: number;
+  ackCommands: number;
+  failedCommands: number;
+  selectedUsersCount?: number;
+  includeUsers?: boolean;
+  includeCards?: boolean;
+  includeFingers?: boolean;
+  includeFaces?: boolean;
+  skippedFacesCount?: number;
+  startedAt: string;
+  finishedAt?: string;
+  lastError?: string;
+}
+

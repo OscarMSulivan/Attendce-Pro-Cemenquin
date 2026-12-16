@@ -40,5 +40,6 @@ export interface ServerRouteContext {
   fieldCheckinTokens: Map<string, ServerFieldCheckinSession>;
   mysqlPool: SqlPool | null;
   initialBiometricHub?: { devices: any[]; punches: any[]; agentToken: string; updatedAt: string } | null;
+  initialBiometricVault?: Record<string, any> | null;
   initialWhatsappConfig?: Record<string, any> | null;
 }
