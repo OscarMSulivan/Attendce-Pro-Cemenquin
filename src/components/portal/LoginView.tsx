@@ -94,6 +94,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     token: string;
     method: 'totp' | 'email';
     maskedEmail?: string;
+    otpTrustDays?: number;
   } | null>(null);
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [isVerifying2FA, setIsVerifying2FA] = useState(false);
@@ -141,6 +142,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         token: result.challengeToken,
         method: result.method === 'email' ? 'email' : 'totp',
         maskedEmail: result.maskedEmail,
+        otpTrustDays: result.otpTrustDays,
       });
       setTwoFactorCode('');
       return;
@@ -375,6 +377,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
               className="w-full rounded-full px-5 py-3 bg-white/[0.06] border border-white/15 focus:border-[#A9DFD8]/70 text-center font-mono text-lg font-black tracking-[0.35em] text-white placeholder-slate-500 outline-none"
             />
           </div>
+
+          {typeof twoFactorChallenge.otpTrustDays === 'number' && twoFactorChallenge.otpTrustDays > 0 && (
+            <p className="text-[11px] text-[#A9DFD8]/85 bg-[#A9DFD8]/10 border border-[#A9DFD8]/20 rounded-xl px-3 py-2 text-center">
+              Este navegador quedará recordado por{' '}
+              <strong>
+                {twoFactorChallenge.otpTrustDays === 1
+                  ? '1 día (24 h)'
+                  : `${twoFactorChallenge.otpTrustDays} días`}
+              </strong>
+              ; no volverá a pedir código OTP hasta que venza el lapso.
+            </p>
+          )}
 
           {errorMsg && (
             <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs flex items-start gap-2">

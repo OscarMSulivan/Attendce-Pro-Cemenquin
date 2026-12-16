@@ -23,6 +23,7 @@ const PORTAL_KV_KEYS = [
   'asignaciones',
   'config',
   'emailConfig',
+  'otpTrustDays',
   'departmentsCatalog',
   'deletedEmployeeIds',
   'updatedAt',

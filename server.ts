@@ -165,6 +165,7 @@ interface ServerPortalDatabase {
   asignaciones?: Record<string, string>;
   config?: Record<string, unknown>;
   emailConfig?: ServerEmailConfig;
+  otpTrustDays?: number;
   livePresence?: Record<string, any>;
   liveActivityFeed?: any[];
   evaluationCampaigns?: unknown[];
@@ -1555,7 +1556,7 @@ async function startServer() {
       'SameSite=Lax',
     ];
     if (isHttps) parts.push('Secure');
-    res.setHeader('Set-Cookie', parts.join('; '));
+    res.append('Set-Cookie', parts.join('; '));
   }
 
   function clearSessionCookie(req: express.Request, res: express.Response): void {
@@ -1568,7 +1569,86 @@ async function startServer() {
       'Max-Age=0',
     ];
     if (isHttps) parts.push('Secure');
-    res.setHeader('Set-Cookie', parts.join('; '));
+    res.append('Set-Cookie', parts.join('; '));
+  }
+
+  // --- POLÍTICA OTP POR LAPSOS DE TIEMPO (ESTILO ORACLE NETSUITE) ---
+  const OTP_TRUST_COOKIE_NAME = 'cemenqtime_otp_trust';
+  const DEFAULT_OTP_TRUST_DAYS = Math.max(
+    0,
+    Math.min(30, Number.isFinite(Number(process.env.OTP_TRUST_DAYS)) ? Math.round(Number(process.env.OTP_TRUST_DAYS)) : 3)
+  );
+
+  function getOtpTrustDays(): number {
+    const db = readDatabase();
+    const raw = (db as any).otpTrustDays;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(0, Math.min(30, Math.round(raw)));
+    }
+    return DEFAULT_OTP_TRUST_DAYS;
+  }
+
+  function computeUserOtpFingerprint(user: Record<string, any>): string {
+    const basis = `${String(user.twoFactorMethod || '')}:${String(user.twoFactorSecret || '')}:${String(user.password || '').slice(0, 20)}`;
+    return crypto.createHash('sha256').update(basis).digest('hex').slice(0, 16);
+  }
+
+  function hasValidOtpTrustCookie(req: express.Request, user: Record<string, any>): boolean {
+    const days = getOtpTrustDays();
+    if (days <= 0) return false;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const rawToken = cookies[OTP_TRUST_COOKIE_NAME];
+    if (!rawToken) return false;
+    const payload = verifySessionToken(rawToken, sessionSecret);
+    if (!payload) return false;
+    if (payload.uid !== String(user.id)) return false;
+    if (payload.role !== computeUserOtpFingerprint(user)) return false;
+    // Asegurar que la cookie no exceda el lapso actual si el admin redujo los días
+    const maxAllowedExp = Date.now() + days * 24 * 60 * 60 * 1000 + 60_000;
+    if (payload.exp > maxAllowedExp) return false;
+    return true;
+  }
+
+  function setOtpTrustCookie(
+    req: express.Request,
+    res: express.Response,
+    user: Record<string, any>
+  ): number {
+    const days = getOtpTrustDays();
+    if (days <= 0) return 0;
+    const maxAgeSec = days * 24 * 60 * 60;
+    const token = signSessionToken(
+      {
+        uid: String(user.id),
+        role: computeUserOtpFingerprint(user),
+        exp: Date.now() + maxAgeSec * 1000,
+      },
+      sessionSecret
+    );
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    const parts = [
+      `${OTP_TRUST_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isHttps) parts.push('Secure');
+    res.append('Set-Cookie', parts.join('; '));
+    return days;
+  }
+
+  function clearOtpTrustCookie(req: express.Request, res: express.Response): void {
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    const parts = [
+      `${OTP_TRUST_COOKIE_NAME}=`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      'Max-Age=0',
+    ];
+    if (isHttps) parts.push('Secure');
+    res.append('Set-Cookie', parts.join('; '));
   }
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -2237,8 +2317,9 @@ async function startServer() {
         });
       }
 
-      // Si el usuario tiene 2FA activo, requerir código OTP de 6 dígitos antes de emitir cookie de sesión
-      if (matched.twoFactorEnabled === true) {
+      // Si el usuario tiene 2FA activo, requerir código OTP solo si el navegador no tiene cookie confiable vigente
+      const otpTrusted = matched.twoFactorEnabled === true && hasValidOtpTrustCookie(req, matched);
+      if (matched.twoFactorEnabled === true && !otpTrusted) {
         const method: 'totp' | 'email' =
           matched.twoFactorMethod === 'email' || !matched.twoFactorSecret ? 'email' : 'totp';
         const challengeToken = crypto.randomBytes(24).toString('hex');
@@ -2285,18 +2366,21 @@ async function startServer() {
           requiresTwoFactor: true,
           method,
           challengeToken,
+          otpTrustDays: getOtpTrustDays(),
           maskedEmail: maskEmailAddress(String(matched.email || '')),
         });
       }
 
       recordAudit({
         category: 'auth',
-        action: 'login_success',
+        action: otpTrusted ? 'login_success_trusted_otp' : 'login_success',
         actorId: String(matched.id),
         actorName: String(matched.name || matched.username),
         actorRole: String(matched.role || ''),
         ip: clientIp,
-        summary: `Inició sesión "${matched.name || matched.username}" (${matched.role})`,
+        summary: otpTrusted
+          ? `Inició sesión "${matched.name || matched.username}" (${matched.role}) [OTP confiable vigente]`
+          : `Inició sesión "${matched.name || matched.username}" (${matched.role})`,
       });
 
       setSessionCookie(req, res, matched);
@@ -2373,7 +2457,8 @@ async function startServer() {
       });
 
       setSessionCookie(req, res, matched);
-      return res.json({ ok: true, user: sanitizeUserForClient(matched) });
+      const trustedDays = setOtpTrustCookie(req, res, matched);
+      return res.json({ ok: true, user: sanitizeUserForClient(matched), otpTrustDays: trustedDays });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
@@ -2543,10 +2628,42 @@ async function startServer() {
         summary: `Activó autenticación 2FA (${pending.method}) en su cuenta`,
       });
 
-      return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
+      const trustedDays = setOtpTrustCookie(req, res, updatedUser);
+      return res.json({ ok: true, user: sanitizeUserForClient(updatedUser), otpTrustDays: trustedDays });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
     }
+  });
+
+  // Consultar y configurar frecuencia de OTP por lapsos (estilo Oracle NetSuite)
+  app.get('/api/auth/otp-policy', requireAuth, (_req, res) => {
+    return res.json({ ok: true, otpTrustDays: getOtpTrustDays() });
+  });
+
+  app.post('/api/auth/otp-policy', requireAuth, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    if (String(authUser?.role || '').toLowerCase() !== 'admin') {
+      return res.status(403).json({ ok: false, error: 'Solo el Administrador puede cambiar la política de frecuencia OTP.' });
+    }
+    const rawDays = Number(req.body?.otpTrustDays);
+    if (!Number.isFinite(rawDays) || rawDays < 0 || rawDays > 30) {
+      return res.status(400).json({ ok: false, error: 'El lapso OTP debe estar entre 0 y 30 días.' });
+    }
+    const otpTrustDays = Math.round(rawDays);
+    writeDatabase({ otpTrustDays });
+    recordAudit({
+      category: 'auth',
+      action: 'otp_policy_updated',
+      actorId: String(authUser.id),
+      actorName: String(authUser.name || authUser.username),
+      actorRole: String(authUser.role || ''),
+      ip: getClientIp(req),
+      summary:
+        otpTrustDays === 0
+          ? 'Configuró OTP obligatorio en cada inicio de sesión'
+          : `Configuró frecuencia OTP cada ${otpTrustDays} día(s) por navegador confiable`,
+    });
+    return res.json({ ok: true, otpTrustDays });
   });
 
   // Desactivar 2FA en la cuenta actual (requiere contraseña actual)
@@ -2582,6 +2699,7 @@ async function startServer() {
         ip: getClientIp(req),
         summary: `Desactivó autenticación 2FA en su cuenta`,
       });
+      clearOtpTrustCookie(req, res);
       return res.json({ ok: true, user: sanitizeUserForClient(updatedUser) });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });

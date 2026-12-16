@@ -3,9 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { Check, Copy, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Clock, Copy, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import type { PortalUser } from '../../types/portal';
+
+const OTP_INTERVAL_OPTIONS: { days: number; label: string }[] = [
+  { days: 0, label: 'Cada inicio de sesión' },
+  { days: 1, label: '1 vez al día (24 h)' },
+  { days: 2, label: 'Cada 2 días' },
+  { days: 3, label: 'Cada 3 días (recomendado)' },
+  { days: 7, label: 'Cada 7 días' },
+  { days: 15, label: 'Cada 15 días' },
+  { days: 30, label: 'Cada 30 días' },
+];
 
 interface AccountTwoFactorCardProps {
   currentUser: PortalUser;
@@ -25,6 +35,55 @@ export const AccountTwoFactorCard: React.FC<AccountTwoFactorCardProps> = ({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [otpTrustDays, setOtpTrustDays] = useState<number>(3);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/otp-policy', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (active && data?.ok && typeof data.otpTrustDays === 'number') {
+          setOtpTrustDays(data.otpTrustDays);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveOtpPolicy = async (nextDays: number) => {
+    setSavingPolicy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/auth/otp-policy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ otpTrustDays: nextDays }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo guardar la frecuencia OTP.');
+      }
+      setOtpTrustDays(data.otpTrustDays);
+      setFeedback({
+        type: 'ok',
+        text:
+          data.otpTrustDays === 0
+            ? 'Política guardada: se solicitará OTP en cada inicio de sesión.'
+            : `Política guardada: el OTP se solicitará cada ${data.otpTrustDays} día(s) por navegador confiable.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error guardando frecuencia OTP.',
+      });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
 
   const startSetup = async (method: 'totp' | 'email') => {
     setBusy(true);
@@ -254,6 +313,47 @@ export const AccountTwoFactorCard: React.FC<AccountTwoFactorCardProps> = ({
             Confirmar desactivación
           </button>
         </form>
+      )}
+
+      {currentUser.role === 'admin' && (
+        <div className="pt-3 border-t border-white/[0.08] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-white">
+              <Clock className="w-3.5 h-3.5 text-[#A9DFD8]" />
+              <span>Frecuencia de solicitud de OTP (Navegador Confiable)</span>
+            </div>
+            <span className="text-[11px] font-bold text-[#A9DFD8]">
+              {otpTrustDays === 0
+                ? 'Cada inicio de sesión'
+                : otpTrustDays === 1
+                ? '1 vez al día (24 h)'
+                : `Cada ${otpTrustDays} días`}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Al igual que Oracle NetSuite, cada navegador verificado queda recordado mediante cookie segura HttpOnly por el lapso elegido. Si cambia la contraseña o entra desde otro equipo, se vuelve a pedir OTP al instante.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {OTP_INTERVAL_OPTIONS.map(opt => {
+              const active = otpTrustDays === opt.days;
+              return (
+                <button
+                  key={opt.days}
+                  type="button"
+                  disabled={savingPolicy}
+                  onClick={() => void handleSaveOtpPolicy(opt.days)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-50 ${
+                    active
+                      ? 'bg-[#A9DFD8]/20 text-[#A9DFD8] border-[#A9DFD8]/50'
+                      : 'bg-[#171821] text-slate-300 border-white/[0.08] hover:border-white/25'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {feedback && (

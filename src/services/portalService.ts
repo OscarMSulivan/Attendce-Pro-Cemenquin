@@ -747,6 +747,7 @@ export class PortalService {
     method?: 'totp' | 'email';
     challengeToken?: string;
     maskedEmail?: string;
+    otpTrustDays?: number;
     error?: string;
   }> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') {
@@ -766,6 +767,7 @@ export class PortalService {
           method: data.method === 'email' ? 'email' : 'totp',
           challengeToken: String(data.challengeToken),
           maskedEmail: data.maskedEmail ? String(data.maskedEmail) : undefined,
+          otpTrustDays: typeof data.otpTrustDays === 'number' ? data.otpTrustDays : undefined,
         };
       }
       if (!res.ok || !data?.ok || !data?.user) {
