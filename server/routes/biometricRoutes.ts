@@ -469,7 +469,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         `Delay=${pollDelay}`,
         isRealtime ? 'TransTimes=00:00;14:05' : 'TransTimes=00:00',
         isRealtime ? 'TransInterval=1' : 'TransInterval=9999',
-        isRealtime ? 'TransFlag=1111000000' : 'TransFlag=0000000000',
+        isRealtime ? 'TransFlag=1111000000' : 'TransFlag=1000000000',
         `TimeZone=${tzOffset}`,
         `Realtime=${isRealtime ? '1' : '0'}`,
         'Encrypt=0',
@@ -899,11 +899,21 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
           error: 'Este reloj ADMS no tiene Número de Serie (SN) registrado.',
         });
       }
-      // Abrir ventana de 5 minutos para aceptar la descarga solicitada por el administrador
-      admsManualSyncWindow.set(snKey, Date.now() + 5 * 60 * 1000);
+      const pollDelaySec =
+        Number.isFinite(Number(dev.pollDelaySec)) && Number(dev.pollDelaySec) >= 30
+          ? Math.round(Number(dev.pollDelaySec))
+          : ADMS_POLL_DELAY_MANUAL;
+      // Ventana mínima de 15 min (o 2.5× el Delay del reloj) para que nunca expire antes del siguiente poll
+      const windowMs = Math.max(15 * 60 * 1000, Math.round(pollDelaySec * 2.5 * 1000));
+      admsManualSyncWindow.set(snKey, Date.now() + windowMs);
+
+      // Fecha segura para time_t de 32 bits en firmwares ZKTeco UA860 (evitar 2099 que desborda 2038 y devuelve 0 registros)
+      const safeEndDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const cmdIds = enqueueAdmsCommands(snKey, [
+        'SET OPTION TransFlag=1000000000',
+        `DATA QUERY ATTLOG StartTime=2020-01-01 00:00:00\tEndTime=${safeEndDate} 23:59:59`,
+        'LOG',
         'CHECK',
-        'DATA QUERY ATTLOG StartTime=2000-01-01 00:00:00\tEndTime=2099-12-31 23:59:59',
       ]);
       dev.lastError = undefined;
       dev.updatedAt = nowIso;
@@ -912,7 +922,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         ok: true,
         queued: true,
         commandIds: cmdIds,
-        message: `Descarga manual iniciada para ${dev.name} (${snKey}). En ~10–30 segundos subirá sus checadas.`,
+        message: `Descarga manual iniciada para ${dev.name} (${snKey}). El reloj recogerá la orden en su próximo contacto (Delay actual: ${pollDelaySec}s; ventana abierta ${Math.round(windowMs / 60000)} min).`,
         device: dev,
       });
     }
