@@ -254,4 +254,24 @@ test('Punto 14: excelReader con ExcelJS reemplaza a xlsx y decodifica fechas ser
   assert.equal(objs.length, 1);
   assert.equal(objs[0]['No_Emp'], '00123');
   assert.equal(objs[0]['Nombre'], 'Ana Prueba');
+
+  // Tabla HTML guardada como .xls (exportación típica de sistemas biométricos/CONTPAQi)
+  const htmlXls = new TextEncoder().encode(
+    '<html><body><table><tr><th>ID</th><th>Fecha</th></tr><tr><td>00747</td><td>2026-12-01 08:00</td></tr></table></body></html>'
+  );
+  const parsedHtml = await readExcelWorkbook(htmlXls);
+  assert.equal(parsedHtml.getSheetObjects()[0]['ID'], '00747');
+
+  // CSV/TSV guardado con extensión .xls
+  const tsvXls = new TextEncoder().encode('ID\tFecha\n00907\t2026-12-01 08:05\n');
+  const parsedTsv = await readExcelWorkbook(tsvXls);
+  assert.equal(parsedTsv.getSheetObjects()[0]['ID'], '00907');
+
+  // Binario OLE2 Excel 97-2003 (.xls antiguo) -> error claro en español (sin error críptico de JSZip)
+  const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]);
+  await assert.rejects(
+    () => readExcelWorkbook(ole2),
+    /Guardar como.*xlsx/i
+  );
 });
+

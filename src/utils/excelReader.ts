@@ -113,10 +113,190 @@ function worksheetToMatrix(sheet: ExcelJS.Worksheet, defval: unknown = ''): unkn
   return matrix;
 }
 
+function buildWorkbookFromMatrix(matrix: unknown[][], sheetName = 'Hoja1'): ParsedExcelWorkbook {
+  const getSheetMatrix = (_sheetName?: string, defval: unknown = ''): unknown[][] =>
+    matrix.map((row) => row.map((cell) => (cell === '' || cell === null || cell === undefined ? defval : cell)));
+
+  const getSheetObjects = (_sheetName?: string, defval: unknown = ''): Record<string, unknown>[] => {
+    if (matrix.length < 2) return [];
+    const rawHeaders = matrix[0];
+    const headers: string[] = [];
+    const seen = new Map<string, number>();
+
+    rawHeaders.forEach((cell, idx) => {
+      const base = String(cell ?? '').trim() || `__EMPTY_${idx}`;
+      const count = seen.get(base) || 0;
+      seen.set(base, count + 1);
+      headers.push(count === 0 ? base : `${base}_${count}`);
+    });
+
+    const objects: Record<string, unknown>[] = [];
+    for (let r = 1; r < matrix.length; r++) {
+      const row = matrix[r];
+      const obj: Record<string, unknown> = {};
+      headers.forEach((h, cIdx) => {
+        const v = row[cIdx];
+        obj[h] = v !== undefined && v !== '' && v !== null ? v : defval;
+      });
+      objects.push(obj);
+    }
+    return objects;
+  };
+
+  return {
+    sheetNames: [sheetName],
+    getSheetMatrix,
+    getSheetObjects,
+  };
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function parseHtmlTableToMatrix(html: string): unknown[][] {
+  const matrix: unknown[][] = [];
+  const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  const cellRegex = /<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRegex.exec(html)) !== null) {
+    const rowHtml = rowMatch[1];
+    const cells: string[] = [];
+    let cellMatch: RegExpExecArray | null;
+    cellRegex.lastIndex = 0;
+    while ((cellMatch = cellRegex.exec(rowHtml)) !== null) {
+      const plain = decodeHtmlEntities(cellMatch[1].replace(/<[^>]+>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+      cells.push(plain);
+    }
+    if (cells.length > 0) matrix.push(cells);
+  }
+  return matrix;
+}
+
+function parseSpreadsheetXmlToMatrix(xml: string): unknown[][] {
+  const matrix: unknown[][] = [];
+  const rowRegex = /<Row\b[^>]*>([\s\S]*?)<\/Row>/gi;
+  const cellRegex = /<Cell\b([^>]*)>([\s\S]*?)<\/Cell>/gi;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRegex.exec(xml)) !== null) {
+    const rowXml = rowMatch[1];
+    const cells: string[] = [];
+    let cellMatch: RegExpExecArray | null;
+    cellRegex.lastIndex = 0;
+    while ((cellMatch = cellRegex.exec(rowXml)) !== null) {
+      const attrs = cellMatch[1] || '';
+      const idxMatch = attrs.match(/Index="(\d+)"/i);
+      if (idxMatch) {
+        const targetIdx = Math.max(0, Number(idxMatch[1]) - 1);
+        while (cells.length < targetIdx) cells.push('');
+      }
+      const dataMatch = cellMatch[2].match(/<Data\b[^>]*>([\s\S]*?)<\/Data>/i);
+      const val = dataMatch ? decodeHtmlEntities(dataMatch[1]).trim() : '';
+      cells.push(val);
+    }
+    if (cells.length > 0) matrix.push(cells);
+  }
+  return matrix;
+}
+
+function parseDelimitedTextToMatrix(text: string): unknown[][] {
+  const clean = text.replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return [];
+  const sample = lines.slice(0, 5).join('\n');
+  const tabCount = (sample.match(/\t/g) || []).length;
+  const semiCount = (sample.match(/;/g) || []).length;
+  const commaCount = (sample.match(/,/g) || []).length;
+  const delim = tabCount >= commaCount && tabCount >= semiCount ? '\t' : semiCount > commaCount ? ';' : ',';
+
+  const matrix: unknown[][] = [];
+  for (const line of lines) {
+    const row: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delim && !inQuotes) {
+        row.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    row.push(cur.trim());
+    matrix.push(row);
+  }
+  return matrix;
+}
+
 /**
- * Carga un ArrayBuffer/Uint8Array de archivo .xlsx con ExcelJS de forma segura.
+ * Carga un ArrayBuffer/Uint8Array de archivo Excel de forma segura.
+ * Soporta .xlsx (OOXML ZIP con ExcelJS), tablas HTML guardadas como .xls,
+ * XML Spreadsheet 2003 (.xls) y CSV/TSV con extensión .xls/.csv.
  */
 export async function readExcelWorkbook(buffer: ArrayBuffer | Uint8Array): Promise<ParsedExcelWorkbook> {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.length < 4) {
+    throw new Error('El archivo está vacío o dañado.');
+  }
+
+  // 1. Detectar firma OLE2 binaria de Excel 97-2003 (.xls antiguo: D0 CF 11 E0 A1 B1 1A E1)
+  const isOle2LegacyXls =
+    bytes.length >= 8 &&
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0 &&
+    bytes[4] === 0xa1 &&
+    bytes[5] === 0xb1 &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0xe1;
+
+  if (isOle2LegacyXls) {
+    throw new Error(
+      'Este archivo es un Excel antiguo en formato binario (.xls de Excel 97-2003). Ábrelo en Excel, elige "Guardar como → Libro de Excel (.xlsx)" (o CSV) y vuelve a subirlo.'
+    );
+  }
+
+  // 2. Si NO empieza con firma ZIP ("PK\x03\x04"), intentar formatos de texto comunes exportados como .xls
+  const isZipXlsx = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  if (!isZipXlsx) {
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const head = decoded.slice(0, 2000).toLowerCase();
+    if (head.includes('<table') || head.includes('<tr') || head.includes('<html')) {
+      const matrix = parseHtmlTableToMatrix(decoded);
+      if (matrix.length > 0) return buildWorkbookFromMatrix(matrix, 'HTML');
+    }
+    if (head.includes('<workbook') || head.includes('<row') || head.includes('schemas-microsoft-com:office:spreadsheet')) {
+      const matrix = parseSpreadsheetXmlToMatrix(decoded);
+      if (matrix.length > 0) return buildWorkbookFromMatrix(matrix, 'XML');
+    }
+    if (!decoded.includes('\u0000')) {
+      const matrix = parseDelimitedTextToMatrix(decoded);
+      if (matrix.length > 0) return buildWorkbookFromMatrix(matrix, 'CSV');
+    }
+    throw new Error(
+      'Formato de archivo no reconocido como Excel (.xlsx). Ábrelo en Excel y guárdalo como "Libro de Excel (.xlsx)" o "CSV" para subirlo.'
+    );
+  }
+
   const wb = new ExcelJS.Workbook();
   const data = buffer instanceof ArrayBuffer ? buffer : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
   await wb.xlsx.load(data as ArrayBuffer);
