@@ -121,6 +121,58 @@ test('Punto 3: scopeSyncForNonAdmin impide que Supervisor A altere incidencias, 
   assert.equal(realReleaseScoped.releases?.['50_ALMACEN'], undefined);
   assert.equal(realReleaseScoped.incidents?.some((i) => i.id === 'inc-prod'), true);
   assert.equal(realReleaseScoped.incidents?.some((i) => i.id === 'inc-alm'), false);
+
+  // Regresión: autorizaciones de tiempo extra y permisos de supervisor en reportes y dispersals abiertas
+  const beforeReports = [
+    {
+      empleado: { id: '00101', nombre: 'Juan', jefe: 'PRODUCCIÓN' },
+      totalNormal: 48,
+      totalExtra: 4,
+      dias: [{ isoDate: '2026-12-14', horasExtrasAutorizadas: undefined, incidencia: '' }],
+    },
+    {
+      empleado: { id: '00202', nombre: 'Pedro', jefe: 'ALMACEN' },
+      totalNormal: 48,
+      totalExtra: 2,
+      dias: [{ isoDate: '2026-12-14', horasExtrasAutorizadas: undefined, incidencia: '' }],
+    },
+  ];
+  const editedReports = [
+    {
+      empleado: { id: '00101', nombre: 'Juan', jefe: 'PRODUCCIÓN' },
+      totalNormal: 48,
+      totalExtra: 0,
+      dias: [{ isoDate: '2026-12-14', horasExtrasAutorizadas: false, incidencia: 'Permiso con Goce' }],
+    },
+    {
+      empleado: { id: '00202', nombre: 'Pedro', jefe: 'ALMACEN' },
+      totalNormal: 0,
+      totalExtra: 0,
+      dias: [{ isoDate: '2026-12-14', horasExtrasAutorizadas: false, incidencia: 'HACK' }],
+    },
+  ];
+  const repScoped = scopeSyncForNonAdmin(
+    {
+      reportes: beforeReports,
+      dispersals: [
+        { id: 'disp_50', semanaNumero: 50, cerrada: false, cancelada: false, reportesSnapshot: beforeReports },
+      ],
+    },
+    {
+      reportes: editedReports,
+      dispersals: [
+        { id: 'disp_50', semanaNumero: 50, cerrada: false, cancelada: false, reportesSnapshot: editedReports },
+      ],
+    },
+    supProd
+  );
+  // Cambios de su propio colaborador (PRODUCCIÓN) SÍ se guardan
+  assert.equal(repScoped.reportes?.[0]?.dias?.[0]?.horasExtrasAutorizadas, false);
+  assert.equal(repScoped.reportes?.[0]?.dias?.[0]?.incidencia, 'Permiso con Goce');
+  assert.equal(repScoped.dispersals?.[0]?.reportesSnapshot?.[0]?.dias?.[0]?.horasExtrasAutorizadas, false);
+  // Colaborador de otro supervisor (ALMACEN) permanece INTACTO
+  assert.equal(repScoped.reportes?.[1]?.dias?.[0]?.incidencia, '');
+  assert.equal(repScoped.dispersals?.[0]?.reportesSnapshot?.[1]?.dias?.[0]?.incidencia, '');
 });
 
 test('Punto 4 y 7: buildSecurityHeaders emite HSTS en HTTPS y CSP estricta sin unsafe-eval', () => {

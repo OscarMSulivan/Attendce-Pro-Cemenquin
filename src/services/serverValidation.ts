@@ -240,6 +240,8 @@ export function scopeSyncForNonAdmin(
   incidents?: any[];
   releases?: Record<string, any>;
   evaluationRecords?: any[];
+  reportes?: any[];
+  dispersals?: any[];
 } {
   const allowedKeys = getAllowedSupervisorKeys(authUser);
   const authUid = String(authUser?.id || '').trim();
@@ -315,9 +317,80 @@ export function scopeSyncForNonAdmin(
     scopedEvalRecords = [...othersRecords, ...allowedIncoming];
   }
 
+  // Helper reutilizable: fusiona únicamente filas de reportes pertenecientes a las listas del supervisor
+  const mergeOwnedReportRows = (prevList: any[], incomingList: any[]): any[] => {
+    const incomingByEmpId = new Map<string, any>();
+    for (const incRep of incomingList) {
+      const empId = String(incRep?.empleado?.id || '').trim();
+      if (empId) incomingByEmpId.set(empId, incRep);
+    }
+    return prevList.map((prevRep: any) => {
+      const empId = String(prevRep?.empleado?.id || '').trim();
+      if (!empId) return prevRep;
+      if (!matchesOwner(prevRep?.empleado?.jefe)) return prevRep;
+      const incRep = incomingByEmpId.get(empId);
+      if (!incRep || typeof incRep !== 'object') return prevRep;
+      // Preservar los metadatos del empleado del servidor y aceptar los días trabajados/autorizaciones del supervisor
+      return {
+        ...incRep,
+        empleado: prevRep.empleado,
+      };
+    });
+  };
+
+  let scopedReportes: any[] | undefined;
+  if (Array.isArray(body.reportes) && body.reportes.length > 0) {
+    const prevReportes = Array.isArray(beforeDb.reportes) ? beforeDb.reportes : [];
+    if (prevReportes.length > 0) {
+      scopedReportes = mergeOwnedReportRows(prevReportes, body.reportes);
+    }
+  }
+
+  let scopedDispersals: any[] | undefined;
+  if (Array.isArray(body.dispersals) && body.dispersals.length > 0) {
+    const prevDispersals = Array.isArray(beforeDb.dispersals) ? beforeDb.dispersals : [];
+    if (prevDispersals.length > 0) {
+      let anyChanged = false;
+      const mergedDispersals = prevDispersals.map((prevDisp: any) => {
+        if (!prevDisp || prevDisp.cerrada || prevDisp.cancelada) return prevDisp;
+        const incDisp = body.dispersals.find(
+          (d: any) =>
+            d &&
+            ((prevDisp.id && d.id === prevDisp.id) ||
+              (prevDisp.semanaNumero && d.semanaNumero === prevDisp.semanaNumero))
+        );
+        if (
+          !incDisp ||
+          !Array.isArray(prevDisp.reportesSnapshot) ||
+          !Array.isArray(incDisp.reportesSnapshot)
+        ) {
+          return prevDisp;
+        }
+        const mergedSnap = mergeOwnedReportRows(
+          prevDisp.reportesSnapshot,
+          incDisp.reportesSnapshot
+        );
+        anyChanged = true;
+        const totalNorm = mergedSnap.reduce((s, r) => s + (Number(r?.totalNormal) || 0), 0);
+        const totalExt = mergedSnap.reduce((s, r) => s + (Number(r?.totalExtra) || 0), 0);
+        return {
+          ...prevDisp,
+          totalHorasNormales: totalNorm,
+          totalHorasExtras: totalExt,
+          reportesSnapshot: mergedSnap,
+        };
+      });
+      if (anyChanged) {
+        scopedDispersals = mergedDispersals;
+      }
+    }
+  }
+
   return {
     incidents: scopedIncidents,
     releases: scopedReleases,
     evaluationRecords: scopedEvalRecords,
+    reportes: scopedReportes,
+    dispersals: scopedDispersals,
   };
 }

@@ -1855,6 +1855,8 @@ async function startServer() {
               incidents: body.incidents,
               releases: body.releases,
               evaluationRecords: sanitizedEvalRecords,
+              reportes: body.reportes,
+              dispersals: body.dispersals,
             },
             authUser
           )
@@ -1873,13 +1875,23 @@ async function startServer() {
       const finalEvalRecords = allowAdminFields
         ? sanitizedEvalRecords
         : nonAdminScoped?.evaluationRecords;
+      const finalReportes = allowAdminFields
+        ? Array.isArray(body.reportes)
+          ? body.reportes
+          : undefined
+        : nonAdminScoped?.reportes;
+      const finalDispersals = allowAdminFields
+        ? Array.isArray(body.dispersals)
+          ? body.dispersals
+          : undefined
+        : nonAdminScoped?.dispersals;
 
       const updated = writeDatabase({
         ...(sanitizedUsers ? { users: sanitizedUsers } : {}),
         ...(allowAdminFields && Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
         ...(Array.isArray(finalIncidents) ? { incidents: finalIncidents } : {}),
         ...(finalReleases && typeof finalReleases === 'object' ? { releases: finalReleases } : {}),
-        ...(allowAdminFields && Array.isArray(body.dispersals) ? { dispersals: body.dispersals } : {}),
+        ...(Array.isArray(finalDispersals) ? { dispersals: finalDispersals } : {}),
         ...(allowAdminFields && body.deleteDispersal ? { deleteDispersal: true } : {}),
         ...(Array.isArray(body.notifications) ? { notifications: body.notifications } : {}),
         ...(sanitizedEmpleadosDB ? { empleadosDB: sanitizedEmpleadosDB } : {}),
@@ -1888,7 +1900,7 @@ async function startServer() {
         ...(allowAdminFields && body.eventosDB && typeof body.eventosDB === 'object' ? { eventosDB: body.eventosDB } : {}),
         ...(allowAdminFields && body.replaceEventosDB ? { replaceEventosDB: true } : {}),
         ...(allowAdminFields && body.vacacionesDB && typeof body.vacacionesDB === 'object' ? { vacacionesDB: body.vacacionesDB } : {}),
-        ...(allowAdminFields && Array.isArray(body.reportes) ? { reportes: body.reportes } : {}),
+        ...(Array.isArray(finalReportes) ? { reportes: finalReportes } : {}),
         ...(allowAdminFields && body.clearReportes ? { clearReportes: true } : {}),
         ...(allowAdminFields && body.resumen !== undefined ? { resumen: body.resumen } : {}),
         ...(typeof body.selectedWeek === 'string' ? { selectedWeek: body.selectedWeek } : {}),
@@ -1915,12 +1927,12 @@ async function startServer() {
         (allowAdminFields && Array.isArray(body.deletedEmployeeIds));
 
       const shouldBroadcastReportes =
-        (Array.isArray(body.reportes) && (body.reportes.length > 0 || Boolean(allowAdminFields && body.clearReportes))) ||
-        (Array.isArray(body.dispersals) && Array.isArray(updated.reportes) && updated.reportes.length > 0);
+        (Array.isArray(finalReportes) && (finalReportes.length > 0 || Boolean(allowAdminFields && body.clearReportes))) ||
+        (Array.isArray(finalDispersals) && Array.isArray(updated.reportes) && updated.reportes.length > 0);
 
       const hasRealtimeRelevantChanges =
         Array.isArray(body.incidents) ||
-        Array.isArray(body.dispersals) ||
+        Array.isArray(finalDispersals) ||
         Array.isArray(body.notifications) ||
         (body.releases && typeof body.releases === 'object') ||
         shouldBroadcastReportes ||
@@ -1942,7 +1954,7 @@ async function startServer() {
             ...(safeUsersBroadcast ? { users: safeUsersBroadcast } : {}),
             ...(Array.isArray(body.incidents) ? { incidents: updated.incidents } : {}),
             ...(body.releases && typeof body.releases === 'object' ? { releases: updated.releases } : {}),
-            ...(Array.isArray(body.dispersals) ? { dispersals: updated.dispersals } : {}),
+            ...(Array.isArray(finalDispersals) ? { dispersals: updated.dispersals } : {}),
             ...(Array.isArray(body.notifications) ? { notifications: updated.notifications } : {}),
             ...(allowAdminFields && Array.isArray(body.evaluationCampaigns)
               ? { evaluationCampaigns: updated.evaluationCampaigns }

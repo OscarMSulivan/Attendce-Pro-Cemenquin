@@ -4982,6 +4982,9 @@ export default function App() {
       PortalService.saveReleases(updated);
       return updated;
     });
+    if (reportes.length > 0 && selectedWeek) {
+      syncActiveDispersalSnapshot(reportes, selectedWeek);
+    }
 
     setIsReleaseModalOpen(false);
     setStatusMessage(`✓ Nómina de ${currentSupervisorForRelease} liberada formalmente a RH`);
