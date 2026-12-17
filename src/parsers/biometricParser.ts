@@ -37,13 +37,13 @@ export function parseExcelDateTime(rawFechaHora: any): { iso: string; hora: stri
     };
   }
 
-  // 2. Si viene como instancia Date
+  // 2. Si viene como instancia Date (ExcelJS construye las fechas de celdas en UTC)
   if (rawFechaHora instanceof Date && !isNaN(rawFechaHora.getTime())) {
-    const yyyy = rawFechaHora.getFullYear();
-    const mm = String(rawFechaHora.getMonth() + 1).padStart(2, '0');
-    const dd = String(rawFechaHora.getDate()).padStart(2, '0');
-    const hh = String(rawFechaHora.getHours()).padStart(2, '0');
-    const min = String(rawFechaHora.getMinutes()).padStart(2, '0');
+    const yyyy = rawFechaHora.getUTCFullYear();
+    const mm = String(rawFechaHora.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(rawFechaHora.getUTCDate()).padStart(2, '0');
+    const hh = String(rawFechaHora.getUTCHours()).padStart(2, '0');
+    const min = String(rawFechaHora.getUTCMinutes()).padStart(2, '0');
     return {
       iso: `${yyyy}-${mm}-${dd}`,
       hora: `${hh}:${min}`

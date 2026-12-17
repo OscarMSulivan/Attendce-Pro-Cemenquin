@@ -36,9 +36,9 @@ function parseVacationDateToISO(rawFecha: unknown): string | null {
     return `${String(d.y).padStart(4, '0')}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
   }
   if (rawFecha instanceof Date && !isNaN(rawFecha.getTime())) {
-    const y = rawFecha.getFullYear();
-    const m = String(rawFecha.getMonth() + 1).padStart(2, '0');
-    const d = String(rawFecha.getDate()).padStart(2, '0');
+    const y = rawFecha.getUTCFullYear();
+    const m = String(rawFecha.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(rawFecha.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }
   const datePart = String(rawFecha).trim().split(/[\sT]/)[0];
