@@ -267,11 +267,103 @@ test('Punto 14: excelReader con ExcelJS reemplaza a xlsx y decodifica fechas ser
   const parsedTsv = await readExcelWorkbook(tsvXls);
   assert.equal(parsedTsv.getSheetObjects()[0]['ID'], '00907');
 
-  // Binario OLE2 Excel 97-2003 (.xls antiguo) -> error claro en español (sin error críptico de JSZip)
-  const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]);
-  await assert.rejects(
-    () => readExcelWorkbook(ole2),
-    /Guardar como.*xlsx/i
-  );
+  // Binario OLE2/BIFF8 (.xls de TEMPOCONTROL® / Crystal Reports) -> parseado nativamente sin xlsx
+  const makeRec = (op: number, payload: number[]) => [
+    op & 0xff,
+    (op >> 8) & 0xff,
+    payload.length & 0xff,
+    (payload.length >> 8) & 0xff,
+    ...payload,
+  ];
+  const makeLabelRec = (r: number, c: number, text: string) => {
+    const bytes = Array.from(text).map((ch) => ch.charCodeAt(0));
+    return makeRec(0x0204, [
+      r & 0xff,
+      (r >> 8) & 0xff,
+      c & 0xff,
+      (c >> 8) & 0xff,
+      0,
+      0,
+      bytes.length & 0xff,
+      (bytes.length >> 8) & 0xff,
+      0, // compressed 8-bit
+      ...bytes,
+    ]);
+  };
+  const globalBof = makeRec(0x0809, [0, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const sheetNameBytes = Array.from('Eventos').map((ch) => ch.charCodeAt(0));
+  const globalEof = makeRec(0x000a, []);
+  const bofOffset = globalBof.length + (4 + 8 + sheetNameBytes.length) + globalEof.length;
+  const boundsheet = makeRec(0x0085, [
+    bofOffset & 0xff,
+    (bofOffset >> 8) & 0xff,
+    (bofOffset >> 16) & 0xff,
+    (bofOffset >> 24) & 0xff,
+    0,
+    0,
+    sheetNameBytes.length,
+    0,
+    ...sheetNameBytes,
+  ]);
+  const sheetStream = [
+    ...globalBof,
+    ...boundsheet,
+    ...globalEof,
+    ...makeRec(0x0809, [0, 6, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ...makeLabelRec(0, 0, 'CodigoEmpleado'),
+    ...makeLabelRec(0, 1, 'FechaHoraRegistrada'),
+    ...makeLabelRec(0, 2, 'CodigoEvento'),
+    ...makeLabelRec(1, 0, '00016'),
+    ...makeLabelRec(1, 1, '11/12/2026 09:09:01 a. m.'),
+    ...makeLabelRec(1, 2, 'ENT'),
+    ...makeRec(0x000a, []),
+  ];
+  // Empaquetar en contenedor OLE2 CFBF mínimo (4096 bytes para el Workbook -> FAT normal)
+  const wbPadded = new Uint8Array(4096);
+  wbPadded.set(sheetStream, 0);
+  // Layout: Header (512) | Sec 0: FAT | Sec 1: Dir | Sec 2..9: Workbook (8 sectores = 4096B)
+  const ole2File = new Uint8Array(512 + 10 * 512);
+  const dv = new DataView(ole2File.buffer);
+  ole2File.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0);
+  dv.setUint16(24, 0x003e, true);
+  dv.setUint16(26, 0x0003, true);
+  dv.setUint16(28, 0xfffe, true);
+  dv.setUint16(30, 9, true); // sectorSize = 512
+  dv.setUint16(32, 6, true);
+  dv.setUint32(44, 1, true); // 1 FAT sector
+  dv.setUint32(48, 1, true); // dirFirstSector = 1
+  dv.setUint32(56, 4096, true); // miniCutoff
+  dv.setUint32(60, 0xfffffffe, true);
+  dv.setUint32(68, 0xfffffffe, true);
+  dv.setUint32(76, 0, true); // DIFAT[0] = sector 0
+  for (let i = 1; i < 109; i++) dv.setUint32(76 + i * 4, 0xffffffff, true);
+  // Sector 0: FAT
+  const fatOff = 512;
+  for (let i = 0; i < 128; i++) dv.setUint32(fatOff + i * 4, 0xffffffff, true);
+  dv.setUint32(fatOff + 0 * 4, 0xfffffffd, true); // FATSECT
+  dv.setUint32(fatOff + 1 * 4, 0xfffffffe, true); // Dir ENDOFCHAIN
+  for (let s = 2; s <= 8; s++) dv.setUint32(fatOff + s * 4, s + 1, true);
+  dv.setUint32(fatOff + 9 * 4, 0xfffffffe, true); // Workbook ENDOFCHAIN
+  // Sector 1: Directory (Entry 0 = Root Entry, Entry 1 = Workbook)
+  const dirOff = 512 + 512;
+  const writeDirName = (entryOff: number, name: string, type: number, startSec: number, size: number) => {
+    for (let i = 0; i < name.length; i++) dv.setUint16(entryOff + i * 2, name.charCodeAt(i), true);
+    dv.setUint16(entryOff + 64, (name.length + 1) * 2, true);
+    ole2File[entryOff + 66] = type;
+    dv.setUint32(entryOff + 116, startSec, true);
+    dv.setUint32(entryOff + 120, size, true);
+  };
+  writeDirName(dirOff, 'Root Entry', 5, 0xfffffffe, 0);
+  writeDirName(dirOff + 128, 'Workbook', 2, 2, 4096);
+  // Sectores 2..9: Workbook
+  ole2File.set(wbPadded, 512 + 2 * 512);
+
+  const parsedBiff8 = await readExcelWorkbook(ole2File);
+  assert.deepEqual(parsedBiff8.sheetNames, ['Eventos']);
+  const biffRows = parsedBiff8.getSheetObjects('Eventos');
+  assert.equal(biffRows.length, 1);
+  assert.equal(biffRows[0]['CodigoEmpleado'], '00016');
+  assert.equal(biffRows[0]['FechaHoraRegistrada'], '11/12/2026 09:09:01 a. m.');
+  assert.equal(biffRows[0]['CodigoEvento'], 'ENT');
 });
 

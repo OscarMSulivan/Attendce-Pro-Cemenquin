@@ -270,9 +270,24 @@ export async function readExcelWorkbook(buffer: ArrayBuffer | Uint8Array): Promi
     bytes[7] === 0xe1;
 
   if (isOle2LegacyXls) {
-    throw new Error(
-      'Este archivo es un Excel antiguo en formato binario (.xls de Excel 97-2003). Ábrelo en Excel, elige "Guardar como → Libro de Excel (.xlsx)" (o CSV) y vuelve a subirlo.'
-    );
+    const { parseBiff8XlsBuffer } = await import('./biff8Reader');
+    const parsed = parseBiff8XlsBuffer(bytes);
+    const defaultSheet = parsed.sheetNames[0] || 'Hoja1';
+    const resolveMatrix = (sheetName?: string): unknown[][] =>
+      (sheetName && parsed.matrices[sheetName]) || parsed.matrices[defaultSheet] || [];
+
+    return {
+      sheetNames: parsed.sheetNames,
+      getSheetMatrix: (sheetName?: string, defval: unknown = '') =>
+        resolveMatrix(sheetName).map((row) =>
+          row.map((cell) => (cell === '' || cell === null || cell === undefined ? defval : cell))
+        ),
+      getSheetObjects: (sheetName?: string, defval: unknown = '') =>
+        buildWorkbookFromMatrix(resolveMatrix(sheetName), sheetName || defaultSheet).getSheetObjects(
+          sheetName,
+          defval
+        ),
+    };
   }
 
   // 2. Si NO empieza con firma ZIP ("PK\x03\x04"), intentar formatos de texto comunes exportados como .xls
