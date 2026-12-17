@@ -86,6 +86,41 @@ test('Punto 3: scopeSyncForNonAdmin impide que Supervisor A altere incidencias, 
   assert.equal(evB?.calificacionFinal, 95);
   const evA = scoped.evaluationRecords?.find((e) => e.id === 'ev-a');
   assert.equal(evA?.calificacionFinal, 90);
+
+  // Regresión real: formato español `supervisorNombre` + clave con un solo guion bajo y acentos
+  const supProd = {
+    id: 'user_prod',
+    role: 'supervisor',
+    name: 'Carlos Producción',
+    assignedLists: ['PRODUCCION'],
+  };
+  const realReleaseScoped = scopeSyncForNonAdmin(
+    { releases: {}, incidents: [] },
+    {
+      releases: {
+        '50_PRODUCCIÓN': {
+          id: '50_PRODUCCIÓN',
+          supervisorNombre: 'PRODUCCIÓN',
+          status: 'liberado',
+          liberadoPor: 'Carlos Producción',
+        },
+        '50_ALMACEN': {
+          id: '50_ALMACEN',
+          supervisorNombre: 'ALMACEN',
+          status: 'liberado',
+        },
+      },
+      incidents: [
+        { id: 'inc-prod', supervisorNombre: 'PRODUCCIÓN', tipo: 'Permiso' },
+        { id: 'inc-alm', supervisorNombre: 'ALMACEN', tipo: 'Permiso' },
+      ],
+    },
+    supProd
+  );
+  assert.equal(realReleaseScoped.releases?.['50_PRODUCCIÓN']?.status, 'liberado');
+  assert.equal(realReleaseScoped.releases?.['50_ALMACEN'], undefined);
+  assert.equal(realReleaseScoped.incidents?.some((i) => i.id === 'inc-prod'), true);
+  assert.equal(realReleaseScoped.incidents?.some((i) => i.id === 'inc-alm'), false);
 });
 
 test('Punto 4 y 7: buildSecurityHeaders emite HSTS en HTTPS y CSP estricta sin unsafe-eval', () => {

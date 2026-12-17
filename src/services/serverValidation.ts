@@ -202,6 +202,15 @@ export function validateEmailSendPayload(body: Record<string, any> | undefined):
 /**
  * Calcula el conjunto de nombres de supervisor/listas autorizadas para un usuario no Admin/RH.
  */
+function normalizeScopeKey(val: unknown): string {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
 export function getAllowedSupervisorKeys(user: Record<string, any> | null | undefined): Set<string> {
   const keys = new Set<string>();
   if (!user || typeof user !== 'object') return keys;
@@ -209,9 +218,10 @@ export function getAllowedSupervisorKeys(user: Record<string, any> | null | unde
     user.supervisorName,
     user.name,
     ...(Array.isArray(user.assignedLists) ? user.assignedLists : []),
+    ...(Array.isArray(user.supervisorNames) ? user.supervisorNames : []),
   ];
   for (const c of candidates) {
-    const norm = String(c || '').trim().toUpperCase();
+    const norm = normalizeScopeKey(c);
     if (norm) keys.add(norm);
   }
   return keys;
@@ -236,15 +246,19 @@ export function scopeSyncForNonAdmin(
 
   const matchesOwner = (supervisorVal: unknown, ownerUserId?: unknown): boolean => {
     if (ownerUserId && authUid && String(ownerUserId).trim() === authUid) return true;
-    const norm = String(supervisorVal || '').trim().toUpperCase();
+    const norm = normalizeScopeKey(supervisorVal);
     return Boolean(norm && allowedKeys.has(norm));
   };
 
   let scopedIncidents: any[] | undefined;
   if (Array.isArray(body.incidents)) {
     const prevIncidents = Array.isArray(beforeDb.incidents) ? beforeDb.incidents : [];
+    const getIncSup = (inc: any) =>
+      inc?.supervisorNombre || inc?.supervisorName || inc?.supervisor || '';
+    const getIncOwner = (inc: any) => inc?.solicitadoPorId || inc?.createdByUserId;
+
     const othersIncidents = prevIncidents.filter(
-      (inc: any) => !matchesOwner(inc?.supervisorName || inc?.supervisor, inc?.createdByUserId)
+      (inc: any) => !matchesOwner(getIncSup(inc), getIncOwner(inc))
     );
     const othersIds = new Set(othersIncidents.map((inc: any) => String(inc?.id || '')));
     const allowedIncoming = body.incidents.filter(
@@ -252,7 +266,7 @@ export function scopeSyncForNonAdmin(
         inc &&
         typeof inc === 'object' &&
         !othersIds.has(String(inc.id || '')) &&
-        matchesOwner(inc.supervisorName || inc.supervisor, inc.createdByUserId)
+        matchesOwner(getIncSup(inc), getIncOwner(inc))
     );
     scopedIncidents = [...othersIncidents, ...allowedIncoming];
   }
@@ -266,8 +280,18 @@ export function scopeSyncForNonAdmin(
     const merged: Record<string, any> = { ...prevReleases };
     for (const [k, val] of Object.entries(body.releases as Record<string, any>)) {
       if (!val || typeof val !== 'object') continue;
-      const supName = (val as any).supervisorName || (val as any).supervisor || k.split('__')[1] || '';
-      if (matchesOwner(supName, (val as any).releasedByUserId)) {
+      const keySup = k.includes('__')
+        ? k.split('__')[1]
+        : k.includes('_')
+        ? k.slice(k.indexOf('_') + 1)
+        : '';
+      const supName =
+        (val as any).supervisorNombre ||
+        (val as any).supervisorName ||
+        (val as any).supervisor ||
+        keySup ||
+        '';
+      if (matchesOwner(supName, (val as any).releasedByUserId || (val as any).liberadoPorId)) {
         merged[k] = val;
       }
     }

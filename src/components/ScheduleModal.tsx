@@ -18,7 +18,8 @@ import {
   Sparkles,
   CheckCircle2,
   CalendarClock,
-  ArrowRight
+  ArrowRight,
+  FileSpreadsheet
 } from 'lucide-react';
 import { DaySchedule, ScheduleConfig } from '../types/attendance';
 import { NOMBRES_DIAS_CORTO, formatScheduleHoursSummary } from '../utils/calendarUtils';
@@ -415,6 +416,117 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
     });
   };
 
+  // Exportar Catálogo de Horarios a Excel (.xlsx) para auditoría
+  const handleExportExcel = async () => {
+    const entries = Object.entries(horarios).sort(([a], [b]) => a.localeCompare(b, 'es'));
+    if (entries.length === 0) {
+      setFeedbackMsg({ text: '⚠️ No hay horarios configurados para exportar.', type: 'err' });
+      return;
+    }
+    try {
+      const [{ default: ExcelJS }, { default: saveAs }] = await Promise.all([
+        import('exceljs'),
+        import('file-saver'),
+      ]);
+      const wb = new ExcelJS.Workbook();
+      wb.creator = 'CemenQtime';
+      wb.created = new Date();
+
+      const ws = wb.addWorksheet('Catálogo de Horarios', {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+
+      ws.columns = [
+        { header: 'Código', key: 'codigo', width: 16 },
+        { header: 'Nombre del Horario', key: 'nombre', width: 32 },
+        { header: 'Colaboradores', key: 'asignados', width: 15 },
+        { header: 'Días Activos', key: 'diasActivos', width: 13 },
+        { header: 'Horas Netas/Sem', key: 'horasSem', width: 16 },
+        { header: 'Lunes', key: 'd1', width: 22 },
+        { header: 'Martes', key: 'd2', width: 22 },
+        { header: 'Miércoles', key: 'd3', width: 22 },
+        { header: 'Jueves', key: 'd4', width: 22 },
+        { header: 'Viernes', key: 'd5', width: 22 },
+        { header: 'Sábado', key: 'd6', width: 22 },
+        { header: 'Domingo', key: 'd0', width: 22 },
+        { header: 'Resumen', key: 'resumen', width: 34 },
+      ];
+
+      const headerRow = ws.getRow(1);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF171821' },
+      };
+      headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+      headerRow.height = 24;
+
+      const formatDayCell = (d: DaySchedule | null | undefined): string => {
+        if (!d) return 'Descanso';
+        const comidaStr = d.comida ? ` (${d.comida}m com.)` : '';
+        const noctStr = d.cruzaMedianoche ? ' [Nocturno]' : '';
+        return `${d.entrada} - ${d.salida}${comidaStr}${noctStr}`;
+      };
+
+      const computeWeeklyNet = (dias: Record<number, DaySchedule | null>) => {
+        let activeDays = 0;
+        let totalMin = 0;
+        for (let i = 0; i <= 6; i++) {
+          const d = dias[i];
+          if (!d) continue;
+          activeDays++;
+          const s = timeToMinutes(d.entrada);
+          const e = timeToMinutes(d.salida);
+          if (s !== null && e !== null) {
+            let diff = e - s;
+            if (diff <= 0 || d.cruzaMedianoche) diff += 24 * 60;
+            totalMin += Math.max(0, diff - (d.comida || 0));
+          }
+        }
+        return { activeDays, horasNetas: Math.round((totalMin / 60) * 100) / 100 };
+      };
+
+      for (const [cod, cfg] of entries) {
+        const stats = computeWeeklyNet(cfg.dias || {});
+        ws.addRow({
+          codigo: cod,
+          nombre: cfg.nombre || cod,
+          asignados: assignedCountBySchedule[cod] || 0,
+          diasActivos: stats.activeDays,
+          horasSem: stats.horasNetas,
+          d1: formatDayCell(cfg.dias?.[1]),
+          d2: formatDayCell(cfg.dias?.[2]),
+          d3: formatDayCell(cfg.dias?.[3]),
+          d4: formatDayCell(cfg.dias?.[4]),
+          d5: formatDayCell(cfg.dias?.[5]),
+          d6: formatDayCell(cfg.dias?.[6]),
+          d0: formatDayCell(cfg.dias?.[0]),
+          resumen: formatScheduleHoursSummary(cfg),
+        });
+      }
+
+      ws.autoFilter = { from: 'A1', to: 'M1' };
+      const buffer = await wb.xlsx.writeBuffer();
+      const fecha = new Date().toISOString().slice(0, 10);
+      saveAs(
+        new Blob([buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+        `Catalogo_Horarios_CemenQtime_${fecha}.xlsx`
+      );
+      setFeedbackMsg({
+        text: `✓ Catálogo de ${entries.length} horario(s) exportado a Excel (.xlsx) para auditoría.`,
+        type: 'ok',
+      });
+    } catch {
+      setFeedbackMsg({
+        text: '⚠️ No se pudo generar el Excel de horarios. Intenta de nuevo.',
+        type: 'err',
+      });
+    }
+  };
+
   return (
     <HeadlessModal
       isOpen={isOpen}
@@ -574,9 +686,17 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
               )}
             </div>
 
-            {/* Respaldo JSON */}
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171821] border border-slate-200 dark:border-white/[0.08] space-y-2 text-xs">
-              <span className="text-slate-700 dark:text-slate-300 text-[11px] font-bold block">
+            {/* Exportar Auditoría Excel + Respaldo JSON */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171821] border border-slate-200 dark:border-white/[0.08] space-y-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => void handleExportExcel()}
+                className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Exportar Horarios a Excel (.xlsx)
+              </button>
+              <span className="text-slate-700 dark:text-slate-300 text-[11px] font-bold block pt-1 border-t border-slate-200 dark:border-white/[0.06]">
                 Respaldo de Catálogo y Asignaciones (.JSON)
               </span>
               <div className="flex items-center gap-2">
