@@ -408,6 +408,104 @@ export function parseAdmsAttlogBody(
 }
 
 /**
+ * Parsea archivos descargados por USB de relojes ZKTeco (`*_attlog.dat`).
+ * Formato tabulado típico de 6 columnas (con espacios iniciales en el ID):
+ * `      747\t2026-12-01 00:00:04\t16\t0\t1\t0`
+ * Col 0: ID empleado | Col 1: Fecha Hora | Col 2: # Máquina | Col 3: Estado (0=Ent, 1=Sal) | Col 4: Verificación | Col 5: WorkCode
+ */
+export function parseUsbAttlogDat(
+  bodyText: string,
+  meta: {
+    deviceSn?: string;
+    deviceId?: string;
+    deviceName?: string;
+    fileName?: string;
+  } = {}
+): BiometricPunchRecord[] {
+  if (!bodyText || typeof bodyText !== 'string') return [];
+
+  const lines = bodyText.split(/\r?\n/);
+  const results: BiometricPunchRecord[] = [];
+  const seen = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('OPLOG') || line.startsWith('USER')) continue;
+
+    const parts = line.includes('\t') ? line.split('\t') : line.split(/\s+/);
+    if (parts.length < 2) continue;
+
+    const empId = normalizeBiometricEmpId(parts[0]);
+    if (!empId) continue;
+
+    let datePart = '';
+    let timePart = '';
+    let secPart = '00';
+    let nextIdx = 2;
+
+    const combinedMatch = parts[1].match(
+      /^(\d{4}-\d{2}-\d{2})[\sT](\d{2}):(\d{2})(?::(\d{2}))?/
+    );
+    if (combinedMatch) {
+      datePart = combinedMatch[1];
+      timePart = `${combinedMatch[2]}:${combinedMatch[3]}`;
+      secPart = combinedMatch[4] || '00';
+      nextIdx = 2;
+    } else if (
+      parts.length >= 3 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) &&
+      /^\d{2}:\d{2}/.test(parts[2])
+    ) {
+      datePart = parts[1];
+      const tm = parts[2].match(/^(\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (tm) {
+        timePart = `${tm[1]}:${tm[2]}`;
+        secPart = tm[3] || '00';
+      }
+      nextIdx = 3;
+    }
+
+    if (!datePart || !timePart) continue;
+
+    // En *_attlog.dat de USB, si hay >= 4 columnas tras fecha/hora: [machineId, punchState, verifyMode, workCode]
+    const remaining = parts.length - nextIdx;
+    const machineId = remaining >= 3 ? (parts[nextIdx] || '').trim() : '';
+    const punchState =
+      remaining >= 3
+        ? (parts[nextIdx + 1] ?? '0').trim() || '0'
+        : (parts[nextIdx] ?? '0').trim() || '0';
+    const verifyMode =
+      remaining >= 3
+        ? (parts[nextIdx + 2] ?? '').trim() || undefined
+        : (parts[nextIdx + 1] ?? '').trim() || undefined;
+
+    const id = makeBiometricPunchId(empId, datePart, timePart);
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    results.push({
+      id,
+      employeeId: empId,
+      date: datePart,
+      time: timePart,
+      timestamp: `${datePart} ${timePart}:${secPart}`,
+      punchState,
+      verifyMode,
+      deviceSn: meta.deviceSn,
+      deviceId: meta.deviceId,
+      deviceName:
+        meta.deviceName ||
+        (machineId ? `USB Checador #${machineId}` : meta.fileName || 'USB _attlog.dat'),
+      source: 'local_agent',
+      receivedAt: nowIso,
+    });
+  }
+
+  return results;
+}
+
+/**
  * Convierte registros biométricos almacenados al formato `EventsDB` (`DayEventStore`)
  * que consume el motor de asistencia y nómina de CemenQtime.
  */

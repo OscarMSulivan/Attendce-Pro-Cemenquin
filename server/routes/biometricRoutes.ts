@@ -18,6 +18,7 @@ import {
   makeBiometricPunchId,
   normalizeBiometricEmpId,
   parseAdmsAttlogBody,
+  parseUsbAttlogDat,
   setZKTecoDeviceTime,
   testZKTecoTcpConnection,
 } from '../../src/services/zkProtocol';
@@ -1649,5 +1650,75 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       imported: { users: usersAdded, fingers: fingersAdded, faces: facesAdded },
     });
   });
+
+  // Subir archivo USB descargado del checador (*_attlog.dat) directamente a la BD biométrica (MySQL)
+  app.post('/api/biometric/upload-attlog', requireAdminOrRh, (req, res) => {
+    const authUser = (req as any).authUser as Record<string, any>;
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const fileName = String(req.body?.fileName || 'usb_attlog.dat').trim().slice(0, 140);
+    const deviceId = String(req.body?.deviceId || '').trim();
+
+    if (!content.trim()) {
+      return res.status(400).json({ ok: false, error: 'El archivo _attlog.dat está vacío.' });
+    }
+    if (content.length > 20 * 1024 * 1024) {
+      return res.status(413).json({ ok: false, error: 'El archivo excede el tamaño máximo permitido (20 MB).' });
+    }
+
+    const store = readBiometricHub();
+    const linkedDevice = deviceId ? store.devices.find(d => d.id === deviceId) : undefined;
+
+    const parsed = parseUsbAttlogDat(content, {
+      deviceId: linkedDevice?.id,
+      deviceSn: linkedDevice?.serialNumber,
+      deviceName: linkedDevice?.name,
+      fileName,
+    });
+
+    if (parsed.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'No se encontraron checadas válidas en el archivo. Verifica que sea un archivo _attlog.dat tabulado de ZKTeco.',
+      });
+    }
+
+    const added = upsertBiometricPunches(store, parsed);
+    const nowIso = new Date().toISOString();
+    if (linkedDevice) {
+      linkedDevice.lastSeenAt = nowIso;
+      linkedDevice.lastSyncAt = nowIso;
+      linkedDevice.lastSyncCount = added;
+      linkedDevice.totalPunchesReceived = (linkedDevice.totalPunchesReceived || 0) + added;
+      linkedDevice.updatedAt = nowIso;
+    }
+    writeBiometricHub(store);
+
+    const empSet = new Set(parsed.map(p => p.employeeId));
+    const dates = parsed.map(p => p.date).sort();
+    const minDate = dates[0] || '';
+    const maxDate = dates[dates.length - 1] || '';
+
+    recordAudit({
+      category: 'biometric',
+      action: 'biometric_usb_attlog_uploaded',
+      actorId: String(authUser?.id || ''),
+      actorName: String(authUser?.name || authUser?.username || 'Admin'),
+      actorRole: String(authUser?.role || ''),
+      ip: getClientIp(req),
+      summary: `Subió archivo USB "${fileName}": ${parsed.length} leídas, ${added} nuevas (${empSet.size} colaboradores, ${minDate} a ${maxDate})`,
+    });
+
+    return res.json({
+      ok: true,
+      fileName,
+      totalParsed: parsed.length,
+      added,
+      duplicatesSkipped: parsed.length - added,
+      employeesCount: empSet.size,
+      dateRange: { minDate, maxDate },
+      totalStoredPunches: store.punches.length,
+    });
+  });
 }
+
 

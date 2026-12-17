@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Server,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
   X,
@@ -85,6 +86,10 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [guideTab, setGuideTab] = useState<'adms' | 'agent'>('adms');
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [activeSubView, setActiveSubView] = useState<'devices' | 'migration'>('devices');
+  const [isUsbModalOpen, setIsUsbModalOpen] = useState(false);
+  const [usbDeviceId, setUsbDeviceId] = useState('');
+  const [usbFile, setUsbFile] = useState<File | null>(null);
+  const [isUploadingUsb, setIsUploadingUsb] = useState(false);
 
   // Modal Alta / Edición de Reloj
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -425,6 +430,46 @@ location /iclock/ {
     );
   };
 
+  const handleUploadUsbAttlog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!usbFile) {
+      onShowToast?.('Selecciona un archivo *_attlog.dat descargado del checador.', 'error');
+      return;
+    }
+    setIsUploadingUsb(true);
+    try {
+      const content = await usbFile.text();
+      const res = await fetch('/api/biometric/upload-attlog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          content,
+          fileName: usbFile.name,
+          deviceId: usbDeviceId || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo procesar el archivo _attlog.dat.');
+      }
+      onShowToast?.(
+        `✓ USB "${data.fileName}": ${data.totalParsed} checada(s) leídas · ${data.added} nuevas guardadas en BD MySQL (${data.duplicatesSkipped} duplicadas omitidas · ${data.employeesCount} colaboradores · ${data.dateRange?.minDate} a ${data.dateRange?.maxDate}).`,
+        'success'
+      );
+      setIsUsbModalOpen(false);
+      setUsbFile(null);
+      await fetchStatus(true);
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error ? err.message : 'Error subiendo archivo _attlog.dat.',
+        'error'
+      );
+    } finally {
+      setIsUploadingUsb(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Cabecera compacta de módulo */}
@@ -436,11 +481,11 @@ location /iclock/ {
               Centro de Relojes Checadores
             </h1>
             <span className="px-2 py-0.5 rounded-full bg-[#171821] border border-white/[0.08] text-[11px] font-mono text-[#87888C]">
-              ZKTeco · ADMS / TCP / LAN
+              ZKTeco · ADMS / TCP / LAN / USB
             </span>
           </div>
           <p className="text-xs text-[#87888C]">
-            Descarga checadas bajo demanda, verifica zona horaria y envía registros directo a nómina.
+            Descarga checadas bajo demanda, sube respaldos USB (_attlog.dat), verifica zona horaria y envía registros directo a nómina.
           </p>
         </div>
 
@@ -455,6 +500,18 @@ location /iclock/ {
             {isImportingWeek
               ? 'Cargando...'
               : `Cargar a Nómina (Sem ${currentWeekNumber})`}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setUsbFile(null);
+              setIsUsbModalOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-lg bg-[#171821] hover:bg-[#2B2B36] border border-[#A9DFD8]/35 text-xs font-bold text-[#A9DFD8] flex items-center gap-1.5 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Subir USB (_attlog.dat)
           </button>
 
           <button
@@ -1213,6 +1270,91 @@ location /iclock/ {
                   className="px-5 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold cursor-pointer"
                 >
                   Guardar Checador
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Subir archivo USB (*_attlog.dat) */}
+      {isUsbModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#21222D] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Upload className="w-4 h-4 text-[#A9DFD8]" />
+                <h3 className="text-sm font-extrabold text-white">
+                  Subir archivo USB (_attlog.dat)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsUsbModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleUploadUsbAttlog} className="p-5 space-y-4">
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Sube el archivo <code className="text-[#A9DFD8] font-mono">*_attlog.dat</code> descargado por USB de cualquier reloj ZKTeco. Las checadas se normalizan, deduplican y guardan directo en tu BD MySQL (listas para dispersión de nómina y consultas).
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300">
+                  Archivo de checadas (*_attlog.dat) *
+                </label>
+                <input
+                  type="file"
+                  accept=".dat,.txt,.log"
+                  required
+                  onChange={e => setUsbFile(e.target.files?.[0] || null)}
+                  className="w-full text-xs text-slate-200 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#A9DFD8]/15 file:text-[#A9DFD8] hover:file:bg-[#A9DFD8]/25 bg-[#171821] border border-white/[0.1] rounded-xl p-2 cursor-pointer"
+                />
+                {usbFile && (
+                  <div className="text-[11px] text-emerald-300 font-semibold">
+                    Seleccionado: {usbFile.name} ({(usbFile.size / 1024).toFixed(1)} KB)
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-300">
+                  Asociar a un checador (opcional)
+                </label>
+                <select
+                  value={usbDeviceId}
+                  onChange={e => setUsbDeviceId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/[0.1] text-xs text-white outline-none focus:border-[#A9DFD8]"
+                >
+                  <option value="">Detectar automático por # de equipo en el archivo</option>
+                  {devices.map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} · {d.model}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setIsUsbModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-[#171821] text-xs font-bold text-[#87888C] hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!usbFile || isUploadingUsb}
+                  className="px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#171821] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isUploadingUsb ? 'Importando...' : 'Importar a BD MySQL'}
                 </button>
               </div>
             </form>

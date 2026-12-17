@@ -194,4 +194,28 @@ test('zkBiometricVault: parsea OPERLOG (USER+Card, FP, FACE/BIODATA), construye 
   assert.equal(acks[1].returnCode, -1);
 });
 
+test('parseUsbAttlogDat: parsea archivo USB *_attlog.dat con espacios iniciales, 6 columnas y deduplicación', async () => {
+  const { parseUsbAttlogDat } = await import('../src/services/zkProtocol');
+  const sampleUsb = [
+    '      747\t2026-12-01 00:00:04\t16\t0\t1\t0',
+    '      747\t2026-12-01 00:00:07\t16\t0\t1\t0', // mismo minuto → deduplicado
+    '      907\t2026-12-01 00:00:12\t16\t0\t1\t0',
+    '     1067\t2026-12-01 00:00:15\t16\t0\t2\t0',
+    '     1108\t2026-12-01 00:00:20\t16\t0\t1\t0',
+    '      843\t2026-12-01 00:00:26\t16\t0\t1\t0',
+  ].join('\n');
+
+  const punches = parseUsbAttlogDat(sampleUsb, { fileName: '16_attlog.dat' });
+  assert.equal(punches.length, 5);
+  assert.equal(punches[0].employeeId, '00747');
+  assert.equal(punches[0].date, '2026-12-01');
+  assert.equal(punches[0].time, '00:00');
+  assert.equal(punches[0].punchState, '0');
+  assert.equal(punches[0].verifyMode, '1');
+  assert.equal(punches[0].deviceName, 'USB Checador #16');
+  assert.equal(punches[2].employeeId, '01067');
+  assert.equal(punches[2].verifyMode, '2');
+});
+
+
 
