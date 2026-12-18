@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -49,6 +49,16 @@ interface BiometricDevicesViewProps {
   onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
+interface DeviceDownloadProgress {
+  status: 'connecting' | 'waiting_adms' | 'done' | 'error';
+  percent: number;
+  stageLabel: string;
+  detail?: string;
+  baselinePunches: number;
+  baselineSyncAt?: string;
+  finishedAt?: string;
+}
+
 function isDeviceRecentlyOnline(dev: BiometricDevice): boolean {
   if (!dev.lastSeenAt) return false;
   const diffMs = Date.now() - new Date(dev.lastSeenAt).getTime();
@@ -81,6 +91,10 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [status, setStatus] = useState<BiometricHubStatusResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+  const [downloadProgressByDevice, setDownloadProgressByDevice] = useState<
+    Record<string, DeviceDownloadProgress>
+  >({});
+  const syncTimersRef = useRef<Map<string, number>>(new Map());
   const [isImportingWeek, setIsImportingWeek] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [guideTab, setGuideTab] = useState<'adms' | 'agent'>('adms');
@@ -106,6 +120,21 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [pollDelaySec, setPollDelaySec] = useState<number>(300);
   const [timezoneOffset, setTimezoneOffset] = useState<number>(-6);
 
+  const clearDeviceSyncTimer = useCallback((deviceId: string) => {
+    const existing = syncTimersRef.current.get(deviceId);
+    if (existing !== undefined) {
+      window.clearInterval(existing);
+      syncTimersRef.current.delete(deviceId);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      syncTimersRef.current.forEach((timerId) => window.clearInterval(timerId));
+      syncTimersRef.current.clear();
+    };
+  }, []);
+
   const fetchStatus = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
     try {
@@ -114,6 +143,39 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
       const data: BiometricHubStatusResponse = await res.json();
       if (data.ok) {
         setStatus(data);
+        // Detectar automáticamente cuando un reloj ADMS en espera ya entregó checadas nuevas
+        setDownloadProgressByDevice((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [devId, prog] of Object.entries(prev)) {
+            if (prog.status !== 'waiting_adms') continue;
+            const liveDev = data.devices.find((d) => d.id === devId);
+            if (!liveDev) continue;
+            const newTotal = liveDev.totalPunchesReceived || 0;
+            const delta = Math.max(0, newTotal - prog.baselinePunches);
+            const syncChanged = Boolean(liveDev.lastSyncAt && liveDev.lastSyncAt !== prog.baselineSyncAt);
+            if (delta > 0 || syncChanged) {
+              clearDeviceSyncTimer(devId);
+              next[devId] = {
+                ...prog,
+                status: 'done',
+                percent: 100,
+                stageLabel: 'Descarga completada',
+                detail:
+                  delta > 0
+                    ? `+${delta} checada(s) nueva(s) recibida(s) del reloj.`
+                    : 'El reloj respondió correctamente (sin checadas nuevas pendientes).',
+                finishedAt: new Date().toLocaleTimeString('es-MX', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                }),
+              };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
     } catch (err) {
       if (!silent) {
@@ -125,7 +187,7 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
     } finally {
       if (!silent) setIsLoading(false);
     }
-  }, [onShowToast]);
+  }, [clearDeviceSyncTimer, onShowToast]);
 
   useEffect(() => {
     fetchStatus();
@@ -325,35 +387,163 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   };
 
   const handleSyncTcpNow = async (dev: BiometricDevice) => {
+    clearDeviceSyncTimer(dev.id);
     setBusyDeviceId(dev.id);
+    const baselinePunches = dev.totalPunchesReceived || 0;
+    const baselineSyncAt = dev.lastSyncAt;
+
+    setDownloadProgressByDevice((prev) => ({
+      ...prev,
+      [dev.id]: {
+        status: 'connecting',
+        percent: 18,
+        stageLabel:
+          dev.connectionMode === 'adms'
+            ? 'Enviando orden ADMS al reloj...'
+            : 'Conectando con el reloj y leyendo checadas...',
+        baselinePunches,
+        baselineSyncAt,
+      },
+    }));
+
+    // Avance suave mientras responde el servidor
+    const connectTick = window.setInterval(() => {
+      setDownloadProgressByDevice((prev) => {
+        const cur = prev[dev.id];
+        if (!cur || cur.status !== 'connecting') return prev;
+        const nextPct = Math.min(78, cur.percent + 12);
+        return {
+          ...prev,
+          [dev.id]: {
+            ...cur,
+            percent: nextPct,
+            stageLabel:
+              nextPct >= 50
+                ? 'Leyendo registros del checador...'
+                : cur.stageLabel,
+          },
+        };
+      });
+    }, 550);
+    syncTimersRef.current.set(dev.id, connectTick);
+
     try {
       const res = await fetch(`/api/biometric/devices/${encodeURIComponent(dev.id)}/sync`, {
         method: 'POST',
       });
       const data = await res.json();
+      clearDeviceSyncTimer(dev.id);
+
       if (data.ok) {
         if (data.queued) {
           onShowToast?.(
-            data.message || `${dev.name}: orden de descarga enviada. Actualizando en unos segundos...`,
+            data.message || `${dev.name}: orden de descarga enviada. Esperando respuesta del reloj...`,
             'info'
           );
-          setTimeout(() => fetchStatus(true), 8000);
-          setTimeout(() => fetchStatus(true), 20000);
+          setDownloadProgressByDevice((prev) => ({
+            ...prev,
+            [dev.id]: {
+              status: 'waiting_adms',
+              percent: 40,
+              stageLabel: 'Esperando que el reloj envíe sus checadas (ADMS)...',
+              detail: 'Consultando avances automáticamente cada 4 segundos.',
+              baselinePunches,
+              baselineSyncAt,
+            },
+          }));
+
+          let polls = 0;
+          const maxPolls = 12; // ~48s de seguimiento automático
+          const pollTimer = window.setInterval(async () => {
+            polls += 1;
+            setDownloadProgressByDevice((prev) => {
+              const cur = prev[dev.id];
+              if (!cur || cur.status !== 'waiting_adms') return prev;
+              if (polls >= maxPolls) {
+                clearDeviceSyncTimer(dev.id);
+                return {
+                  ...prev,
+                  [dev.id]: {
+                    ...cur,
+                    status: 'done',
+                    percent: 100,
+                    stageLabel: 'Orden ADMS enviada',
+                    detail:
+                      'El reloj aún puede estar esperando su siguiente ciclo de conexión (Delay). Si no llegaron nuevas checadas, revisa en 1-2 min.',
+                    finishedAt: new Date().toLocaleTimeString('es-MX', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    }),
+                  },
+                };
+              }
+              return {
+                ...prev,
+                [dev.id]: {
+                  ...cur,
+                  percent: Math.min(92, 40 + Math.round((polls / maxPolls) * 52)),
+                },
+              };
+            });
+            await fetchStatus(true);
+          }, 4000);
+          syncTimersRef.current.set(dev.id, pollTimer);
         } else {
+          const readCount = Number(data.readCount ?? 0);
+          const addedCount = Number(data.addedCount ?? 0);
+          setDownloadProgressByDevice((prev) => ({
+            ...prev,
+            [dev.id]: {
+              status: 'done',
+              percent: 100,
+              stageLabel: 'Descarga completada',
+              detail: `${readCount} checada(s) leída(s) · ${addedCount} nueva(s) guardada(s).`,
+              baselinePunches,
+              baselineSyncAt,
+              finishedAt: new Date().toLocaleTimeString('es-MX', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              }),
+            },
+          }));
           onShowToast?.(
-            `${dev.name}: ${data.readCount} checadas leídas (${data.addedCount} nuevas guardadas).`,
+            `${dev.name}: ${readCount} checadas leídas (${addedCount} nuevas guardadas).`,
             'success'
           );
         }
       } else {
-        onShowToast?.(data.error || 'No se pudieron descargar las checadas.', 'error');
+        const errMsg = data.error || 'No se pudieron descargar las checadas.';
+        setDownloadProgressByDevice((prev) => ({
+          ...prev,
+          [dev.id]: {
+            status: 'error',
+            percent: 100,
+            stageLabel: 'Error al descargar',
+            detail: errMsg,
+            baselinePunches,
+            baselineSyncAt,
+          },
+        }));
+        onShowToast?.(errMsg, 'error');
       }
       await fetchStatus(true);
     } catch (err) {
-      onShowToast?.(
-        err instanceof Error ? err.message : 'Error sincronizando reloj.',
-        'error'
-      );
+      clearDeviceSyncTimer(dev.id);
+      const errMsg = err instanceof Error ? err.message : 'Error sincronizando reloj.';
+      setDownloadProgressByDevice((prev) => ({
+        ...prev,
+        [dev.id]: {
+          status: 'error',
+          percent: 100,
+          stageLabel: 'Error de conexión',
+          detail: errMsg,
+          baselinePunches,
+          baselineSyncAt,
+        },
+      }));
+      onShowToast?.(errMsg, 'error');
     } finally {
       setBusyDeviceId(null);
     }
@@ -918,6 +1108,81 @@ location /iclock/ {
                         <span className="line-clamp-2">{dev.lastError}</span>
                       </div>
                     )}
+
+                    {(() => {
+                      const prog = downloadProgressByDevice[dev.id];
+                      if (!prog) return null;
+                      const isActive = prog.status === 'connecting' || prog.status === 'waiting_adms';
+                      const isDone = prog.status === 'done';
+                      const isErr = prog.status === 'error';
+                      return (
+                        <div
+                          className={`px-3 py-2 rounded-lg border text-[11px] space-y-1.5 transition-all ${
+                            isErr
+                              ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                              : isDone
+                              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                              : 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold flex items-center gap-1.5 min-w-0">
+                              {isActive ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+                              ) : isDone ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                              )}
+                              <span className="truncate">{prog.stageLabel}</span>
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono text-[10px] font-bold opacity-90">
+                                {prog.percent}%
+                              </span>
+                              {!isActive && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDownloadProgressByDevice((prev) => {
+                                      const next = { ...prev };
+                                      delete next[dev.id];
+                                      return next;
+                                    })
+                                  }
+                                  className="p-0.5 rounded hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                                  title="Ocultar estado"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="w-full h-1.5 rounded-full bg-black/40 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                isErr
+                                  ? 'bg-rose-400'
+                                  : isDone
+                                  ? 'bg-emerald-400'
+                                  : 'bg-gradient-to-r from-sky-400 via-[#A9DFD8] to-emerald-400 animate-pulse'
+                              }`}
+                              style={{ width: `${prog.percent}%` }}
+                            />
+                          </div>
+
+                          {prog.detail && (
+                            <div className="text-[10px] opacity-85 flex items-center justify-between gap-2">
+                              <span className="line-clamp-2">{prog.detail}</span>
+                              {prog.finishedAt && (
+                                <span className="font-mono shrink-0 opacity-75">{prog.finishedAt}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
@@ -932,16 +1197,31 @@ location /iclock/ {
                         <Activity className="w-3 h-3" />
                         Probar
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleSyncTcpNow(dev)}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                        title="Descargar todas las checadas almacenadas en el reloj"
-                      >
-                        <Download className="w-3 h-3" />
-                        {isBusy ? 'Procesando...' : 'Descargar checadas'}
-                      </button>
+                      {(() => {
+                        const prog = downloadProgressByDevice[dev.id];
+                        const isSyncingThis =
+                          isBusy || prog?.status === 'connecting' || prog?.status === 'waiting_adms';
+                        return (
+                          <button
+                            type="button"
+                            disabled={isSyncingThis}
+                            onClick={() => handleSyncTcpNow(dev)}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            title="Descargar todas las checadas almacenadas en el reloj"
+                          >
+                            {isSyncingThis ? (
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            {prog?.status === 'waiting_adms'
+                              ? `Esperando reloj (${prog.percent}%)`
+                              : isSyncingThis
+                              ? `Descargando (${prog?.percent ?? 15}%)`
+                              : 'Descargar checadas'}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         disabled={isBusy}
