@@ -13,7 +13,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "migrate:mysql": "tsx scripts/migrate-json-to-mysql.ts"
+    "test": "tsx --test scripts/test-biometric.ts scripts/test-evaluations.ts scripts/test-payroll-security.ts scripts/test-security-hardening.ts scripts/test-mysql-layer.ts scripts/test-payroll-lft.ts",
+    "migrate:mysql": "tsx scripts/migrate-json-to-mysql.ts",
+    "backup:mysql": "tsx scripts/backup-mysql.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -23,7 +25,7 @@
     "file-saver": "^2.0.5",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
-    "mysql2": "3.11.5",
+    "mysql2": "3.27.0",
     "nodemailer": "^10.4.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

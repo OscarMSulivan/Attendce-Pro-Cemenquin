@@ -248,6 +248,25 @@ export default function App() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  // Avisar al usuario si falla un guardado hacia el servidor (/api/portal/sync)
+  useEffect(() => {
+    let lastErrorToastAt = 0;
+    const onSyncError = (ev: Event) => {
+      const now = Date.now();
+      if (now - lastErrorToastAt < 15000) return;
+      lastErrorToastAt = now;
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      showToast(
+        detail?.message || 'No se pudieron guardar los últimos cambios en el servidor.',
+        'error',
+        'Error de guardado',
+        7000
+      );
+    };
+    window.addEventListener('cemenqtime:sync-error', onSyncError);
+    return () => window.removeEventListener('cemenqtime:sync-error', onSyncError);
+  }, [showToast]);
+
   // Reporte calculado (hidratado inicialmente desde localStorage y sincronizado con los horarios vigentes)
   const [reportes, setReportes] = useState<EmployeeReport[]>(() => {
     const savedRep = StorageService.loadReportesState()?.reportes || [];

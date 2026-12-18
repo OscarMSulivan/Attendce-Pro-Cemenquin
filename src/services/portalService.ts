@@ -271,9 +271,36 @@ export class PortalService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, senderTabId }),
       keepalive: useKeepalive,
-    }).catch(() => {
-      // Modo offline / localStorage fallback silencioso
-    });
+    })
+      .then((res) => {
+        if (useKeepalive) return;
+        if (!res.ok) {
+          window.dispatchEvent(
+            new CustomEvent('cemenqtime:sync-error', {
+              detail: {
+                status: res.status,
+                message:
+                  res.status === 401
+                    ? 'Tu sesión expiró y los últimos cambios no se guardaron. Inicia sesión nuevamente.'
+                    : `No se pudieron guardar los cambios en el servidor (HTTP ${res.status}).`,
+              },
+            })
+          );
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('cemenqtime:sync-ok'));
+      })
+      .catch(() => {
+        if (useKeepalive) return;
+        window.dispatchEvent(
+          new CustomEvent('cemenqtime:sync-error', {
+            detail: {
+              status: 0,
+              message: 'Sin conexión con el servidor: tus últimos cambios podrían no haberse guardado.',
+            },
+          })
+        );
+      });
   }
 
   /**
