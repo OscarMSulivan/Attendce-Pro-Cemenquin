@@ -181,18 +181,34 @@
   body.light-mode .bg-\[\#171821\]\/95:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#171821\]\/90:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#171821\]\/80:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#171821\]\/70:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#171821\]\/60:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#171821\]\/40:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#1B1C26\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#1B1C26\]\/95:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#1B1C26\]\/80:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#181B26\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#1C1F2B\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#1D2030\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#131520\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#141824\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#141722\]\/95:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#12141E\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#11131D\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#0F111A\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#0F111A\]\/95:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#0D0F18\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#0D0F12\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#21222D\]\/70:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#21222D\]\/60:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-slate-950:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/40:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/50:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/60:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/70:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-slate-950\/75:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/80:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-slate-950\/85:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-950\/90:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #F8FAFC !important;
     color: #0F172A !important;
@@ -203,12 +219,16 @@
   body.light-mode .bg-\[\#21222D\]\/95:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#21222D\]\/98:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#21222D\]\/90:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#21222D\]\/80:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#15181E\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-slate-900:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-900\/98:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-900\/95:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-900\/90:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-slate-900\/85:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-900\/80:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-slate-900\/75:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-slate-900\/70:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode :not(.fixed).bg-slate-900\/60:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .from-\[\#21222D\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .via-\[\#1B1C26\]:not(.ground-inverse):not(.ground-inverse *),
@@ -230,10 +250,24 @@
   body.light-mode .bg-\[\#2B2B36\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#2B2B36\]\/80:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#2A2B36\]:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#282A38\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#1C2028\]:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-slate-800:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-800\/90:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-slate-800\/80:not(.ground-inverse):not(.ground-inverse *),
-  body.light-mode .bg-slate-800\/60:not(.ground-inverse):not(.ground-inverse *) {
+  body.light-mode .bg-slate-800\/60:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-800\/40:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-700:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-700\/60:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-700\/50:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-700\/40:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-600:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-500\/20:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-slate-500\/15:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-black\/40:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-black\/30:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-black\/25:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode :not(.fixed).bg-black\/20:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #F1F5F9 !important;
     color: #0F172A !important;
     border-color: #CBD5E1 !important;
@@ -275,6 +309,7 @@
   }
 
   body.light-mode .bg-\[\#A9DFD8\]\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#A9DFD8\]\/12:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#A9DFD8\]\/15:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#A9DFD8\]\/20:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#A9DFD8\]\/25:not(.ground-inverse):not(.ground-inverse *) {
@@ -284,11 +319,18 @@
   }
 
   body.light-mode .bg-\[\#FEB95A\]\/10:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .bg-\[\#FEB95A\]\/12:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#FEB95A\]\/15:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .bg-\[\#FEB95A\]\/20:not(.ground-inverse):not(.ground-inverse *) {
     background-color: #FEF3C7 !important;
     color: #92400E !important;
     border-color: #FCD34D !important;
+  }
+
+  body.light-mode .bg-\[\#F43F5E\]\/15:not(.ground-inverse):not(.ground-inverse *) {
+    background-color: #FEE2E2 !important;
+    color: #991B1B !important;
+    border-color: #FCA5A5 !important;
   }
 
   body.light-mode .bg-\[\#20AEF3\]\/10:not(.ground-inverse):not(.ground-inverse *),
@@ -325,7 +367,12 @@
   body.light-mode .border-slate-800\/90:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-slate-800\/80:not(.ground-inverse):not(.ground-inverse *),
   body.light-mode .border-slate-700:not(.ground-inverse):not(.ground-inverse *),
-  body.light-mode .border-slate-700\/80:not(.ground-inverse):not(.ground-inverse *) {
+  body.light-mode .border-slate-700\/80:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-slate-700\/60:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-slate-700\/50:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-slate-600:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-slate-600\/50:not(.ground-inverse):not(.ground-inverse *),
+  body.light-mode .border-slate-600\/40:not(.ground-inverse):not(.ground-inverse *) {
     border-color: #CBD5E1 !important;
   }
 
