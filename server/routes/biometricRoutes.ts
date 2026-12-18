@@ -32,7 +32,7 @@ import {
   parseAdmsDeviceCmdAck,
   parseAdmsOperlogPayload,
 } from '../../src/services/zkBiometricVault';
-import { getClientIp, isAdminOrRhUser } from '../../src/services/serverSecurity';
+import { getClientIp, isAdminOrRhUser, safeEqualStrings } from '../../src/services/serverSecurity';
 import { validateDevicePayload } from '../../src/services/serverValidation';
 import {
   enqueueMysqlWrite,
@@ -428,19 +428,47 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return next();
   });
 
+  const isAdmsAutoRegisterAllowed = () => process.env.ADMS_ALLOW_AUTO_REGISTER === 'true';
+
+  function resolveAuthorizedAdmsDevice(
+    store: BiometricHubStore,
+    sn: string
+  ): { ok: true; device: BiometricDevice; created: boolean } | { ok: false; reason: string } {
+    if (!sn) {
+      return { ok: false, reason: 'missing_sn' };
+    }
+    const existing = store.devices.find(
+      d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn
+    );
+    if (existing) {
+      if (existing.active === false) {
+        return { ok: false, reason: 'inactive_device' };
+      }
+      knownAdmsSerials.add(sn);
+      return { ok: true, device: existing, created: false };
+    }
+    if (isAdmsAutoRegisterAllowed()) {
+      const created = touchOrRegisterAdmsDevice(store, sn, 0);
+      created.syncMode = 'manual';
+      created.timezoneOffset = DEFAULT_ADMS_TZ;
+      return { ok: true, device: created, created: true };
+    }
+    return { ok: false, reason: 'unregistered_sn' };
+  }
+
   app.get(['/iclock/cdata', '/iclock/cdata.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
-    let dev: BiometricDevice | undefined;
-    if (sn) {
-      admsLastSeenMem.set(sn, new Date().toISOString());
-      const store = readBiometricHub();
-      dev = store.devices.find(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-      if (!dev) {
-        dev = touchOrRegisterAdmsDevice(store, sn, 0);
-        dev.syncMode = 'manual';
-        dev.timezoneOffset = DEFAULT_ADMS_TZ;
-        writeBiometricHub(store);
-      }
+    const store = readBiometricHub();
+    const authDev = resolveAuthorizedAdmsDevice(store, sn);
+    if (!authDev.ok) {
+      console.warn(`[ADMS-BLOCKED] GET /iclock/cdata SN=${sn || 'EMPTY'} reason=${authDev.reason} ip=${getClientIp(req)}`);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.status(403).send('ERROR: UNREGISTERED DEVICE\n');
+    }
+    const dev = authDev.device;
+    admsLastSeenMem.set(sn, new Date().toISOString());
+    if (authDev.created) {
+      writeBiometricHub(store);
     }
     const isRealtime = dev?.syncMode === 'realtime';
     const tzOffset = Number.isFinite(Number(dev?.timezoneOffset))
@@ -482,21 +510,26 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   app.post(['/iclock/cdata', '/iclock/cdata.aspx'], async (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
     const table = String(req.query.table || '').trim().toUpperCase();
+    const store = readBiometricHub();
+    const authDev = resolveAuthorizedAdmsDevice(store, sn);
+    if (!authDev.ok) {
+      console.warn(`[ADMS-BLOCKED] POST /iclock/cdata SN=${sn || 'EMPTY'} table=${table || 'N/A'} reason=${authDev.reason} ip=${getClientIp(req)}`);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.status(403).send('ERROR: UNREGISTERED DEVICE\n');
+    }
+
+    const dev = authDev.device;
     const rawBody = await readAdmsTextBody(req, 10 * 1024 * 1024);
 
     let added = 0;
-    if (sn) {
-      admsLastSeenMem.set(sn, new Date().toISOString());
-    }
+    admsLastSeenMem.set(sn, new Date().toISOString());
 
     if (table === 'ATTLOG' || (!table && rawBody.includes('\t'))) {
-      const store = readBiometricHub();
-      const dev = sn ? touchOrRegisterAdmsDevice(store, sn, 0) : undefined;
       const isRealtime = dev?.syncMode === 'realtime';
-      const manualWindowUntil = sn ? admsManualSyncWindow.get(sn) || 0 : 0;
+      const manualWindowUntil = admsManualSyncWindow.get(sn) || 0;
       const isManualAllowed = Date.now() <= manualWindowUntil;
 
-      if (dev && !isRealtime && !isManualAllowed) {
+      if (!isRealtime && !isManualAllowed) {
         console.log(
           `[ADMS] SN=${sn} en modo manual: se omitió envío automático en vivo (${rawBody.length}B). Usa "Descargar checadas" para importar.`
         );
@@ -505,19 +538,17 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       }
 
       const parsed = parseAdmsAttlogBody(rawBody, {
-        deviceSn: sn || undefined,
-        deviceId: dev?.id,
-        deviceName: dev?.name || (sn ? `ZKTeco ${sn}` : 'ZKTeco ADMS'),
+        deviceSn: sn,
+        deviceId: dev.id,
+        deviceName: dev.name || `ZKTeco ${sn}`,
       });
       added = upsertBiometricPunches(store, parsed);
-      if (sn) {
-        touchOrRegisterAdmsDevice(store, sn, added);
-      }
-      if (added > 0 || !dev) {
+      touchOrRegisterAdmsDevice(store, sn, added);
+      if (added > 0 || authDev.created) {
         writeBiometricHub(store);
       }
       console.log(
-        `[ADMS] SN=${sn || 'N/A'} table=${table || 'ATTLOG'} bytes=${rawBody.length} leídas=${parsed.length} nuevas=${added}`
+        `[ADMS] SN=${sn} table=${table || 'ATTLOG'} bytes=${rawBody.length} leídas=${parsed.length} nuevas=${added}`
       );
     } else if (
       table === 'OPERLOG' ||
@@ -551,15 +582,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
           `[ADMS-VAULT] SN=${sn} (${table}): +${parsed.users.length} usuario(s), +${parsed.fingers.length} huella(s), +${parsed.faces.length} rostro(s) guardados en Bóveda.`
         );
       }
-    } else if (sn) {
-      const store = readBiometricHub();
-      const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-      if (!exists) {
-        const created = touchOrRegisterAdmsDevice(store, sn, 0);
-        created.syncMode = 'manual';
-        created.timezoneOffset = DEFAULT_ADMS_TZ;
-        writeBiometricHub(store);
-      }
+    } else if (authDev.created) {
+      writeBiometricHub(store);
     }
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -591,20 +615,20 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
 
   app.get(['/iclock/getrequest', '/iclock/getrequest.aspx'], (req, res) => {
     const sn = String(req.query.SN || req.query.sn || '').trim().toUpperCase();
+    if (!knownAdmsSerials.has(sn)) {
+      const store = readBiometricHub();
+      const authDev = resolveAuthorizedAdmsDevice(store, sn);
+      if (!authDev.ok) {
+        console.warn(`[ADMS-BLOCKED] GET /iclock/getrequest SN=${sn || 'EMPTY'} reason=${authDev.reason} ip=${getClientIp(req)}`);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        return res.status(403).send('ERROR: UNREGISTERED DEVICE\n');
+      }
+      if (authDev.created) {
+        writeBiometricHub(store);
+      }
+    }
     if (sn) {
       admsLastSeenMem.set(sn, new Date().toISOString());
-      if (!knownAdmsSerials.has(sn)) {
-        const store = readBiometricHub();
-        const exists = store.devices.some(d => d.serialNumber && d.serialNumber.trim().toUpperCase() === sn);
-        if (!exists) {
-          const created = touchOrRegisterAdmsDevice(store, sn, 0);
-          created.syncMode = 'manual';
-          created.timezoneOffset = DEFAULT_ADMS_TZ;
-          writeBiometricHub(store);
-        } else {
-          knownAdmsSerials.add(sn);
-        }
-      }
       const pending = admsCommandQueue.get(sn);
       if (pending && pending.length > 0) {
         const batch = pending.splice(0, ADMS_CMD_BATCH_SIZE);
@@ -1145,7 +1169,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   app.post('/api/biometric/push', (req, res) => {
     const store = readBiometricHub();
     const incomingToken = String(req.headers['x-agent-token'] || req.body?.token || '').trim();
-    if (!incomingToken || incomingToken !== store.agentToken) {
+    if (!incomingToken || !store.agentToken || !safeEqualStrings(incomingToken, store.agentToken)) {
       return res.status(401).json({ ok: false, error: 'Token de agente inválido.' });
     }
 
@@ -1285,8 +1309,8 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
   // Lista dinámica de todos los relojes LAN registrados en CemenQtime (el agente la consulta en cada ciclo)
   app.get('/api/biometric/agent-devices', (req, res) => {
     const store = readBiometricHub();
-    const incomingToken = String(req.headers['x-agent-token'] || req.query.token || '').trim();
-    if (!incomingToken || incomingToken !== store.agentToken) {
+    const incomingToken = String(req.headers['x-agent-token'] || '').trim();
+    if (!incomingToken || !store.agentToken || !safeEqualStrings(incomingToken, store.agentToken)) {
       return res.status(401).json({ ok: false, error: 'Token de agente inválido.' });
     }
     const devices = store.devices

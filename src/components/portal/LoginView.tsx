@@ -192,68 +192,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     setIsSendingCode(true);
     try {
-      let handledByServer = false;
-      if (typeof window !== 'undefined' && window.location.protocol !== 'file:') {
-        try {
-          const res = await fetch('/api/auth/recover-password', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              identifier: cleanId,
-              users,
-            }),
-          });
-          const data = await res.json();
-          if (data && data.ok) {
-            setRecoveryInfo({
-              userId: data.userId,
-              userName: data.userName,
-              userEmail: data.userEmail,
-              expectedCode: data.fallbackCode ? String(data.fallbackCode) : '',
-              emailSent: Boolean(data.emailSent),
-              smtpErrorMsg: data.smtpErrorMsg,
-            });
-            setRecoveryStep('verify');
-            handledByServer = true;
-          } else if (data && data.error) {
-            setRecoveryError(data.error);
-            handledByServer = true;
-          }
-        } catch {
-          // Fallback local si el servidor no responde
-        }
-      }
-
-      if (!handledByServer) {
-        const cleanNumeric = cleanId.replace(/^0+/, '');
-        const matched = users.find((u) => {
-          if (!u.active) return false;
-          const emailMatch = u.email.trim().toLowerCase() === cleanId;
-          const userMatch = (u.username || '').trim().toLowerCase() === cleanId;
-          const empRaw = (u.employeeId || '').trim().toLowerCase();
-          const empMatch =
-            Boolean(empRaw) &&
-            (empRaw === cleanId ||
-              (Boolean(cleanNumeric) && empRaw.replace(/^0+/, '') === cleanNumeric));
-          return emailMatch || userMatch || empMatch;
+      const res = await fetch('/api/auth/recover-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanId }),
+      });
+      const data = await res.json();
+      if (data && data.ok) {
+        setRecoveryInfo({
+          userId: '',
+          userName: '',
+          userEmail: cleanId,
+          expectedCode: '',
+          emailSent: true,
+          smtpErrorMsg: data.message,
         });
-
-        if (!matched) {
-          setRecoveryError(
-            'No se encontró ningún usuario activo con ese correo, usuario o número de empleado.'
-          );
-        } else {
-          const fallbackCode = String(Math.floor(100000 + Math.random() * 900000));
-          setRecoveryInfo({
-            userId: matched.id,
-            userName: matched.name,
-            userEmail: matched.email,
-            expectedCode: fallbackCode,
-            emailSent: false,
-          });
-          setRecoveryStep('verify');
-        }
+        setRecoveryStep('verify');
+      } else {
+        setRecoveryError(
+          data?.error || 'No se pudo procesar la solicitud de recuperación. Intenta de nuevo.'
+        );
       }
+    } catch {
+      setRecoveryError('No se pudo conectar con el servidor para enviar el código de recuperación.');
     } finally {
       setIsSendingCode(false);
     }
@@ -264,8 +225,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setRecoveryError(null);
     if (!recoveryInfo) return;
 
-    if (newPassword.trim().length < 4) {
-      setRecoveryError('La nueva contraseña debe tener al menos 4 caracteres.');
+    if (newPassword.trim().length < 8) {
+      setRecoveryError('La nueva contraseña debe tener al menos 8 caracteres.');
       return;
     }
 
@@ -274,46 +235,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
-    let verifiedOnServer = false;
     try {
       const res = await fetch('/api/auth/verify-reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: recoveryInfo.userId,
+          identifier: recoveryInfo.userEmail || recoveryIdentifier.trim().toLowerCase(),
           code: enteredCode.trim(),
           newPassword: newPassword.trim(),
-          users,
         }),
       });
       const data = await res.json();
-      if (data && data.ok) {
-        verifiedOnServer = true;
-      } else if (data && data.error) {
-        setRecoveryError(data.error);
+      if (!data || !data.ok) {
+        setRecoveryError(data?.error || 'Código de verificación inválido o expirado.');
         return;
       }
     } catch {
-      // Modo offline
+      setRecoveryError('No se pudo conectar con el servidor para restablecer la contraseña.');
+      return;
     }
 
-    if (!verifiedOnServer) {
-      if (!recoveryInfo.expectedCode || enteredCode.trim() !== recoveryInfo.expectedCode) {
-        setRecoveryError('El código de verificación de 6 dígitos no coincide.');
-        return;
-      }
-    }
-
-    if (onResetUserPassword) {
-      onResetUserPassword(recoveryInfo.userId, newPassword.trim());
-    } else {
-      const updatedUsers = users.map((u) =>
-        u.id === recoveryInfo.userId ? { ...u, password: newPassword.trim() } : u
-      );
-      PortalService.saveUsers(updatedUsers);
-    }
-
-    setIdentifier(recoveryInfo.userEmail);
+    setIdentifier(recoveryInfo.userEmail || recoveryIdentifier.trim());
     setPassword(newPassword.trim());
     setRecoveryStep('done');
   };
@@ -651,29 +593,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
             onSubmit={handleConfirmResetPassword}
             className="space-y-3"
           >
-            {recoveryInfo.emailSent ? (
-              <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs space-y-0.5">
-                <p className="font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  Código enviado a {recoveryInfo.userEmail}
-                </p>
-                <p className="text-[11px] text-emerald-200/80">
-                  Vigencia 10 min · Revisa tu bandeja o spam.
-                </p>
-              </div>
-            ) : (
-              <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs space-y-1">
-                <p className="font-bold">Cuenta localizada: {recoveryInfo.userName}</p>
-                {recoveryInfo.expectedCode && (
-                  <p className="text-[11px]">
-                    Código temporal:{' '}
-                    <strong className="font-mono text-white bg-black/40 px-2 py-0.5 rounded border border-amber-400/40">
-                      {recoveryInfo.expectedCode}
-                    </strong>
-                  </p>
-                )}
-              </div>
-            )}
+            <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs space-y-0.5">
+              <p className="font-bold flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                Solicitud de recuperación procesada
+              </p>
+              <p className="text-[11px] text-emerald-200/80">
+                {recoveryInfo.smtpErrorMsg ||
+                  'Si los datos coinciden con una cuenta activa, enviamos un código de 6 dígitos al correo registrado (vigencia 10 min). Revisa tu bandeja o spam.'}
+              </p>
+            </div>
 
             <input
               type="text"

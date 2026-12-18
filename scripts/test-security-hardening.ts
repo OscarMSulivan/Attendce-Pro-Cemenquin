@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import {
   createRateLimiter,
+  escapeHtml,
+  getClientIp,
+  isAdminAccount,
   safeEqualStrings,
+  sanitizeUsersForActorRole,
   verifyMetaWebhookSignature,
   verifyPassword,
 } from '../src/services/serverSecurity.ts';
@@ -366,4 +370,63 @@ test('Punto 14: excelReader con ExcelJS reemplaza a xlsx y decodifica fechas ser
   assert.equal(biffRows[0]['FechaHoraRegistrada'], '11/12/2026 09:09:01 a. m.');
   assert.equal(biffRows[0]['CodigoEvento'], 'ENT');
 });
+
+test('Paquete 1 (#11): escapeHtml neutraliza inyección HTML/XSS en plantillas de correo', () => {
+  const payload = `<img src=x onerror="alert('xss')"> & "test"`;
+  const escaped = escapeHtml(payload);
+  assert.equal(escaped.includes('<img'), false);
+  assert.equal(escaped.includes('"'), false);
+  assert.equal(escaped, '&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt; &amp; &quot;test&quot;');
+});
+
+test('Paquete 1 (#6): getClientIp ignora X-Forwarded-For falsificado y usa req.ip de Express', () => {
+  const ip = getClientIp({
+    ip: '187.210.10.5',
+    headers: { 'x-forwarded-for': '1.2.3.4, 187.210.10.5' },
+    socket: { remoteAddress: '127.0.0.1' },
+  });
+  assert.equal(ip, '187.210.10.5');
+
+  const fallback = getClientIp({
+    headers: { 'x-forwarded-for': '9.9.9.9' },
+    socket: { remoteAddress: '10.0.0.2' },
+  });
+  assert.equal(fallback, '10.0.0.2');
+});
+
+test('Paquete 1 (#5): RH no puede editar, borrar ni promover cuentas admin (role ni roles[])', () => {
+  const existingUsers = [
+    { id: 'user_admin', name: 'Admin Real', role: 'admin', email: 'admin@cemenquin.com', password: 'scrypt$original' },
+    { id: 'user_multi', name: 'Dual Admin', role: 'supervisor', roles: ['supervisor', 'admin'], email: 'dual@cemenquin.com' },
+    { id: 'user_sup', name: 'Supervisor 1', role: 'supervisor', roles: ['supervisor'], email: 'sup@cemenquin.com' },
+  ];
+
+  assert.equal(isAdminAccount(existingUsers[0]), true);
+  assert.equal(isAdminAccount(existingUsers[1]), true);
+  assert.equal(isAdminAccount(existingUsers[2]), false);
+
+  // RH intenta: 1) cambiar correo/password de user_admin, 2) borrar user_multi omitiéndolo, 3) promover user_sup a admin en role y roles[]
+  const maliciousPayload = [
+    { id: 'user_admin', name: 'Hacked', role: 'admin', email: 'atacante@evil.com', password: 'hacked' },
+    { id: 'user_sup', name: 'Supervisor 1', role: 'admin', roles: ['supervisor', 'admin'], email: 'sup@cemenquin.com' },
+    { id: 'user_new', name: 'Nuevo', role: 'admin', roles: ['admin'], email: 'nuevo@cemenquin.com' },
+  ];
+
+  const sanitized = sanitizeUsersForActorRole(maliciousPayload, existingUsers, false);
+  const adminAfter = sanitized.find(u => u.id === 'user_admin');
+  const dualAfter = sanitized.find(u => u.id === 'user_multi');
+  const supAfter = sanitized.find(u => u.id === 'user_sup');
+  const newAfter = sanitized.find(u => u.id === 'user_new');
+
+  // Cuentas admin existentes preservadas intactas (no editadas ni eliminadas)
+  assert.equal(adminAfter?.email, 'admin@cemenquin.com');
+  assert.equal(adminAfter?.password, 'scrypt$original');
+  assert.ok(dualAfter, 'RH no puede eliminar cuentas con rol admin');
+  // Ninguna cuenta no-admin recibió role='admin' ni 'admin' en roles[]
+  assert.equal(supAfter?.role, 'rh');
+  assert.deepEqual(supAfter?.roles, ['supervisor']);
+  assert.equal(newAfter?.role, 'rh');
+  assert.deepEqual(newAfter?.roles, ['rh']);
+});
+
 

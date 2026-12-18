@@ -246,7 +246,7 @@ test('serverSecurity: createRateLimiter bloquea fuerza bruta, respeta reset y ve
   limiter.reset('5.6.7.8');
   assert.equal(limiter.consume('5.6.7.8', t0).allowed, true);
 
-  assert.equal(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.5, 10.0.0.1' } }), '203.0.113.5');
+  assert.equal(getClientIp({ ip: '203.0.113.5', headers: { 'x-forwarded-for': '1.1.1.1, 203.0.113.5' } }), '203.0.113.5');
 });
 
 test('serverAudit: detecta cambios de sueldo/incidencias/nómina y persiste JSONL filtrable', () => {

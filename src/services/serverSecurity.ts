@@ -311,8 +311,86 @@ export function createRateLimiter(opts: { windowMs: number; maxAttempts: number 
   return { check, recordFailure, consume, reset };
 }
 
-export function getClientIp(req: { headers?: Record<string, any>; socket?: { remoteAddress?: string } }): string {
-  const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  return fwd || String(req.socket?.remoteAddress || 'unknown').trim();
+export function getClientIp(req: {
+  ip?: string;
+  headers?: Record<string, any>;
+  socket?: { remoteAddress?: string };
+}): string {
+  // Preferir req.ip (resuelto por Express usando `trust proxy`), evitando confiar ciegamente en X-Forwarded-For del cliente
+  const expressIp = String(req.ip || '').trim();
+  if (expressIp) return expressIp;
+  return String(req.socket?.remoteAddress || 'unknown').trim();
 }
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function isAdminAccount(user: Record<string, any> | null | undefined): boolean {
+  if (!user || typeof user !== 'object') return false;
+  if (String(user.role || '').toLowerCase() === 'admin') return true;
+  if (Array.isArray(user.roles)) {
+    return user.roles.some((r: unknown) => String(r || '').toLowerCase() === 'admin');
+  }
+  return false;
+}
+
+/**
+ * Evita escalada de privilegios RH -> Admin en /api/portal/sync:
+ * - Si el actor es admin estricto, permite gestionar todos los usuarios.
+ * - Si el actor es RH (no admin), las cuentas admin existentes se preservan intactas
+ *   (no puede editarlas, borrarlas ni cambiarles contraseña/2FA/roles) y ninguna cuenta
+ *   no-admin puede recibir role='admin' ni 'admin' dentro de roles[].
+ */
+export function sanitizeUsersForActorRole(
+  incomingUsers: any[],
+  existingUsers: any[],
+  isStrictAdmin: boolean
+): any[] {
+  if (isStrictAdmin) return incomingUsers;
+
+  const existingAdminById = new Map<string, any>();
+  for (const u of existingUsers) {
+    if (u && typeof u === 'object' && isAdminAccount(u)) {
+      const id = String(u.id || '').trim();
+      if (id) existingAdminById.set(id, u);
+    }
+  }
+
+  const seenAdminIds = new Set<string>();
+  const result = incomingUsers.map((u: any) => {
+    if (!u || typeof u !== 'object') return u;
+    const id = String(u.id || '').trim();
+    if (id && existingAdminById.has(id)) {
+      seenAdminIds.add(id);
+      return existingAdminById.get(id);
+    }
+    const next: Record<string, any> = { ...u };
+    if (String(next.role || '').toLowerCase() === 'admin') {
+      next.role = 'rh';
+    }
+    if (Array.isArray(next.roles)) {
+      next.roles = next.roles.filter((r: unknown) => String(r || '').toLowerCase() !== 'admin');
+      if (next.roles.length === 0) {
+        next.roles = [next.role || 'rh'];
+      }
+    }
+    return next;
+  });
+
+  // Asegurar que RH no pueda eliminar cuentas admin omitiéndolas del arreglo
+  for (const [adminId, adminObj] of existingAdminById.entries()) {
+    if (!seenAdminIds.has(adminId)) {
+      result.unshift(adminObj);
+    }
+  }
+
+  return result;
+}
+
 

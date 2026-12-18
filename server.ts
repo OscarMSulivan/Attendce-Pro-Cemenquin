@@ -15,15 +15,18 @@ import { createServer as createViteServer } from 'vite';
 import {
   canUserSeeSalaries,
   createRateLimiter,
+  escapeHtml,
   getClientIp,
   getStateCacheTier,
   hashPassword,
+  isAdminAccount,
   isAdminOrRhUser,
   isPasswordHashed,
   parseCookieHeader,
   safeEqualStrings,
   sanitizePortalStateForUser,
   sanitizeUserForClient,
+  sanitizeUsersForActorRole,
   signSessionToken,
   verifyPassword,
   verifySessionToken,
@@ -134,14 +137,35 @@ function renderServerEmailTemplate(template: string, vars: Record<string, string
   return out;
 }
 
+function resolveTrustedPortalUrl(emailCfg?: ServerEmailConfig): string {
+  const candidates = [
+    process.env.PORTAL_URL,
+    process.env.APP_URL,
+    emailCfg?.portalUrl,
+    'https://recursoshumanos.cemenquin.tech',
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignorar URL inválida
+    }
+  }
+  return 'https://recursoshumanos.cemenquin.tech';
+}
+
 function buildSupervisorPortalLink(
   baseUrl: string | undefined,
   semanaNumero: string | number,
   supervisorName: string
 ): string {
-  const fallbackOrigin = process.env.APP_URL || `http://localhost:${PORT}`;
-  const rawBase = String(baseUrl || fallbackOrigin).trim().replace(/\/+$/, '');
-  const cleanBase = /^https?:\/\//i.test(rawBase) ? rawBase : `https://${rawBase}`;
+  const cleanBase = resolveTrustedPortalUrl(baseUrl ? { portalUrl: baseUrl } : undefined);
   return `${cleanBase}/?action=liberar_nomina&semana=${encodeURIComponent(
     String(semanaNumero || '')
   )}&supervisor=${encodeURIComponent(String(supervisorName || ''))}`;
@@ -364,13 +388,26 @@ function getOrCreateSessionSecret(): string {
   return fresh;
 }
 
+function generateBootstrapPassword(): string {
+  return crypto.randomBytes(12).toString('base64url');
+}
+
 function createInitialDefaultUsers(): Record<string, any>[] {
+  const adminPass = process.env.ADMIN_DEFAULT_PASSWORD || generateBootstrapPassword();
+  const rhPass = process.env.RH_DEFAULT_PASSWORD || generateBootstrapPassword();
+  if (!process.env.ADMIN_DEFAULT_PASSWORD) {
+    console.warn(`[Bootstrap] Contraseña inicial temporal para "admin": ${adminPass} (cambiar al iniciar sesión)`);
+  }
+  if (!process.env.RH_DEFAULT_PASSWORD) {
+    console.warn(`[Bootstrap] Contraseña inicial temporal para "rh": ${rhPass} (cambiar al iniciar sesión)`);
+  }
   return [
     {
       id: 'user_admin',
       name: 'Administrador General',
       username: 'admin',
-      password: hashPassword(process.env.ADMIN_DEFAULT_PASSWORD || 'admin123'),
+      password: hashPassword(adminPass),
+      mustChangePassword: !process.env.ADMIN_DEFAULT_PASSWORD,
       email: 'admin@empresa.com',
       role: 'admin',
       active: true,
@@ -380,7 +417,8 @@ function createInitialDefaultUsers(): Record<string, any>[] {
       id: 'user_rh',
       name: 'Lic. Mariana Morales (RH / Nóminas)',
       username: 'rh',
-      password: hashPassword(process.env.RH_DEFAULT_PASSWORD || 'rh123'),
+      password: hashPassword(rhPass),
+      mustChangePassword: !process.env.RH_DEFAULT_PASSWORD,
       email: 'rh@empresa.com',
       role: 'rh',
       active: true,
@@ -728,12 +766,12 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
       incomingList.every(u => defaultIds.has(String(u?.id || ''))) &&
       userMap.size > incomingList.length;
 
-    const resolveHashedUserPassword = (incomingPass: unknown, existingPass: unknown, fallbackEmpId?: unknown): string => {
+    const resolveHashedUserPassword = (incomingPass: unknown, existingPass: unknown): string => {
       const raw = String(incomingPass ?? '').trim();
       if (!raw || raw === '••••••••') {
         const prev = String(existingPass ?? '').trim();
         if (prev) return isPasswordHashed(prev) ? prev : hashPassword(prev);
-        return hashPassword(String(fallbackEmpId || '12345'));
+        return hashPassword(generateBootstrapPassword());
       }
       return isPasswordHashed(raw) ? raw : hashPassword(raw);
     };
@@ -749,14 +787,16 @@ function writeDatabase(partial: Partial<ServerPortalDatabase>): ServerPortalData
         userMap.set(uid, {
           ...existingU,
           ...incU,
-          password: resolveHashedUserPassword(incU.password, existingU.password, incU.employeeId || existingU.employeeId),
+          password: resolveHashedUserPassword(incU.password, existingU.password),
           twoFactorSecret:
             incU.twoFactorSecret !== undefined ? incU.twoFactorSecret : existingU.twoFactorSecret,
         });
       } else {
+        const hasExplicitPassword = Boolean(String(incU.password ?? '').trim()) && String(incU.password).trim() !== '••••••••';
         userMap.set(uid, {
           ...incU,
-          password: resolveHashedUserPassword(incU.password, undefined, incU.employeeId),
+          password: resolveHashedUserPassword(incU.password, undefined),
+          ...(hasExplicitPassword ? {} : { mustChangePassword: true }),
         });
       }
     }
@@ -972,15 +1012,32 @@ function resolveEmailConfig(override?: Partial<ServerEmailConfig>): ServerEmailC
   const db = readDatabase();
   const fromConfig = (db.config?.emailServer as ServerEmailConfig | undefined) || {};
   const fromRoot = db.emailConfig || {};
-  const cleanOverride =
-    override && typeof override === 'object'
-      ? {
-          ...override,
-          ...(override.smtpPass === '••••••••'
-            ? { smtpPass: fromRoot.smtpPass || fromConfig.smtpPass || '' }
-            : {}),
-        }
-      : {};
+  const storedBase: ServerEmailConfig = { ...fromConfig, ...fromRoot };
+  let cleanOverride: Partial<ServerEmailConfig> = {};
+  if (override && typeof override === 'object') {
+    cleanOverride = { ...override };
+    const storedHost = String(storedBase.smtpHost || '').trim().toLowerCase();
+    const storedPort = Number(storedBase.smtpPort || 0);
+    const storedUser = String(storedBase.smtpUser || '').trim().toLowerCase();
+
+    const overrideHost = override.smtpHost !== undefined ? String(override.smtpHost || '').trim().toLowerCase() : '';
+    const overridePort = override.smtpPort !== undefined ? Number(override.smtpPort || 0) : 0;
+    const overrideUser = override.smtpUser !== undefined ? String(override.smtpUser || '').trim().toLowerCase() : '';
+
+    const endpointChanged =
+      (Boolean(overrideHost) && overrideHost !== storedHost) ||
+      (Boolean(overridePort) && storedPort > 0 && overridePort !== storedPort) ||
+      (Boolean(overrideUser) && overrideUser !== storedUser);
+
+    if (endpointChanged) {
+      // Nunca reutilizar smtpPass almacenada cuando el cliente apunta a otro host/puerto/usuario SMTP
+      if (!override.smtpPass || override.smtpPass === '••••••••') {
+        cleanOverride.smtpPass = '';
+      }
+    } else if (override.smtpPass === '••••••••') {
+      cleanOverride.smtpPass = storedBase.smtpPass || '';
+    }
+  }
   return {
     textoBotonCorreo: 'Ir al Sistema a Revisar y Liberar Nómina',
     asuntoDispersion: '[CemenQtime] Nómina Semana {semana} Lista para Validación — {supervisor}',
@@ -991,8 +1048,7 @@ function resolveEmailConfig(override?: Partial<ServerEmailConfig>): ServerEmailC
     asuntoPorVencer: '⚠️ [URGENTE] Tu tiempo para liberar la Nómina Semana {semana} está por finalizar — {supervisor}',
     mensajePorVencer:
       'Hola {nombre},\n\nTe recordamos que tienes la Nómina de la Semana {semana} ({periodo}) pendiente de liberar y el tiempo asignado está a punto de finalizar (restan aprox. {tiempo_restante}).\n\nFecha y hora límite: {fecha_limite}.\nPor favor ingresa de inmediato al portal para concluir la revisión y liberar tu lista.',
-    ...fromConfig,
-    ...fromRoot,
+    ...storedBase,
     ...cleanOverride,
   };
 }
@@ -1112,18 +1168,18 @@ async function checkAndSendExpiringReminders(options?: {
             <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">⏳ Tiempo Límite a Punto de Finalizar</h2>
           </div>
           <div style="padding: 24px;">
-            <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6;">${bodyText}</div>
+            <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6;">${escapeHtml(bodyText)}</div>
             <div style="background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #ef4444; border-radius: 8px; padding: 14px 16px; margin-top: 18px;">
-              <div style="color: #b91c1c; font-weight: bold; font-size: 12px; text-transform: uppercase;">Tiempo Restante Estimado: ${sampleVars.tiempo_restante}</div>
-              <div style="color: #0f172a; font-size: 13px; font-weight: bold; margin-top: 4px;">Vence el: ${sampleVars.fecha_limite}</div>
+              <div style="color: #b91c1c; font-weight: bold; font-size: 12px; text-transform: uppercase;">Tiempo Restante Estimado: ${escapeHtml(sampleVars.tiempo_restante)}</div>
+              <div style="color: #0f172a; font-size: 13px; font-weight: bold; margin-top: 4px;">Vence el: ${escapeHtml(sampleVars.fecha_limite)}</div>
             </div>
             <div style="text-align: center; margin: 24px 0 12px 0;">
-              <a href="${actionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #b91c1c; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(185, 28, 28, 0.25);">
-                ${buttonLabel} &rarr;
+              <a href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #b91c1c; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(185, 28, 28, 0.25);">
+                ${escapeHtml(buttonLabel)} &rarr;
               </a>
               <div style="margin-top: 10px; font-size: 11px; color: #64748b;">
                 ¿No puedes ver el botón? Haz clic o copia este enlace:<br/>
-                <a href="${actionUrl}" style="color: #b91c1c; word-break: break-all;">${actionUrl}</a>
+                <a href="${escapeHtml(actionUrl)}" style="color: #b91c1c; word-break: break-all;">${escapeHtml(actionUrl)}</a>
               </div>
             </div>
           </div>
@@ -1259,21 +1315,21 @@ async function checkAndSendExpiringReminders(options?: {
                 <div style="background: #7f1d1d; padding: 18px 24px; color: #ffffff;">
                   <div style="color: #fca5a5; font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;">CemenQtime · Alerta Automática por Vencimiento</div>
                   <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">⏳ Tiempo Límite a Punto de Finalizar</h2>
-                  <div style="color: #fecaca; font-size: 12px; margin-top: 4px;">Semana ${disp.semanaNumero} · Lista: ${supName}</div>
+                  <div style="color: #fecaca; font-size: 12px; margin-top: 4px;">Semana ${escapeHtml(disp.semanaNumero)} · Lista: ${escapeHtml(supName)}</div>
                 </div>
                 <div style="padding: 24px;">
-                  <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6;">${bodyText}</div>
+                  <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6;">${escapeHtml(bodyText)}</div>
                   <div style="background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #ef4444; border-radius: 8px; padding: 14px 16px; margin-top: 18px;">
-                    <div style="color: #b91c1c; font-weight: bold; font-size: 12px; text-transform: uppercase;">⏳ Tiempo Restante: ${tiempoRestanteStr}</div>
-                    <div style="color: #0f172a; font-size: 13px; font-weight: bold; margin-top: 4px;">Fecha y Hora Límite: ${limiteFormatted}</div>
+                    <div style="color: #b91c1c; font-weight: bold; font-size: 12px; text-transform: uppercase;">⏳ Tiempo Restante: ${escapeHtml(tiempoRestanteStr)}</div>
+                    <div style="color: #0f172a; font-size: 13px; font-weight: bold; margin-top: 4px;">Fecha y Hora Límite: ${escapeHtml(limiteFormatted)}</div>
                   </div>
                   <div style="text-align: center; margin: 24px 0 12px 0;">
-                    <a href="${actionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #b91c1c; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(185, 28, 28, 0.25);">
-                      ${buttonLabel} &rarr;
+                    <a href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #b91c1c; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(185, 28, 28, 0.25);">
+                      ${escapeHtml(buttonLabel)} &rarr;
                     </a>
                     <div style="margin-top: 10px; font-size: 11px; color: #64748b;">
                       ¿No puedes ver el botón? Haz clic o copia este enlace:<br/>
-                      <a href="${actionUrl}" style="color: #b91c1c; word-break: break-all;">${actionUrl}</a>
+                      <a href="${escapeHtml(actionUrl)}" style="color: #b91c1c; word-break: break-all;">${escapeHtml(actionUrl)}</a>
                     </div>
                   </div>
                 </div>
@@ -1367,6 +1423,7 @@ async function startServer() {
   }
 
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   // Redirección obligatoria HTTP -> HTTPS en producción (excluyendo /iclock/* de relojes ZKTeco y /api/health)
@@ -1788,22 +1845,21 @@ async function startServer() {
           ? (body.config.emailServer as ServerEmailConfig)
           : undefined;
 
-      // Evitar escalada de privilegios: solo un Administrador General puede crear o promover usuarios con role='admin'
-      const isStrictAdmin = String(authUser?.role || '').toLowerCase() === 'admin';
-      const existingAdmins = new Set<string>(
-        (Array.isArray(beforeDb.users) ? beforeDb.users : [])
-          .filter((u: any) => String(u?.role || '').toLowerCase() === 'admin')
-          .map((u: any) => String(u.id))
+      // Evitar escalada de privilegios: solo un Administrador General puede crear, editar, eliminar o promover cuentas admin
+      const isStrictAdmin = isAdminAccount(authUser);
+      const beforeUsersList = Array.isArray(beforeDb.users) ? (beforeDb.users as any[]) : [];
+      const existingAdminIds = new Set<string>(
+        beforeUsersList.filter((u: any) => isAdminAccount(u)).map((u: any) => String(u.id))
       );
       const sanitizedUsers =
         allowAdminFields && Array.isArray(body.users)
-          ? body.users.map((u: any) => {
-              if (!u || typeof u !== 'object') return u;
-              if (!isStrictAdmin && String(u.role || '').toLowerCase() === 'admin' && !existingAdmins.has(String(u.id))) {
-                return { ...u, role: 'rh' };
-              }
-              return u;
-            })
+          ? sanitizeUsersForActorRole(body.users, beforeUsersList, isStrictAdmin)
+          : undefined;
+      const sanitizedDeletedUserIds =
+        allowAdminFields && Array.isArray(body.deletedUserIds)
+          ? isStrictAdmin
+            ? body.deletedUserIds
+            : body.deletedUserIds.filter((id: unknown) => !existingAdminIds.has(String(id || '')))
           : undefined;
 
       // Validar cantidades numéricas en empleadosDB (sueldoDiario >= 0 y <= 1,000,000)
@@ -1888,7 +1944,7 @@ async function startServer() {
 
       const updated = writeDatabase({
         ...(sanitizedUsers ? { users: sanitizedUsers } : {}),
-        ...(allowAdminFields && Array.isArray(body.deletedUserIds) ? { deletedUserIds: body.deletedUserIds } : {}),
+        ...(sanitizedDeletedUserIds ? { deletedUserIds: sanitizedDeletedUserIds } : {}),
         ...(Array.isArray(finalIncidents) ? { incidents: finalIncidents } : {}),
         ...(finalReleases && typeof finalReleases === 'object' ? { releases: finalReleases } : {}),
         ...(Array.isArray(finalDispersals) ? { dispersals: finalDispersals } : {}),
@@ -2731,6 +2787,12 @@ async function startServer() {
       if (!target) {
         return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
       }
+      if (isAdminAccount(target) && !isAdminAccount(authUser)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Solo un Administrador General puede invitar o restablecer cuentas de administrador.',
+        });
+      }
       const targetEmail = String(target.email || '').trim();
       if (!targetEmail || !targetEmail.includes('@')) {
         return res.status(400).json({
@@ -2758,21 +2820,17 @@ async function startServer() {
         users: usersList.map(u => (String(u.id) === String(target.id) ? updatedUser : u)),
       });
 
-      const originHeader = String(req.headers.origin || '').trim();
-      const hostHeader = String(req.headers.host || '').trim();
-      const portalUrl =
-        originHeader ||
-        (hostHeader ? `${req.protocol || 'https'}://${hostHeader}` : 'https://recursoshumanos.cemenquin.tech');
-
       const emailCfg = resolveEmailConfig();
+      const portalUrl = resolveTrustedPortalUrl(emailCfg);
       let emailSent = false;
       let smtpError = '';
 
       if (emailCfg.smtpUser && emailCfg.smtpPass) {
         try {
           const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 10000);
-          const safeName = String(target.name || '').replace(/[<>&"]/g, '');
-          const safeUser = String(target.username || targetEmail).replace(/[<>&"]/g, '');
+          const safeName = escapeHtml(target.name || '');
+          const safeUser = escapeHtml(target.username || targetEmail);
+          const safePortalUrl = escapeHtml(portalUrl);
           await transporter.sendMail({
             from: `"${emailCfg.smtpFromName || 'CemenQtime Portal RH'}" <${cleanUser}>`,
             to: targetEmail,
@@ -2789,13 +2847,13 @@ async function startServer() {
                   <p>Se ha habilitado tu acceso al portal <strong>CemenQtime</strong>. Utiliza los siguientes datos para iniciar sesión:</p>
                   <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; margin: 18px 0;">
                     <div style="font-size: 12px; color: #475569; margin-bottom: 6px;"><strong>Usuario / Correo:</strong> ${safeUser}</div>
-                    <div style="font-size: 12px; color: #475569; margin-bottom: 10px;"><strong>Enlace del portal:</strong> <a href="${portalUrl}" style="color: #0284c7;">${portalUrl}</a></div>
+                    <div style="font-size: 12px; color: #475569; margin-bottom: 10px;"><strong>Enlace del portal:</strong> <a href="${safePortalUrl}" style="color: #0284c7;">${safePortalUrl}</a></div>
                     <div style="font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: bold;">Contraseña Temporal</div>
-                    <div style="font-size: 22px; font-family: monospace; font-weight: 900; letter-spacing: 2px; color: #0f172a; margin-top: 4px;">${tempPassword}</div>
+                    <div style="font-size: 22px; font-family: monospace; font-weight: 900; letter-spacing: 2px; color: #0f172a; margin-top: 4px;">${escapeHtml(tempPassword)}</div>
                   </div>
                   <p style="font-size: 13px; color: #475569;">Al iniciar sesión por primera vez, el sistema te solicitará <strong>establecer una nueva contraseña personal</strong>.</p>
                   <div style="margin-top: 20px; text-align: center;">
-                    <a href="${portalUrl}" style="display: inline-block; background: #0f172a; color: #a9dfd8; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 10px; font-size: 13px;">Entrar a CemenQtime →</a>
+                    <a href="${safePortalUrl}" style="display: inline-block; background: #0f172a; color: #a9dfd8; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 10px; font-size: 13px;">Entrar a CemenQtime →</a>
                   </div>
                 </div>
               </div>
@@ -2843,6 +2901,12 @@ async function startServer() {
       const target = usersList.find(u => String(u.id) === String(req.params.id));
       if (!target) {
         return res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      }
+      if (isAdminAccount(target) && !isAdminAccount(authUser)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Solo un Administrador General puede restablecer el 2FA de una cuenta de administrador.',
+        });
       }
       const updatedUser = {
         ...target,
@@ -2915,9 +2979,9 @@ async function startServer() {
               Tu servidor de correo ha sido verificado correctamente. A partir de ahora, cuando Nóminas / RH disperse una lista, se enviará automáticamente la alerta a cada supervisor.
             </p>
             <div style="background: #f8fafc; border-left: 4px solid #a9dfd8; padding: 10px 14px; margin: 16px 0; font-size: 12px; color: #334155;">
-              <strong>Servidor:</strong> ${host}:${port}<br/>
-              <strong>Cuenta conectada:</strong> ${cleanUser}<br/>
-              <strong>Fecha:</strong> ${new Date().toLocaleString()}
+              <strong>Servidor:</strong> ${escapeHtml(host)}:${escapeHtml(port)}<br/>
+              <strong>Cuenta conectada:</strong> ${escapeHtml(cleanUser)}<br/>
+              <strong>Fecha:</strong> ${escapeHtml(new Date().toLocaleString())}
             </div>
           </div>
         `,
@@ -2984,18 +3048,13 @@ async function startServer() {
       let smtpSuccessCount = 0;
       const deliveryResults: Array<{ email: string; ok: boolean; info?: string }> = [];
 
-      const requestOrigin =
-        portalUrl ||
-        emailConfig?.portalUrl ||
-        (req.headers.origin ? String(req.headers.origin) : `${req.protocol}://${req.get('host')}`);
-
-      // Inicializar transporte usando EXCLUSIVAMENTE credenciales SMTP almacenadas en servidor (ignorar smtpHost/smtpUser/smtpPass del cliente)
+      // Inicializar transporte usando EXCLUSIVAMENTE credenciales SMTP almacenadas en servidor (ignorar smtpHost/smtpUser/smtpPass/Host del cliente)
       const resolvedEmailConfig = resolveEmailConfig({
-        ...(requestOrigin ? { portalUrl: requestOrigin } : {}),
         ...(emailConfig?.textoBotonCorreo ? { textoBotonCorreo: emailConfig.textoBotonCorreo } : {}),
         ...(emailConfig?.asuntoDispersion ? { asuntoDispersion: emailConfig.asuntoDispersion } : {}),
         ...(emailConfig?.mensajeDispersion ? { mensajeDispersion: emailConfig.mensajeDispersion } : {}),
       });
+      const trustedPortalUrl = resolveTrustedPortalUrl(resolvedEmailConfig);
       const buttonLabel =
         (resolvedEmailConfig.textoBotonCorreo || '').trim() ||
         'Ir al Sistema a Revisar y Liberar Nómina';
@@ -3020,7 +3079,7 @@ async function startServer() {
                 : 'A la brevedad posible';
 
               const actionUrl = buildSupervisorPortalLink(
-                resolvedEmailConfig.portalUrl || requestOrigin,
+                trustedPortalUrl,
                 semanaNumero,
                 String(d.supervisorName || '')
               );
@@ -3064,6 +3123,7 @@ async function startServer() {
                     ]
                   : undefined;
 
+              const safeActionUrl = escapeHtml(actionUrl);
               await transporter.sendMail({
                 from: `"${resolvedEmailConfig.smtpFromName || 'CemenQtime Nóminas'}" <${cleanUser}>`,
                 to: d.recipientEmail,
@@ -3078,37 +3138,37 @@ async function startServer() {
                   <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
                     <div style="background: #171821; padding: 18px 24px; color: #ffffff;">
                       <div style="color: #a9dfd8; font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;">CemenQtime · Notificación de Nómina</div>
-                      <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">Nómina Semana ${semanaNumero} Lista para Revisión</h2>
-                      <div style="color: #94a3b8; font-size: 12px; margin-top: 4px;">Período: ${templateVars.periodo} · Lista: ${d.supervisorName}</div>
+                      <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">Nómina Semana ${escapeHtml(semanaNumero)} Lista para Revisión</h2>
+                      <div style="color: #94a3b8; font-size: 12px; margin-top: 4px;">Período: ${escapeHtml(templateVars.periodo)} · Lista: ${escapeHtml(d.supervisorName)}</div>
                     </div>
                     <div style="padding: 24px;">
-                      <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6; margin-top: 0;">${renderedBodyText}</div>
+                      <div style="white-space: pre-line; color: #334155; font-size: 14px; line-height: 1.6; margin-top: 0;">${escapeHtml(renderedBodyText)}</div>
                       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #20aef3; border-radius: 8px; padding: 14px 16px; margin: 18px 0;">
                         <div style="color: #0369a1; font-weight: bold; font-size: 12px; text-transform: uppercase; margin-bottom: 4px;">⏳ Tiempo Límite para Liberar:</div>
-                        <div style="color: #0f172a; font-size: 14px; font-weight: bold;">${limiteText}</div>
-                        ${horasLimite ? `<div style="color: #64748b; font-size: 11px; margin-top: 2px;">(Plazo configurado de ${horasLimite} horas)</div>` : ''}
+                        <div style="color: #0f172a; font-size: 14px; font-weight: bold;">${escapeHtml(limiteText)}</div>
+                        ${horasLimite ? `<div style="color: #64748b; font-size: 11px; margin-top: 2px;">(Plazo configurado de ${escapeHtml(horasLimite)} horas)</div>` : ''}
                       </div>
                       ${
                         d.attachmentFilename
                           ? `<div style="background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: #0f766e;">
-                              📎 <strong>Archivo Excel Adjunto:</strong> ${d.attachmentFilename}
+                              📎 <strong>Archivo Excel Adjunto:</strong> ${escapeHtml(d.attachmentFilename)}
                             </div>`
                           : ''
                       }
                       ${
                         mensaje
                           ? `<div style="background: #fffbeb; border: 1px solid #fef3c7; border-radius: 8px; padding: 12px 14px; margin-bottom: 18px; font-size: 12px; color: #92400e;">
-                              <strong>Instrucción de Nóminas:</strong> ${mensaje}
+                              <strong>Instrucción de Nóminas:</strong> ${escapeHtml(mensaje)}
                             </div>`
                           : ''
                       }
                       <div style="text-align: center; margin: 24px 0 20px 0;">
-                        <a href="${actionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #0f172a; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);">
-                          ${buttonLabel} &rarr;
+                        <a href="${safeActionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #0f172a; color: #ffffff; font-weight: bold; font-size: 14px; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);">
+                          ${escapeHtml(buttonLabel)} &rarr;
                         </a>
                         <div style="margin-top: 10px; font-size: 11px; color: #64748b;">
                           ¿No puedes hacer clic en el botón? Abre directamente este enlace:<br/>
-                          <a href="${actionUrl}" style="color: #0284c7; word-break: break-all;">${actionUrl}</a>
+                          <a href="${safeActionUrl}" style="color: #0284c7; word-break: break-all;">${safeActionUrl}</a>
                         </div>
                       </div>
                       <p style="color: #64748b; font-size: 12px; line-height: 1.4; margin-bottom: 0;">
@@ -3173,12 +3233,11 @@ async function startServer() {
   });
 
   // Endpoint para verificar y enviar alertas automáticas cuando el plazo de liberación está por vencer
-  app.post('/api/notifications/check-expiring', requireAuth, async (req, res) => {
+  app.post('/api/notifications/check-expiring', requireAdminOrRh, async (req, res) => {
     try {
-      const { forceTest, emailConfig } = req.body || {};
+      const { forceTest } = req.body || {};
       const result = await checkAndSendExpiringReminders({
         forceTest: Boolean(forceTest),
-        overrideEmailConfig: emailConfig,
       });
       const db = readDatabase();
       if (result.remindersSent > 0) {
@@ -3349,7 +3408,23 @@ async function startServer() {
     return res;
   };
 
-  // Endpoint para recuperación de contraseña por correo electrónico (sin exponer el código cuando el correo fue enviado)
+  const findActiveUserByIdentifier = (allUsers: any[], rawIdentifier: string): any | undefined => {
+    const cleanId = String(rawIdentifier || '').trim().toLowerCase();
+    if (!cleanId) return undefined;
+    const cleanIdNumeric = cleanId.replace(/^0+/, '');
+    return allUsers.find((u: any) => {
+      if (!u || u.active === false) return false;
+      const emailMatch = String(u.email || '').trim().toLowerCase() === cleanId;
+      const usernameMatch = String(u.username || '').trim().toLowerCase() === cleanId;
+      const empIdRaw = String(u.employeeId || '').trim().toLowerCase();
+      const empIdMatch =
+        Boolean(empIdRaw) &&
+        (empIdRaw === cleanId || (Boolean(cleanIdNumeric) && empIdRaw.replace(/^0+/, '') === cleanIdNumeric));
+      return emailMatch || usernameMatch || empIdMatch;
+    });
+  };
+
+  // Endpoint para recuperación de contraseña por correo electrónico (sin enumeración de cuentas ni fallbackCode)
   app.post('/api/auth/recover-password', async (req, res) => {
     try {
       const rate = recoverLimiter.consume(`recover:${getClientIp(req)}`);
@@ -3370,26 +3445,19 @@ async function startServer() {
         });
       }
 
+      const genericRecoveryResponse = {
+        ok: true,
+        emailSent: true,
+        message:
+          'Si los datos coinciden con una cuenta activa con correo registrado, enviamos un código de verificación de 6 dígitos.',
+      };
+
       const db = readDatabase();
       const allUsers = Array.isArray(db.users) ? db.users : [];
-
-      const cleanIdNumeric = cleanId.replace(/^0+/, '');
-      const matchedUser: any = allUsers.find((u: any) => {
-        if (!u || u.active === false) return false;
-        const emailMatch = String(u.email || '').trim().toLowerCase() === cleanId;
-        const usernameMatch = String(u.username || '').trim().toLowerCase() === cleanId;
-        const empIdRaw = String(u.employeeId || '').trim().toLowerCase();
-        const empIdMatch =
-          Boolean(empIdRaw) &&
-          (empIdRaw === cleanId || (Boolean(cleanIdNumeric) && empIdRaw.replace(/^0+/, '') === cleanIdNumeric));
-        return emailMatch || usernameMatch || empIdMatch;
-      });
+      const matchedUser: any = findActiveUserByIdentifier(allUsers, cleanId);
 
       if (!matchedUser) {
-        return res.status(200).json({
-          ok: false,
-          error: 'No se encontró ningún usuario activo con ese correo, usuario o número de empleado.',
-        });
+        return res.status(200).json(genericRecoveryResponse);
       }
 
       const targetEmail = String(matchedUser.email || '').trim();
@@ -3406,16 +3474,13 @@ async function startServer() {
       const emailCfg = resolveEmailConfig();
       const hasSmtpConfigured = Boolean(emailCfg.smtpUser && emailCfg.smtpPass);
 
-      let emailSent = false;
-      let smtpErrorMsg = '';
-
       if (hasSmtpConfigured && targetEmail.includes('@')) {
         try {
           const { transporter, cleanUser } = createSmtpTransporter(emailCfg, 8000);
           await transporter.sendMail({
             from: `"${emailCfg.smtpFromName || 'CemenQtime Nóminas'}" <${cleanUser}>`,
             to: targetEmail,
-            subject: `🔐 [CemenQtime] Código de Recuperación de Contraseña — ${matchedUser.name}`,
+            subject: `🔐 [CemenQtime] Código de Recuperación de Contraseña`,
             text: `Hola ${matchedUser.name},\n\nRecibimos una solicitud para recuperar tu contraseña de acceso al portal CemenQtime.\n\nCódigo de verificación: ${verificationCode}\nVigencia: 10 minutos\nUsuario: ${matchedUser.username || matchedUser.email}\n${matchedUser.employeeId ? `No. de Empleado: #${matchedUser.employeeId}\n` : ''}\nIngresa este código de 6 dígitos en la pantalla de recuperación del sistema para establecer tu nueva contraseña.\n\nAtentamente,\nCemenQtime · Recursos Humanos y Nóminas`,
             html: `
               <div style="font-family: Arial, sans-serif; max-width: 540px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
@@ -3424,17 +3489,17 @@ async function startServer() {
                   <h2 style="margin: 6px 0 0 0; font-size: 18px; color: #ffffff;">🔐 Recuperación de Contraseña</h2>
                 </div>
                 <div style="padding: 24px; color: #334155; font-size: 14px; line-height: 1.6;">
-                  <p style="margin-top: 0;">Hola <strong>${String(matchedUser.name || '').replace(/[<>&"]/g, '')}</strong>,</p>
+                  <p style="margin-top: 0;">Hola <strong>${escapeHtml(matchedUser.name || '')}</strong>,</p>
                   <p>Recibimos una solicitud para restablecer tu contraseña de acceso al sistema <strong>CemenQtime</strong>. Utiliza el siguiente código de verificación de 6 dígitos (válido por 10 minutos):</p>
                   <div style="background: #f8fafc; border: 2px dashed #0f172a; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0;">
                     <div style="font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: bold; letter-spacing: 1px;">Código de Verificación</div>
-                    <div style="font-size: 28px; font-family: monospace; font-weight: 900; letter-spacing: 6px; color: #0f172a; margin-top: 6px;">${verificationCode}</div>
+                    <div style="font-size: 28px; font-family: monospace; font-weight: 900; letter-spacing: 6px; color: #0f172a; margin-top: 6px;">${escapeHtml(verificationCode)}</div>
                   </div>
                   <div style="background: #f1f5f9; border-radius: 8px; padding: 12px 14px; font-size: 12px; color: #475569;">
                     <strong>Datos de tu cuenta:</strong><br/>
-                    Usuario: <strong>${String(matchedUser.username || matchedUser.email || '').replace(/[<>&"]/g, '')}</strong><br/>
-                    Correo registrado: <strong>${targetEmail.replace(/[<>&"]/g, '')}</strong>
-                    ${matchedUser.employeeId ? `<br/>No. de Empleado: <strong>#${String(matchedUser.employeeId).replace(/[<>&"]/g, '')}</strong>` : ''}
+                    Usuario: <strong>${escapeHtml(matchedUser.username || matchedUser.email || '')}</strong><br/>
+                    Correo registrado: <strong>${escapeHtml(targetEmail)}</strong>
+                    ${matchedUser.employeeId ? `<br/>No. de Empleado: <strong>#${escapeHtml(matchedUser.employeeId)}</strong>` : ''}
                   </div>
                   <p style="font-size: 12px; color: #64748b; margin-top: 18px; margin-bottom: 0;">
                     Si tú no solicitaste este cambio, puedes ignorar este mensaje.
@@ -3443,22 +3508,12 @@ async function startServer() {
               </div>
             `,
           });
-          emailSent = true;
         } catch (err: any) {
-          smtpErrorMsg = safeErrorMessage(err, 'No se pudo enviar el correo de recuperación.');
+          console.warn('[RECOVER] Error enviando correo de recuperación:', err?.message || err);
         }
       }
 
-      const isProd = process.env.NODE_ENV === 'production';
-      return res.status(200).json({
-        ok: true,
-        emailSent,
-        userId: matchedUser.id,
-        userEmail: maskEmailAddress(targetEmail),
-        // Nunca exponer fallbackCode en producción ni si SMTP está configurado
-        ...(!isProd && !hasSmtpConfigured && !emailSent ? { fallbackCode: verificationCode } : {}),
-        smtpErrorMsg: smtpErrorMsg || undefined,
-      });
+      return res.status(200).json(genericRecoveryResponse);
     } catch (err: any) {
       return res.status(200).json({
         ok: false,
@@ -3479,12 +3534,19 @@ async function startServer() {
           error: `Demasiados intentos de verificación. Espera ${waitMin} minuto(s) e intenta de nuevo.`,
         });
       }
-      const { userId, code, newPassword } = req.body || {};
-      const cleanUserId = String(userId || '').trim();
+      const { userId, identifier, code, newPassword } = req.body || {};
       const cleanCode = String(code || '').trim();
       const passCheck = validatePasswordStrength(newPassword, 8);
 
-      if (!cleanUserId || !/^\d{6}$/.test(cleanCode)) {
+      const db = readDatabase();
+      const baseUsers = Array.isArray(db.users) ? db.users : [];
+      let cleanUserId = String(userId || '').trim();
+      if (!cleanUserId && identifier) {
+        const matched = findActiveUserByIdentifier(baseUsers, String(identifier));
+        if (matched?.id) cleanUserId = String(matched.id);
+      }
+
+      if (!/^\d{6}$/.test(cleanCode)) {
         return res.status(200).json({
           ok: false,
           error: 'Datos incompletos o código de verificación inválido.',
@@ -3498,11 +3560,11 @@ async function startServer() {
       }
       const cleanPass = passCheck.value;
 
-      const tokenEntry = passwordResetTokens.get(cleanUserId);
+      const tokenEntry = cleanUserId ? passwordResetTokens.get(cleanUserId) : undefined;
       if (!tokenEntry) {
         return res.status(200).json({
           ok: false,
-          error: 'No existe una solicitud activa de recuperación o ya fue utilizada. Solicita un nuevo código.',
+          error: 'Código de verificación inválido o expirado. Solicita un nuevo código.',
         });
       }
 
@@ -3510,7 +3572,7 @@ async function startServer() {
         passwordResetTokens.delete(cleanUserId);
         return res.status(200).json({
           ok: false,
-          error: 'El código de verificación ha expirado (vigencia de 10 minutos). Solicita uno nuevo.',
+          error: 'Código de verificación inválido o expirado. Solicita un nuevo código.',
         });
       }
 
@@ -3531,9 +3593,6 @@ async function startServer() {
 
       // Invalidar el código tras su uso exitoso
       passwordResetTokens.delete(cleanUserId);
-
-      const db = readDatabase();
-      const baseUsers = Array.isArray(db.users) ? db.users : [];
 
       if (baseUsers.length > 0) {
         const updatedUsers = baseUsers.map((u: any) =>
