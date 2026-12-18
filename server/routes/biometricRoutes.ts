@@ -1227,13 +1227,58 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     return res.json({ ok: true, received: normalized.length, added });
   });
 
+  const getAllowedEmpIdsForBiometricUser = (
+    db: Record<string, any>,
+    authUser: Record<string, any> | undefined
+  ): Set<string> | null => {
+    if (isAdminOrRhUser(authUser)) return null;
+    const normList = (v: unknown) =>
+      String(v || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .toUpperCase();
+    const lists = new Set<string>();
+    const addL = (v: unknown) => {
+      const k = normList(v);
+      if (k) lists.add(k);
+    };
+    addL(authUser?.supervisorName);
+    addL(authUser?.name);
+    if (Array.isArray(authUser?.assignedLists)) authUser.assignedLists.forEach(addL);
+
+    const managedDepts = new Set<string>();
+    if (Array.isArray(authUser?.managedDepartments)) {
+      authUser.managedDepartments.forEach((d: unknown) => {
+        const k = normList(d);
+        if (k) managedDepts.add(k);
+      });
+    }
+
+    const allowed = new Set<string>();
+    const empleadosDB = db.empleadosDB && typeof db.empleadosDB === 'object' ? db.empleadosDB : {};
+    for (const [k, emp] of Object.entries(empleadosDB as Record<string, any>)) {
+      if (!emp || typeof emp !== 'object') continue;
+      const inList = lists.has(normList(emp.jefe));
+      const inDept = managedDepts.size > 0 && managedDepts.has(normList(emp.departamento));
+      if (inList || inDept) {
+        const nid = normalizeBiometricEmpId(String(emp.id || k));
+        if (nid) allowed.add(nid);
+      }
+    }
+    return allowed;
+  };
+
   app.get('/api/biometric/events', requireAuth, (req, res) => {
     const startDate = String(req.query.startDate || '').trim() || undefined;
     const endDate = String(req.query.endDate || '').trim() || undefined;
+    const authUser = (req as any).authUser as Record<string, any> | undefined;
     const store = readBiometricHub();
 
     // Unificar checadas de Relojes Biométricos + Checadas de WhatsApp/Campo almacenadas en BD
     const db = ctx.readDatabase();
+    const allowedEmpIds = getAllowedEmpIdsForBiometricUser(db as Record<string, any>, authUser);
     const fieldCheckins = Array.isArray(db.fieldCheckins) ? (db.fieldCheckins as any[]) : [];
     const waPunches: BiometricPunchRecord[] = fieldCheckins
       .filter(fc => fc && fc.employeeId && fc.isoDate && fc.hora)
@@ -1254,13 +1299,16 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
         };
       });
 
-    const combinedPunches = [...store.punches, ...waPunches];
+    const combinedRaw = [...store.punches, ...waPunches];
+    const combinedPunches = allowedEmpIds
+      ? combinedRaw.filter(p => allowedEmpIds.has(normalizeBiometricEmpId(p.employeeId)))
+      : combinedRaw;
     const converted = convertBiometricPunchesToEventsDB(combinedPunches, { startDate, endDate });
     return res.json({
       ok: true,
       ...converted,
-      biometricStoredPunches: store.punches.length,
-      whatsappStoredPunches: waPunches.length,
+      biometricStoredPunches: allowedEmpIds ? combinedPunches.length : store.punches.length,
+      whatsappStoredPunches: allowedEmpIds ? 0 : waPunches.length,
       totalStoredPunches: combinedPunches.length,
     });
   });
@@ -1270,9 +1318,15 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     const endDate = String(req.query.endDate || '').trim();
     const rawEmp = String(req.query.employeeId || '').trim();
     const normEmp = rawEmp ? normalizeBiometricEmpId(rawEmp) : '';
+    const authUser = (req as any).authUser as Record<string, any> | undefined;
     const store = readBiometricHub();
+    const allowedEmpIds = getAllowedEmpIdsForBiometricUser(ctx.readDatabase() as Record<string, any>, authUser);
 
-    if (mysqlPool) {
+    if (allowedEmpIds && normEmp && !allowedEmpIds.has(normEmp)) {
+      return res.json({ ok: true, punches: [], totalMatched: 0, totalStored: 0 });
+    }
+
+    if (mysqlPool && !allowedEmpIds) {
       try {
         const sqlRes = await queryBiometricPunchesSql(mysqlPool, {
           startDate: startDate || undefined,
@@ -1292,6 +1346,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     }
 
     const filtered = store.punches.filter(p => {
+      if (allowedEmpIds && !allowedEmpIds.has(normalizeBiometricEmpId(p.employeeId))) return false;
       if (startDate && p.date < startDate) return false;
       if (endDate && p.date > endDate) return false;
       if (normEmp && p.employeeId !== normEmp) return false;
@@ -1302,7 +1357,7 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
       ok: true,
       punches: filtered.slice(0, 5000),
       totalMatched: filtered.length,
-      totalStored: store.punches.length,
+      totalStored: allowedEmpIds ? filtered.length : store.punches.length,
     });
   });
 

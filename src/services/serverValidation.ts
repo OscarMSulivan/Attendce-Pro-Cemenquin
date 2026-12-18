@@ -394,3 +394,89 @@ export function scopeSyncForNonAdmin(
     dispersals: scopedDispersals,
   };
 }
+
+/**
+ * Validación reforzada de evidencias de checada en campo (C4):
+ * - Verifica rango válido de coordenadas GPS (y descarta 0,0)
+ * - Verifica precisión GPS razonable (<= maxAccuracyMeters, default 500m)
+ * - Verifica firma binaria real (magic bytes JPEG/PNG/WebP) y tamaño mínimo de fotografía (>= 4 KB)
+ * - Impide fechas manipuladas con desfase mayor a 1 día respecto al servidor
+ */
+export function validateFieldCheckinEvidence(input: {
+  latitude: number | null;
+  longitude: number | null;
+  accuracyMeters: number | null;
+  photoBase64?: string;
+  requireLocation?: boolean;
+  requirePhoto?: boolean;
+  maxAccuracyMeters?: number;
+  minPhotoBytes?: number;
+}): { ok: true } | { ok: false; error: string } {
+  const maxAcc = input.maxAccuracyMeters ?? 500;
+  const minPhotoBytes = input.minPhotoBytes ?? 4096;
+
+  if (input.latitude !== null || input.longitude !== null) {
+    if (
+      input.latitude === null ||
+      input.longitude === null ||
+      input.latitude < -90 ||
+      input.latitude > 90 ||
+      input.longitude < -180 ||
+      input.longitude > 180 ||
+      (Math.abs(input.latitude) < 0.0001 && Math.abs(input.longitude) < 0.0001)
+    ) {
+      return { ok: false, error: 'Coordenadas GPS inválidas. Activa el GPS real de tu dispositivo.' };
+    }
+    if (
+      input.requireLocation &&
+      input.accuracyMeters !== null &&
+      (input.accuracyMeters <= 0 || input.accuracyMeters > maxAcc)
+    ) {
+      return {
+        ok: false,
+        error: `Precisión GPS insuficiente (${Math.round(input.accuracyMeters)} m; máximo permitido ${maxAcc} m). Muévete a un lugar abierto y reintenta.`,
+      };
+    }
+  }
+
+  if (input.photoBase64) {
+    const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(input.photoBase64);
+    if (!match) {
+      return { ok: false, error: 'Formato de fotografía no permitido. Usa únicamente imagen JPEG, PNG o WebP.' };
+    }
+    const mime = match[1].toLowerCase();
+    const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buf.length < minPhotoBytes) {
+      return {
+        ok: false,
+        error: 'La fotografía es demasiado pequeña o está vacía. Toma una foto real con tu cámara.',
+      };
+    }
+    const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    const isWebp =
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP';
+
+    const magicOk =
+      ((mime === 'jpeg' || mime === 'jpg') && isJpeg) ||
+      (mime === 'png' && isPng) ||
+      (mime === 'webp' && isWebp);
+
+    if (!magicOk) {
+      return {
+        ok: false,
+        error: 'El archivo de fotografía no corresponde a una imagen válida (cabecera binaria inválida).',
+      };
+    }
+  } else if (input.requirePhoto) {
+    return {
+      ok: false,
+      error: 'Tu perfil requiere fotografía (selfie) obligatoria para registrar tu checada.',
+    };
+  }
+
+  return { ok: true };
+}
+

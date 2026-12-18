@@ -1479,16 +1479,22 @@ async function startServer() {
   const verify2faLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
   const emailLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 20 });
 
-  // Soporte para subida de formatos firmados y Excels trabajados en base64 (hasta 50 MB)
-  // y captura de rawBody para verificación HMAC de webhooks (Meta WhatsApp)
+  // Límite estricto por defecto (2 MB) y límite ampliado (15 MB) únicamente en rutas de sincronización/adjuntos (#18)
+  const captureRawBody = (req: any, _res: any, buf: Buffer) => {
+    req.rawBody = buf;
+  };
+  const bulkJsonParser = express.json({ limit: '15mb', verify: captureRawBody });
   app.use(
-    express.json({
-      limit: '50mb',
-      verify: (req, _res, buf) => {
-        (req as any).rawBody = buf;
-      },
-    })
+    [
+      '/api/portal/sync',
+      '/api/notifications/send-email',
+      '/api/biometric/push',
+      '/api/biometric/upload-attlog',
+      '/api/field-checkin/submit',
+    ],
+    bulkJsonParser
   );
+  app.use(express.json({ limit: '2mb', verify: captureRawBody }));
 
   // --- AUTENTICACIÓN DE SESIÓN POR COOKIE HTTP-ONLY FIRMADA (HMAC-SHA256) ---
   const sessionSecret = getOrCreateSessionSecret();

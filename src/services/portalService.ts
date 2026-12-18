@@ -856,7 +856,31 @@ export class PortalService {
     }
   }
 
+  /**
+   * LFPDPPP (#16): Elimina datos personales de colaboradores, usuarios, incidencias,
+   * evaluaciones y reportes de localStorage al cerrar sesión en equipos compartidos.
+   */
+  static clearSensitiveLocalCache(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      Object.values(STORAGE_KEYS).forEach((k) => {
+        localStorage.removeItem(k);
+        sessionStorage.removeItem(k);
+      });
+      const piiStorageKeys = [
+        'attendanceProEmpleadosDB_v2',
+        'attendanceProReportesState_v2',
+        'attendanceProAsignaciones_v2',
+        'attendanceProConfig_v2',
+      ];
+      piiStorageKeys.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   static async logoutFromServer(): Promise<void> {
+    this.clearSensitiveLocalCache();
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
     try {
       await fetch('/api/auth/logout', { method: 'POST', keepalive: true });
@@ -883,8 +907,7 @@ export class PortalService {
           this.saveActiveUserId(userId);
         }
       } else {
-        sessionStorage.removeItem(STORAGE_KEYS.AUTH_SESSION);
-        sessionStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
+        this.clearSensitiveLocalCache();
       }
     } catch (e) {
       console.warn('Error saving auth session', e);

@@ -186,20 +186,20 @@ test('serverSecurity: sanitizePortalStateForUser oculta passwords, SMTP y salari
     users: [{ id: 'u1', username: 'admin', password: 'scrypt$salt$hash', role: 'admin' }],
     emailConfig: { smtpHost: 'smtp.host.com', smtpPass: 'supersecret' },
     config: { emailServer: { smtpHost: 'smtp.host.com', smtpPass: 'supersecret' } },
-    empleadosDB: { '00615': { id: '00615', nombre: 'OSCAR', sueldoDiario: 950 } },
-    evaluationRecords: [{ id: 'e1', employeeId: '00615', sueldoActual: 28500, incrementoPesos: 1500 }],
+    empleadosDB: { '00615': { id: '00615', nombre: 'OSCAR', jefe: 'SUP_A', sueldoDiario: 950 } },
+    evaluationRecords: [{ id: 'e1', employeeId: '00615', supervisorNombre: 'SUP_A', sueldoActual: 28500, incrementoPesos: 1500 }],
   };
 
-  // Supervisor: no ve passwords, ni smtpPass, ni salarios
-  const supState = sanitizePortalStateForUser(rawDb, { id: 'u2', role: 'supervisor' });
+  // Supervisor: no ve passwords, ni smtpPass, ni salarios (de su propio equipo)
+  const supState = sanitizePortalStateForUser(rawDb, { id: 'u2', role: 'supervisor', supervisorName: 'SUP_A' });
   assert.equal(supState.users[0].password, undefined);
   assert.equal(supState.emailConfig.smtpPass, undefined);
   assert.equal(supState.config.emailServer.smtpPass, undefined);
   assert.equal(supState.empleadosDB['00615'].sueldoDiario, undefined);
   assert.equal(supState.evaluationRecords[0].sueldoActual, undefined);
 
-  // Gerente: ve salarios para calibración, pero no passwords ni smtpPass
-  const gerState = sanitizePortalStateForUser(rawDb, { id: 'u3', role: 'supervisor', isGerente: true });
+  // Gerente: ve salarios para calibración de su alcance, pero no passwords ni smtpPass
+  const gerState = sanitizePortalStateForUser(rawDb, { id: 'u3', role: 'supervisor', isGerente: true, supervisorName: 'SUP_A' });
   assert.equal(gerState.users[0].password, undefined);
   assert.equal(gerState.emailConfig.smtpPass, undefined);
   assert.equal(gerState.empleadosDB['00615'].sueldoDiario, 950);

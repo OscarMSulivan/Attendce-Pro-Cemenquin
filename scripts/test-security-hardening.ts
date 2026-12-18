@@ -5,8 +5,10 @@ import {
   createRateLimiter,
   escapeHtml,
   getClientIp,
+  getStateCacheTier,
   isAdminAccount,
   safeEqualStrings,
+  sanitizePortalStateForUser,
   sanitizeUsersForActorRole,
   verifyMetaWebhookSignature,
   verifyPassword,
@@ -18,6 +20,7 @@ import {
   validateBase64Attachment,
   validateDevicePayload,
   validateEmailSendPayload,
+  validateFieldCheckinEvidence,
   validatePasswordStrength,
 } from '../src/services/serverValidation.ts';
 import { excelSerialToDateParts, readExcelWorkbook } from '../src/utils/excelReader.ts';
@@ -428,5 +431,97 @@ test('Paquete 1 (#5): RH no puede editar, borrar ni promover cuentas admin (role
   assert.equal(newAfter?.role, 'rh');
   assert.deepEqual(newAfter?.roles, ['rh']);
 });
+
+test('Paquete 3 (#10 LFPDPPP): supervisor solo recibe datos de sus empleados/listas y tiene llave de caché propia', () => {
+  const supA = { id: 'user_sup_a', name: 'Carlos', role: 'supervisor', supervisorName: 'PRODUCCION', assignedLists: ['PRODUCCION'] };
+  const supB = { id: 'user_sup_b', name: 'Laura', role: 'supervisor', supervisorName: 'ALMACEN', assignedLists: ['ALMACEN'] };
+
+  // Llave de caché separada por usuario para que Supervisor A nunca reciba estado de Supervisor B
+  assert.notEqual(getStateCacheTier(supA), getStateCacheTier(supB));
+  assert.equal(getStateCacheTier({ id: 'u1', role: 'admin' }), 'admin_rh');
+
+  const db = {
+    users: [
+      { id: 'user_sup_a', name: 'Carlos', role: 'supervisor', email: 'carlos@cemenquin.com', password: 'hash' },
+      { id: 'user_sup_b', name: 'Laura', role: 'supervisor', email: 'laura@cemenquin.com', password: 'hash', notes: 'confidencial' },
+    ],
+    empleadosDB: {
+      '00001': { id: '00001', nombre: 'EMP PROD', jefe: 'PRODUCCION', sueldoDiario: 500 },
+      '00002': { id: '00002', nombre: 'EMP ALM', jefe: 'ALMACEN', sueldoDiario: 600 },
+    },
+    eventosDB: {
+      '00001': { '2026-12-10': { todas: ['08:00', '17:00'] } },
+      '00002': { '2026-12-10': { todas: ['09:00', '18:00'] } },
+    },
+    incidents: [
+      { id: 'i1', empleadoId: '00001', supervisor: 'PRODUCCION' },
+      { id: 'i2', empleadoId: '00002', supervisor: 'ALMACEN' },
+    ],
+    releases: {
+      '50_PRODUCCION': { status: 'pendiente' },
+      '50_ALMACEN': { status: 'liberado' },
+    },
+    evaluationRecords: [
+      { id: 'e1', empleadoId: '00001', supervisorNombre: 'PRODUCCION', sueldoActual: 15000 },
+      { id: 'e2', empleadoId: '00002', supervisorNombre: 'ALMACEN', sueldoActual: 18000 },
+    ],
+    emailLogs: [{ id: 'log1', subject: 'secreto' }],
+  };
+
+  const stateA = sanitizePortalStateForUser(db, supA);
+  assert.deepEqual(Object.keys(stateA.empleadosDB), ['00001']);
+  assert.equal(stateA.empleadosDB['00001'].sueldoDiario, undefined);
+  assert.deepEqual(Object.keys(stateA.eventosDB), ['00001']);
+  assert.equal(stateA.incidents.length, 1);
+  assert.equal(stateA.incidents[0].id, 'i1');
+  assert.deepEqual(Object.keys(stateA.releases), ['50_PRODUCCION']);
+  assert.equal(stateA.evaluationRecords.length, 1);
+  assert.equal(stateA.evaluationRecords[0].sueldoActual, undefined);
+  assert.deepEqual(stateA.emailLogs, []);
+  // De otros usuarios no expone email ni notes
+  const otherUser = stateA.users.find((u: any) => u.id === 'user_sup_b');
+  assert.equal(otherUser?.email, undefined);
+  assert.equal(otherUser?.notes, undefined);
+});
+
+test('Paquete 3 (C4): validateFieldCheckinEvidence rechaza GPS falso (0,0), baja precisión y fotos con cabecera inválida', () => {
+  // Rechaza (0,0) Null Island
+  assert.equal(
+    validateFieldCheckinEvidence({ latitude: 0, longitude: 0, accuracyMeters: 15, requireLocation: true }).ok,
+    false
+  );
+  // Rechaza precisión demasiado baja (> 500m)
+  assert.equal(
+    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 2500, requireLocation: true }).ok,
+    false
+  );
+  // Rechaza texto renombrado como JPEG (magic bytes inválidos)
+  const fakeJpg = `data:image/jpeg;base64,${Buffer.from('NO_SOY_UN_JPEG'.repeat(400)).toString('base64')}`;
+  assert.equal(
+    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 20, photoBase64: fakeJpg, requirePhoto: true }).ok,
+    false
+  );
+  // Rechaza foto vacía / 1 pixel (< 4KB)
+  const tinyJpg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64')}`;
+  assert.equal(
+    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 20, photoBase64: tinyJpg, requirePhoto: true }).ok,
+    false
+  );
+  // Acepta JPEG válido >= 4KB con GPS preciso
+  const validBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(5000, 0x42)]);
+  const validJpg = `data:image/jpeg;base64,${validBuf.toString('base64')}`;
+  assert.equal(
+    validateFieldCheckinEvidence({
+      latitude: 20.6736,
+      longitude: -103.344,
+      accuracyMeters: 18,
+      photoBase64: validJpg,
+      requireLocation: true,
+      requirePhoto: true,
+    }).ok,
+    true
+  );
+});
+
 
 

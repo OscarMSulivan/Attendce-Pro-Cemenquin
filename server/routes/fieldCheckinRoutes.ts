@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { ServerFieldCheckinSession, ServerRouteContext } from './types';
 import { calculateDistanceMeters } from '../../src/utils/geofence';
 import { createRateLimiter, getClientIp } from '../../src/services/serverSecurity';
-import { safeErrorMessage } from '../../src/services/serverValidation';
+import { safeErrorMessage, validateFieldCheckinEvidence } from '../../src/services/serverValidation';
 
 export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
   const {
@@ -165,6 +165,11 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
 
       const lat = typeof body.latitude === 'number' && Number.isFinite(body.latitude) ? body.latitude : null;
       const lng = typeof body.longitude === 'number' && Number.isFinite(body.longitude) ? body.longitude : null;
+      const accuracyMeters =
+        typeof body.accuracyMeters === 'number' && Number.isFinite(body.accuracyMeters)
+          ? Math.round(body.accuracyMeters)
+          : null;
+
       if (typeof body.photoBase64 === 'string' && body.photoBase64.trim()) {
         if (!ALLOWED_PHOTO_DATA_URI.test(body.photoBase64)) {
           return res.status(400).json({
@@ -185,6 +190,18 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
         body.photoBase64.length <= MAX_PHOTO_BASE64_CHARS
           ? body.photoBase64
           : undefined;
+
+      const evidenceCheck = validateFieldCheckinEvidence({
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters,
+        photoBase64,
+        requireLocation: Boolean(activeSession?.requireLocation || activeSession?.geofence),
+        requirePhoto: Boolean(activeSession?.requirePhoto),
+      });
+      if (!evidenceCheck.ok) {
+        return res.status(400).json({ ok: false, error: evidenceCheck.error });
+      }
 
       let geofenceDistanceMeters: number | null = null;
       let geofenceName: string | undefined;
@@ -232,11 +249,18 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
       }
 
       const now = new Date();
-      // Fecha/hora local enviada por el dispositivo (o servidor como fallback)
-      const isoDate =
-        typeof body.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.isoDate)
-          ? body.isoDate
-          : now.toISOString().slice(0, 10);
+      const serverIsoDate = now.toISOString().slice(0, 10);
+      // Evitar manipulación de fecha: aceptar isoDate del dispositivo solo dentro de ±1 día respecto al servidor
+      let isoDate = serverIsoDate;
+      if (typeof body.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.isoDate)) {
+        const diffDays = Math.abs(
+          (new Date(`${body.isoDate}T12:00:00Z`).getTime() - new Date(`${serverIsoDate}T12:00:00Z`).getTime()) /
+            86_400_000
+        );
+        if (Number.isFinite(diffDays) && diffDays <= 1) {
+          isoDate = body.isoDate;
+        }
+      }
       const hora =
         typeof body.hora === 'string' && /^\d{2}:\d{2}$/.test(body.hora)
           ? body.hora
@@ -255,15 +279,14 @@ export function registerFieldCheckinRoutes(ctx: ServerRouteContext): void {
         hora,
         latitude: lat,
         longitude: lng,
-        accuracyMeters:
-          typeof body.accuracyMeters === 'number' && Number.isFinite(body.accuracyMeters)
-            ? Math.round(body.accuracyMeters)
-            : null,
+        accuracyMeters,
         puntoVenta: String(body.puntoVenta || geofenceName || 'Punto de Venta en Campo').trim(),
         geofenceName,
         geofenceDistanceMeters,
         notas: body.notas ? String(body.notas).trim() : undefined,
         photoBase64,
+        clientIp: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 180),
         source,
         injectedToPayroll: true,
       };

@@ -137,10 +137,25 @@ export function canUserSeeSalaries(user: Record<string, any> | null | undefined)
   return false;
 }
 
-export function getStateCacheTier(user: Record<string, any> | null | undefined): 'admin_rh' | 'gerente' | 'supervisor' {
+export function getStateCacheTier(user: Record<string, any> | null | undefined): string {
   if (isAdminOrRhUser(user)) return 'admin_rh';
-  if (canUserSeeSalaries(user)) return 'gerente';
-  return 'supervisor';
+  return `user:${String(user?.id || 'anon')}`;
+}
+
+function normalizeScopeKey(val: unknown): string {
+  return String(val || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+function normalizeEmpIdKey(val: unknown): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const stripped = s.replace(/^0+/, '');
+  return stripped || '0';
 }
 
 export function sanitizePortalStateForUser(
@@ -150,22 +165,18 @@ export function sanitizePortalStateForUser(
   const adminOrRh = isAdminOrRhUser(user);
   const canSeeSalaries = canUserSeeSalaries(user);
 
-  const sanitizedUsers = Array.isArray(db.users)
-    ? db.users.map((u: any) => sanitizeUserForClient(u))
-    : db.users;
-
   let sanitizedEmailConfig = db.emailConfig;
   let sanitizedConfig = db.config;
 
   if (!adminOrRh) {
     if (db.emailConfig && typeof db.emailConfig === 'object') {
-      const { smtpPass: _p, ...restEmail } = db.emailConfig;
+      const { smtpPass: _p, smtpUser: _u, ...restEmail } = db.emailConfig;
       sanitizedEmailConfig = restEmail;
     }
     if (db.config && typeof db.config === 'object') {
       const nextCfg = { ...db.config };
       if (nextCfg.emailServer && typeof nextCfg.emailServer === 'object') {
-        const { smtpPass: _p, ...restSrv } = nextCfg.emailServer;
+        const { smtpPass: _p, smtpUser: _u, ...restSrv } = nextCfg.emailServer;
         nextCfg.emailServer = restSrv;
       }
       sanitizedConfig = nextCfg;
@@ -189,38 +200,197 @@ export function sanitizePortalStateForUser(
     }
   }
 
-  let sanitizedEmpleadosDB = db.empleadosDB;
-  let sanitizedEvalRecords = db.evaluationRecords;
-
-  if (!canSeeSalaries) {
-    if (db.empleadosDB && typeof db.empleadosDB === 'object') {
-      const nextEmp: Record<string, any> = {};
-      for (const [k, emp] of Object.entries(db.empleadosDB)) {
-        if (emp && typeof emp === 'object') {
-          const { sueldoDiario: _s, ...restEmp } = emp as Record<string, any>;
-          nextEmp[k] = restEmp;
-        } else {
-          nextEmp[k] = emp;
-        }
-      }
-      sanitizedEmpleadosDB = nextEmp;
-    }
-    if (Array.isArray(db.evaluationRecords)) {
-      sanitizedEvalRecords = db.evaluationRecords.map((rec: any) => {
-        if (!rec || typeof rec !== 'object') return rec;
-        const {
-          sueldoActual: _sa,
-          sueldoNuevo: _sn,
-          incrementoPesos: _ip,
-          incrementoPorcentaje: _ipc,
-          incrementoSugeridoPorcentaje: _isp,
-          incrementoSugeridoPesos: _ispe,
-          ...restRec
-        } = rec;
-        return restRec;
-      });
-    }
+  // Admin y RH conservan vista global (con passwords/smtpPass sanitizados)
+  if (adminOrRh) {
+    const sanitizedUsers = Array.isArray(db.users)
+      ? db.users.map((u: any) => sanitizeUserForClient(u))
+      : db.users;
+    return {
+      ...db,
+      users: sanitizedUsers,
+      emailConfig: sanitizedEmailConfig,
+      config: sanitizedConfig,
+    };
   }
+
+  // --- AISLAMIENTO LFPDPPP (#10) PARA SUPERVISORES / GERENTES ---
+  const allowedLists = new Set<string>();
+  const addList = (v: unknown) => {
+    const k = normalizeScopeKey(v);
+    if (k) allowedLists.add(k);
+  };
+  addList(user?.supervisorName);
+  addList(user?.name);
+  if (Array.isArray(user?.assignedLists)) {
+    user.assignedLists.forEach(addList);
+  }
+
+  const managedDepts = new Set<string>();
+  if (Array.isArray(user?.managedDepartments)) {
+    user.managedDepartments.forEach((d: unknown) => {
+      const k = normalizeScopeKey(d);
+      if (k) managedDepts.add(k);
+    });
+  }
+
+  const matchesAllowedList = (candidate: unknown): boolean => {
+    const k = normalizeScopeKey(candidate);
+    return Boolean(k) && allowedLists.has(k);
+  };
+
+  // 1. Filtrar empleadosDB a solo personal bajo responsabilidad del supervisor/gerente
+  const allowedEmpIds = new Set<string>();
+  let sanitizedEmpleadosDB: Record<string, any> | undefined = db.empleadosDB;
+  if (db.empleadosDB && typeof db.empleadosDB === 'object') {
+    const nextEmp: Record<string, any> = {};
+    for (const [k, emp] of Object.entries(db.empleadosDB)) {
+      if (!emp || typeof emp !== 'object') continue;
+      const empObj = emp as Record<string, any>;
+      const inList = matchesAllowedList(empObj.jefe);
+      const inDept = managedDepts.size > 0 && managedDepts.has(normalizeScopeKey(empObj.departamento));
+      if (!inList && !inDept) continue;
+
+      allowedEmpIds.add(normalizeEmpIdKey(empObj.id || k));
+      if (!canSeeSalaries) {
+        const { sueldoDiario: _s, ...restEmp } = empObj;
+        nextEmp[k] = restEmp;
+      } else {
+        nextEmp[k] = empObj;
+      }
+    }
+    sanitizedEmpleadosDB = nextEmp;
+  }
+
+  const isAllowedEmpId = (id: unknown): boolean => {
+    const nk = normalizeEmpIdKey(id);
+    return Boolean(nk) && allowedEmpIds.has(nk);
+  };
+
+  // 2. Usuarios: datos completos solo de su propia cuenta; de otros usuarios solo referencia mínima sin PII
+  const selfId = String(user?.id || '');
+  const sanitizedUsers = Array.isArray(db.users)
+    ? db.users.map((u: any) => {
+        if (!u || typeof u !== 'object') return u;
+        if (String(u.id || '') === selfId) return sanitizeUserForClient(u);
+        return {
+          id: u.id,
+          name: u.name,
+          role: u.role,
+          roles: u.roles,
+          supervisorName: u.supervisorName,
+          active: u.active,
+        };
+      })
+    : db.users;
+
+  // 3. Eventos y vacaciones: solo de empleados del supervisor
+  const filterByEmpKey = (obj: unknown) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    const out: Record<string, any> = {};
+    for (const [empKey, val] of Object.entries(obj as Record<string, any>)) {
+      if (isAllowedEmpId(empKey)) {
+        out[empKey] = val;
+      }
+    }
+    return out;
+  };
+  const sanitizedEventosDB = filterByEmpKey(db.eventosDB);
+  const sanitizedVacacionesDB = filterByEmpKey(db.vacacionesDB);
+
+  // 4. Reportes y dispersiones: solo empleados del supervisor
+  const filterReportList = (list: unknown) => {
+    if (!Array.isArray(list)) return list;
+    return list.filter((r: any) => {
+      const emp = r?.empleado;
+      if (!emp) return false;
+      return isAllowedEmpId(emp.id) || matchesAllowedList(emp.jefe);
+    });
+  };
+  const sanitizedReportes = filterReportList(db.reportes);
+  const sanitizedDispersals = Array.isArray(db.dispersals)
+    ? db.dispersals
+        .filter((d: any) => {
+          if (!d || typeof d !== 'object') return false;
+          const targets = Array.isArray(d.supervisoresNotificados) ? d.supervisoresNotificados : [];
+          return targets.length === 0 || targets.some((t: unknown) => matchesAllowedList(t));
+        })
+        .map((d: any) => ({
+          ...d,
+          ...(Array.isArray(d.reportesSnapshot)
+            ? { reportesSnapshot: filterReportList(d.reportesSnapshot) }
+            : {}),
+        }))
+    : db.dispersals;
+
+  // 5. Incidencias: solo de sus empleados/listas o solicitadas por él
+  const sanitizedIncidents = Array.isArray(db.incidents)
+    ? db.incidents.filter((inc: any) => {
+        if (!inc || typeof inc !== 'object') return false;
+        return (
+          String(inc.solicitadoPorUserId || '') === selfId ||
+          isAllowedEmpId(inc.empleadoId) ||
+          matchesAllowedList(inc.supervisor) ||
+          matchesAllowedList(inc.supervisorNombre)
+        );
+      })
+    : db.incidents;
+
+  // 6. Liberaciones: solo las llaves de sus listas
+  let sanitizedReleases = db.releases;
+  if (db.releases && typeof db.releases === 'object') {
+    const nextRel: Record<string, any> = {};
+    for (const [relKey, relVal] of Object.entries(db.releases as Record<string, any>)) {
+      const supPart = relKey.includes('_') ? relKey.slice(relKey.indexOf('_') + 1) : relKey;
+      const ownerFromVal = relVal && typeof relVal === 'object'
+        ? (relVal as any).supervisorNombre || (relVal as any).supervisorName
+        : '';
+      if (matchesAllowedList(supPart) || matchesAllowedList(ownerFromVal)) {
+        nextRel[relKey] = relVal;
+      }
+    }
+    sanitizedReleases = nextRel;
+  }
+
+  // 7. Evaluaciones: solo de sus empleados/listas y sin sueldos si no tiene permiso salarial
+  const sanitizedEvalRecords = Array.isArray(db.evaluationRecords)
+    ? db.evaluationRecords
+        .filter((rec: any) => {
+          if (!rec || typeof rec !== 'object') return false;
+          return (
+            isAllowedEmpId(rec.empleadoId || rec.employeeId) ||
+            matchesAllowedList(rec.supervisorNombre) ||
+            matchesAllowedList(rec.gerenteNombre)
+          );
+        })
+        .map((rec: any) => {
+          if (canSeeSalaries) return rec;
+          const {
+            sueldoActual: _sa,
+            sueldoNuevo: _sn,
+            incrementoPesos: _ip,
+            incrementoPorcentaje: _ipc,
+            incrementoSugeridoPorcentaje: _isp,
+            incrementoSugeridoPesos: _ispe,
+            ...restRec
+          } = rec;
+          return restRec;
+        })
+    : db.evaluationRecords;
+
+  // 8. Notificaciones y checadas de campo: solo del usuario/sus listas; nunca emailLogs
+  const sanitizedNotifications = Array.isArray(db.notifications)
+    ? db.notifications.filter((n: any) => {
+        if (!n || typeof n !== 'object') return false;
+        return String(n.targetUserId || '') === selfId || matchesAllowedList(n.targetSupervisor);
+      })
+    : db.notifications;
+
+  const sanitizedFieldCheckins = Array.isArray(db.fieldCheckins)
+    ? db.fieldCheckins.filter((fc: any) => {
+        if (!fc || typeof fc !== 'object') return false;
+        return isAllowedEmpId(fc.employeeId) || matchesAllowedList(fc.supervisor);
+      })
+    : db.fieldCheckins;
 
   return {
     ...db,
@@ -228,7 +398,16 @@ export function sanitizePortalStateForUser(
     emailConfig: sanitizedEmailConfig,
     config: sanitizedConfig,
     empleadosDB: sanitizedEmpleadosDB,
+    eventosDB: sanitizedEventosDB,
+    vacacionesDB: sanitizedVacacionesDB,
+    reportes: sanitizedReportes,
+    dispersals: sanitizedDispersals,
+    incidents: sanitizedIncidents,
+    releases: sanitizedReleases,
     evaluationRecords: sanitizedEvalRecords,
+    notifications: sanitizedNotifications,
+    fieldCheckins: sanitizedFieldCheckins,
+    emailLogs: [],
   };
 }
 
