@@ -156,7 +156,7 @@ export const ContpaqiExportView: React.FC<ContpaqiExportViewProps> = ({
   }, [reports, activeCompany, selectedSupervisor]);
 
   // Construcción en tiempo real de las filas del formato solicitado y los movimientos TDD
-  const { formatRows, movements, datesInPeriod } = useMemo(() => {
+  const { formatRows, movements, datesInPeriod, unapprovedOvertimeAlerts } = useMemo(() => {
     return buildContpaqiPayrollData(baseReports, weekNumber, releases, cfg);
   }, [baseReports, weekNumber, releases, cfg]);
 
@@ -1019,6 +1019,18 @@ export const ContpaqiExportView: React.FC<ContpaqiExportViewProps> = ({
                     <label className="flex items-center gap-2 cursor-pointer text-[#E8E8EA]">
                       <input
                         type="checkbox"
+                        checked={cfg.soloHorasExtrasAutorizadas !== false}
+                        onChange={(e) =>
+                          handleUpdateConfig({ soloHorasExtrasAutorizadas: e.target.checked })
+                        }
+                        className="rounded accent-[#A9DFD8]"
+                      />
+                      <span>Solo exportar horas extra autorizadas por supervisor</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer text-[#E8E8EA]">
+                      <input
+                        type="checkbox"
                         checked={cfg.incluirFilaVaciaSeparadora}
                         onChange={(e) =>
                           handleUpdateConfig({ incluirFilaVaciaSeparadora: e.target.checked })
@@ -1028,6 +1040,26 @@ export const ContpaqiExportView: React.FC<ContpaqiExportViewProps> = ({
                       <span>Incluir fila vacía debajo del encabezado gris</span>
                     </label>
                   </div>
+
+                  {unapprovedOvertimeAlerts.length > 0 && cfg.soloHorasExtrasAutorizadas !== false && (
+                    <div className="w-full p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-200 text-[11px] flex items-center justify-between gap-3">
+                      <span>
+                        ⚠️ <strong>Alerta LFT:</strong> Hay{' '}
+                        <strong>{unapprovedOvertimeAlerts.length} registro(s)</strong> de tiempo extra laborado (
+                        {unapprovedOvertimeAlerts
+                          .reduce((acc, item) => acc + item.horasExtra, 0)
+                          .toFixed(2)}{' '}
+                        hrs) sin autorización de supervisor que no se incluirán en el layout.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateConfig({ soloHorasExtrasAutorizadas: false })}
+                        className="shrink-0 px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors"
+                      >
+                        Incluir todo el TE laborado
+                      </button>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-[#87888C]">Fecha en encabezado:</span>

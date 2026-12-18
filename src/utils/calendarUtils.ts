@@ -8,41 +8,75 @@ import { normalizarHorarioDia } from '../core/eventsHierarchy';
 export const NOMBRES_DIAS_CORTO = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 export const NOMBRES_DIAS_COMPLETO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
-// Días festivos oficiales en México (2025, 2026, 2027 y 2028)
-export const FESTIVOS_OFICIALES: Record<string, string> = {
-  // 2025
-  '2025-01-01': 'Año Nuevo',
-  '2025-02-03': 'Día de la Constitución',
-  '2025-03-17': 'Natalicio de Benito Juárez',
-  '2025-05-01': 'Día del Trabajo',
-  '2025-09-16': 'Día de la Independencia',
-  '2025-11-17': 'Revolución Mexicana',
-  '2025-12-25': 'Navidad',
-  // 2026
-  '2026-01-01': 'Año Nuevo',
-  '2026-02-02': 'Día de la Constitución',
-  '2026-03-16': 'Natalicio de Benito Juárez',
-  '2026-05-01': 'Día del Trabajo',
-  '2026-09-16': 'Día de la Independencia',
-  '2026-11-16': 'Revolución Mexicana',
-  '2026-12-25': 'Navidad',
-  // 2027
-  '2027-01-01': 'Año Nuevo',
-  '2027-02-01': 'Día de la Constitución',
-  '2027-03-15': 'Natalicio de Benito Juárez',
-  '2027-05-01': 'Día del Trabajo',
-  '2027-09-16': 'Día de la Independencia',
-  '2027-11-15': 'Revolución Mexicana',
-  '2027-12-25': 'Navidad',
-  // 2028
-  '2028-01-01': 'Año Nuevo',
-  '2028-02-07': 'Día de la Constitución',
-  '2028-03-20': 'Natalicio de Benito Juárez',
-  '2028-05-01': 'Día del Trabajo',
-  '2028-09-16': 'Día de la Independencia',
-  '2028-11-20': 'Revolución Mexicana',
-  '2028-12-25': 'Navidad',
-};
+const holidayYearCache = new Map<number, Record<string, string>>();
+
+function getNthWeekdayOfMonthISO(year: number, month1Based: number, weekday: number, nth: number): string {
+  const firstDay = new Date(year, month1Based - 1, 1, 12, 0, 0).getDay();
+  const offset = (weekday - firstDay + 7) % 7;
+  const day = 1 + offset + (nth - 1) * 7;
+  return `${year}-${String(month1Based).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Calcula los días de descanso obligatorio oficiales en México según el Art. 74 de la LFT
+ * para cualquier año (incluyendo el 1 de octubre cada 6 años por transición del Poder Ejecutivo Federal).
+ */
+export function getOfficialMexicanHolidaysForYear(year: number): Record<string, string> {
+  if (!Number.isInteger(year) || year < 1900 || year > 2200) return {};
+  const cached = holidayYearCache.get(year);
+  if (cached) return cached;
+
+  const holidays: Record<string, string> = {
+    [`${year}-01-01`]: 'Año Nuevo',
+    [getNthWeekdayOfMonthISO(year, 2, 1, 1)]: 'Día de la Constitución',
+    [getNthWeekdayOfMonthISO(year, 3, 1, 3)]: 'Natalicio de Benito Juárez',
+    [`${year}-05-01`]: 'Día del Trabajo',
+    [`${year}-09-16`]: 'Día de la Independencia',
+    [getNthWeekdayOfMonthISO(year, 11, 1, 3)]: 'Revolución Mexicana',
+    [`${year}-12-25`]: 'Navidad',
+  };
+
+  // Art. 74 fracción VII LFT (reforma 2024): 1 de octubre cada 6 años (2024, 2030, 2036...)
+  if (year >= 2024 && (year - 2024) % 6 === 0) {
+    holidays[`${year}-10-01`] = 'Transmisión del Poder Ejecutivo Federal';
+  }
+
+  holidayYearCache.set(year, holidays);
+  return holidays;
+}
+
+/**
+ * Devuelve el nombre del día festivo oficial LFT si la fecha ISO corresponde a uno; en caso contrario undefined.
+ * Funciona dinámicamente para cualquier año (sin límite en 2028).
+ */
+export function getFestivoOficial(isoDate: string | undefined | null): string | undefined {
+  if (!isoDate || typeof isoDate !== 'string') return undefined;
+  const match = /^(\d{4})-\d{2}-\d{2}$/.exec(isoDate.trim());
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  return getOfficialMexicanHolidaysForYear(year)[isoDate.trim()];
+}
+
+const seedHolidays: Record<string, string> = {};
+for (let y = 2024; y <= 2030; y++) {
+  Object.assign(seedHolidays, getOfficialMexicanHolidaysForYear(y));
+}
+
+// Días festivos oficiales en México (dinámico para cualquier año vía Proxy, compatible con FESTIVOS_OFICIALES[isoDate])
+export const FESTIVOS_OFICIALES: Record<string, string> = new Proxy(seedHolidays, {
+  get(target, prop) {
+    if (typeof prop === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prop)) {
+      return getFestivoOficial(prop);
+    }
+    return Reflect.get(target, prop);
+  },
+  has(target, prop) {
+    if (typeof prop === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prop)) {
+      return Boolean(getFestivoOficial(prop));
+    }
+    return Reflect.has(target, prop);
+  },
+});
 
 export const OPCIONES_INCIDENCIA = [
   "",

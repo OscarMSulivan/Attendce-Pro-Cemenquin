@@ -16,13 +16,14 @@ import {
   ProcessedDay,
   RawPunchItem,
   ReadingMode,
-  ScheduleConfig
+  ScheduleConfig,
+  TipoJornadaLFT
 } from '../types/attendance';
 import {
   addDaysToISO,
-  FESTIVOS_OFICIALES,
   getDateRangeISO,
   getDayOfWeekFromISO,
+  getFestivoOficial,
   NOMBRES_DIAS_CORTO,
   normalizeEmployeeId
 } from '../utils/calendarUtils';
@@ -120,13 +121,58 @@ function esChecadaDeEntradaNocturna(horaStr: string, horarioNocturno: DaySchedul
 }
 
 /**
+ * Clasifica un horario según los Arts. 60 y 61 de la Ley Federal del Trabajo (México):
+ * - Diurna (06:00–20:00): máximo 8.0 horas
+ * - Mixta (abarca horario diurno y nocturno con < 3.5 horas en periodo nocturno): máximo 7.5 horas
+ * - Nocturna (20:00–06:00, o turno con >= 3.5 horas en periodo nocturno): máximo 7.0 horas
+ */
+export function clasificarJornadaLFT(horarioProgramado: DaySchedule | null): {
+  tipo: TipoJornadaLFT;
+  maxHorasLegales: number;
+  horasNocturnas: number;
+} {
+  const norm = normalizarHorarioDia(horarioProgramado);
+  if (!norm) {
+    return { tipo: 'diurna', maxHorasLegales: 8.0, horasNocturnas: 0 };
+  }
+
+  const start = timeToMinutes(norm.entrada);
+  let end = timeToMinutes(norm.salida);
+  if (end <= start || norm.cruzaMedianoche) {
+    end += 1440;
+  }
+
+  // Ventanas nocturnas (20:00-24:00 y 00:00-06:00) sobre una línea de 48h para cubrir cruces de medianoche
+  const nightWindows: Array<[number, number]> = [
+    [0, 360],        // 00:00 - 06:00 día 1
+    [1200, 1800],    // 20:00 día 1 - 06:00 día 2
+    [2640, 2880],    // 20:00 - 24:00 día 2
+  ];
+  let nightMin = 0;
+  for (const [wStart, wEnd] of nightWindows) {
+    const overlap = Math.min(end, wEnd) - Math.max(start, wStart);
+    if (overlap > 0) nightMin += overlap;
+  }
+
+  const horasNocturnas = Number((nightMin / 60).toFixed(2));
+  if (horasNocturnas === 0) {
+    return { tipo: 'diurna', maxHorasLegales: 8.0, horasNocturnas: 0 };
+  }
+  if (horasNocturnas >= 3.5) {
+    return { tipo: 'nocturna', maxHorasLegales: 7.0, horasNocturnas };
+  }
+  return { tipo: 'mixta', maxHorasLegales: 7.5, horasNocturnas };
+}
+
+/**
  * Calcula la jornada esperada en horas a partir del horario programado,
- * soportando turnos normales y turnos que cruzan medianoche.
+ * soportando turnos normales, mixtos (7.5h LFT) y nocturnos (7h LFT) que cruzan medianoche.
  */
 export function calcularJornadaEsperadaHrs(
   horarioProgramado: DaySchedule | null,
   tiempoComidaHrs: number,
-  jornadaBase = 8.0
+  jornadaBase = 8.0,
+  aplicarTopeLegalLFT = false
 ): number {
   const norm = normalizarHorarioDia(horarioProgramado);
   if (!norm) return jornadaBase;
@@ -139,8 +185,12 @@ export function calcularJornadaEsperadaHrs(
   }
 
   const rawHoras = diffMin / 60;
-  const horas = rawHoras > 6 ? rawHoras - tiempoComidaHrs : rawHoras;
-  return Math.max(0, horas);
+  const horas = Math.max(0, rawHoras > 6 ? rawHoras - tiempoComidaHrs : rawHoras);
+  if (aplicarTopeLegalLFT) {
+    const { maxHorasLegales } = clasificarJornadaLFT(norm);
+    return Math.min(horas, maxHorasLegales);
+  }
+  return horas;
 }
 
 /**
@@ -424,6 +474,7 @@ export function calcularMetricasDia(
   advertencia: string;
   huerfana: boolean;
   rowClass: ProcessedDay['rowClass'];
+  tipoJornada?: TipoJornadaLFT;
 } {
   const rules: OvertimeRulesConfig = {
     ...DEFAULT_OVERTIME_RULES,
@@ -480,7 +531,7 @@ export function calcularMetricasDia(
     }
 
     const esDiaDescanso = normHorario === null;
-    const nombreFestivo = isoDate ? FESTIVOS_OFICIALES[isoDate] : undefined;
+    const nombreFestivo = getFestivoOficial(isoDate);
 
     if (esDiaDescanso) {
       const rawExtraMin = Math.max(0, Math.round(totalDelDia * 60));
@@ -493,7 +544,12 @@ export function calcularMetricasDia(
           ? `⏰ Día de descanso laborado: se está generando Tiempo Extra (+${hExtra.toFixed(2)} hrs)`
           : `⭐ Checada en día de descanso (${Math.round(totalDelDia * 60)} min, menor al mínimo de ${rules.minutosMinimosParaExtra} min para extra)`;
     } else {
-      const jornadaEsperada = calcularJornadaEsperadaHrs(normHorario, tiempoComida, jornadaBase);
+      const jornadaEsperada = calcularJornadaEsperadaHrs(
+        normHorario,
+        tiempoComida,
+        jornadaBase,
+        Boolean(rules.aplicarTopeJornadaLFT)
+      );
       hNormal = Math.max(0, Math.min(totalDelDia, jornadaEsperada));
       const rawExtraMin = Math.max(0, Math.round((totalDelDia - jornadaEsperada) * 60));
       hExtra = aplicarRedondeoYTopeExtra(rawExtraMin, rules);
@@ -563,7 +619,7 @@ export function calcularMetricasDia(
     }
   } else {
     // Sin ninguna de las 2 checadas
-    if (isoDate && FESTIVOS_OFICIALES[isoDate]) {
+    if (getFestivoOficial(isoDate)) {
       inc = 'Festivo';
       cls = 'row-default';
       msg = '';
@@ -597,13 +653,18 @@ export function calcularMetricasDia(
     }
   }
 
+  const tipoJornada: TipoJornadaLFT | undefined = normHorario
+    ? clasificarJornadaLFT(normHorario).tipo
+    : undefined;
+
   return {
     hNormal,
     hExtra,
     incidencia: inc,
     advertencia: msg,
     huerfana,
-    rowClass: cls
+    rowClass: cls,
+    tipoJornada,
   };
 }
 
@@ -903,7 +964,8 @@ export function generarReporteAsistencia(
         huerfana: metricas.huerfana,
         rowClass: metricas.rowClass,
         horarioProgramado,
-        registrosCrudosDia: crudosHoy
+        registrosCrudosDia: crudosHoy,
+        tipoJornada: metricas.tipoJornada,
       });
     });
 

@@ -7,18 +7,22 @@ import ExcelJS from 'exceljs';
 import saveAs from 'file-saver';
 import { EmployeeReport, ProcessedDay } from '../types/attendance';
 import { PayrollRelease } from '../types/portal';
+import { getDayOfWeekFromISO, getFestivoOficial } from '../utils/calendarUtils';
 
 export type IncidenceRuleId =
   | 'FALTA'
   | 'RETARDO'
   | 'HORAS_EXTRAS_DOBLES'
   | 'HORAS_EXTRAS_TRIPLES'
+  | 'PRIMA_DOMINICAL'
+  | 'DESCANSO_LABORADO'
+  | 'FESTIVO_LABORADO'
   | string;
 
 export interface ContpaqiIncidenceRule {
   id: IncidenceRuleId;
   etiquetaSistema: string;     // Nombre amigable en el configurador
-  clave: string;               // Clave CONTPAQi (ej. "FINJ", "RET", "1HE", "2HE")
+  clave: string;               // Clave CONTPAQi (ej. "FINJ", "RET", "1HE", "2HE", "PDOM", "DLAB", "FLAB")
   prefijoCantidad: boolean;    // Si true, antepone el número al código en las celdas de fecha (ej. "1FINJ", "21HE")
   nombreColA: string;          // Columna A ("NOMBRE"): ej. "PAGO 0", "DESCUENTO RETARDO", "TIEMPO EXTRA"
   observacionesModo: 'SUPERVISOR' | 'FIJO';
@@ -37,6 +41,8 @@ export interface ContpaqiConfig {
   incluirFilaVaciaSeparadora: boolean;
   separarExtrasDoblesTriplesLFT: boolean;
   soloSupervisoresLiberados: boolean;
+  /** Si es true (default), solo exporta horas extra autorizadas por el supervisor; si es false, exporta todo el tiempo extra laborado (LFT). */
+  soloHorasExtrasAutorizadas?: boolean;
   // Configuración de cálculo de descuento por retardo
   modoDescuentoRetardo: 'POR_MINUTO' | 'POR_EVENTO' | 'SOLO_TIEMPO';
   costoPorMinutoRetardo: number;       // Ej. $2.50 por minuto de retardo (o 0 si solo se reportan minutos/horas)
@@ -44,12 +50,23 @@ export interface ContpaqiConfig {
   reglasIncidencias: ContpaqiIncidenceRule[];
 }
 
+export interface UnapprovedOvertimeAlert {
+  codigoEmpleado: string;
+  nombreEmpleado: string;
+  supervisor: string;
+  fechaISO: string;
+  horasExtra: number;
+}
+
 /**
- * Catálogo simplificado con únicamente las 4 incidencias esenciales solicitadas por Nóminas:
+ * Catálogo de incidencias esenciales y prestaciones LFT para CONTPAQi:
  * 1. FINJ — Falta Injustificada
  * 2. RETARDO — Retardo (con cálculo automático de tiempo/monto a descontar)
  * 3. HORAS_EXTRAS_DOBLES — Horas Extras Dobles (≤ 9h LFT)
  * 4. HORAS_EXTRAS_TRIPLES — Horas Extras Triples (> 9h LFT)
+ * 5. PRIMA_DOMINICAL — Prima Dominical (Art. 71 LFT)
+ * 6. DESCANSO_LABORADO — Día de Descanso Laborado (Art. 73 LFT)
+ * 7. FESTIVO_LABORADO — Día Festivo Oficial Laborado (Art. 75 LFT)
  * Nota: Cuando la celda está vacía ("") = Asistencia normal.
  */
 export const DEFAULT_INCIDENCE_RULES: ContpaqiIncidenceRule[] = [
@@ -101,6 +118,42 @@ export const DEFAULT_INCIDENCE_RULES: ContpaqiIncidenceRule[] = [
     montoColF: 0,
     activa: true,
   },
+  {
+    id: 'PRIMA_DOMINICAL',
+    etiquetaSistema: 'Prima Dominical (Art. 71 LFT)',
+    clave: 'PDOM',
+    prefijoCantidad: true,
+    nombreColA: 'PRIMA DOMINICAL',
+    observacionesModo: 'SUPERVISOR',
+    observacionesFijo: '',
+    conceptoColC: 'PRIMA DOMINICAL (ART. 71 LFT)',
+    montoColF: 0,
+    activa: true,
+  },
+  {
+    id: 'DESCANSO_LABORADO',
+    etiquetaSistema: 'Descanso Laborado (Art. 73 LFT)',
+    clave: 'DLAB',
+    prefijoCantidad: true,
+    nombreColA: 'DESCANSO LABORADO',
+    observacionesModo: 'SUPERVISOR',
+    observacionesFijo: '',
+    conceptoColC: 'DESCANSO LABORADO (ART. 73 LFT)',
+    montoColF: 0,
+    activa: true,
+  },
+  {
+    id: 'FESTIVO_LABORADO',
+    etiquetaSistema: 'Festivo Oficial Laborado (Art. 75 LFT)',
+    clave: 'FLAB',
+    prefijoCantidad: true,
+    nombreColA: 'FESTIVO LABORADO',
+    observacionesModo: 'SUPERVISOR',
+    observacionesFijo: '',
+    conceptoColC: 'FESTIVO LABORADO (ART. 75 LFT)',
+    montoColF: 0,
+    activa: true,
+  },
 ];
 
 export const DEFAULT_CONTPAQI_CONFIG: ContpaqiConfig = {
@@ -110,6 +163,7 @@ export const DEFAULT_CONTPAQI_CONFIG: ContpaqiConfig = {
   incluirFilaVaciaSeparadora: true,
   separarExtrasDoblesTriplesLFT: true,
   soloSupervisoresLiberados: false,
+  soloHorasExtrasAutorizadas: true,
   modoDescuentoRetardo: 'POR_MINUTO',
   costoPorMinutoRetardo: 2.5,
   incluirMinutosEnCeldaRetardo: true,
@@ -343,9 +397,11 @@ export function buildContpaqiPayrollData(
   formatRows: ContpaqiFormatRow[];
   movements: ContpaqiMovementRow[];
   datesInPeriod: { isoDate: string; dayName: string; headerLabel: string }[];
+  unapprovedOvertimeAlerts: UnapprovedOvertimeAlert[];
 } {
   const formatRows: ContpaqiFormatRow[] = [];
   const movements: ContpaqiMovementRow[] = [];
+  const unapprovedOvertimeAlerts: UnapprovedOvertimeAlert[] = [];
 
   const rulesMap = new Map<string, ContpaqiIncidenceRule>();
   cfg.reglasIncidencias.forEach(r => rulesMap.set(r.id, r));
@@ -507,43 +563,90 @@ export function buildContpaqiPayrollData(
         );
       });
 
-      // 2. Evaluar Horas Extras Autorizadas (LFT Art. 66/68: máx 3h/día, máx 3 días/semana, máx 9h/semana Dobles; resto Triples)
-      if (d.hExtra > 0 && d.horasExtrasAutorizadas === true) {
+      // 1b. Prestaciones LFT por día laborado (Arts. 71, 73 y 75 LFT)
+      const incUpper = (d.incidencia || '').trim().toUpperCase();
+      const laboroEfectivamente =
+        (d.hNormal > 0 || d.hExtra > 0) &&
+        !incUpper.includes('FALTA') &&
+        !incUpper.includes('VACACIONES') &&
+        !incUpper.includes('INCAPACIDAD');
+
+      if (laboroEfectivamente) {
+        const dayOfWeek = typeof d.dayOfWeek === 'number' ? d.dayOfWeek : getDayOfWeekFromISO(d.isoDate);
+        const esFestivoOficial = Boolean(getFestivoOficial(d.isoDate));
+        const esDescansoProgramado = d.horarioProgramado === null;
+
+        if (dayOfWeek === 0) {
+          const rPrimaDom = rulesMap.get('PRIMA_DOMINICAL');
+          if (rPrimaDom) {
+            registerRuleOccurrence(rep, d, rPrimaDom, 1, 'DÍAS', estatusLiberacion);
+          }
+        }
+        if (esFestivoOficial) {
+          const rFestivo = rulesMap.get('FESTIVO_LABORADO');
+          if (rFestivo) {
+            registerRuleOccurrence(rep, d, rFestivo, 1, 'DÍAS', estatusLiberacion);
+          }
+        } else if (esDescansoProgramado) {
+          const rDescanso = rulesMap.get('DESCANSO_LABORADO');
+          if (rDescanso) {
+            registerRuleOccurrence(rep, d, rDescanso, 1, 'DÍAS', estatusLiberacion);
+          }
+        }
+      }
+
+      // 2. Evaluar Horas Extras (LFT Art. 66/68: máx 3h/día, máx 3 días/semana, máx 9h/semana Dobles; resto Triples)
+      if (d.hExtra > 0) {
         const extraDia = Number(d.hExtra.toFixed(2));
-        const rDobles = rulesMap.get('HORAS_EXTRAS_DOBLES');
-        const rTriples = rulesMap.get('HORAS_EXTRAS_TRIPLES');
+        if (d.horasExtrasAutorizadas !== true) {
+          unapprovedOvertimeAlerts.push({
+            codigoEmpleado: String(rep.empleado.id).trim().padStart(5, '0'),
+            nombreEmpleado: (rep.empleado.nombre || '').trim().toUpperCase(),
+            supervisor: supName,
+            fechaISO: d.isoDate,
+            horasExtra: extraDia,
+          });
+        }
 
-        if (cfg.separarExtrasDoblesTriplesLFT) {
-          let hrsDoblesDia = 0;
-          let hrsTriplesDia = 0;
+        const debeExportarExtra =
+          cfg.soloHorasExtrasAutorizadas === false || d.horasExtrasAutorizadas === true;
 
-          const cupoSemanalRestante = Math.max(0, Number((9 - horasDoblesAcumuladasSemana).toFixed(2)));
-          if (diasConExtrasDobles < 3 && cupoSemanalRestante > 0) {
-            hrsDoblesDia = Number(Math.min(extraDia, 3, cupoSemanalRestante).toFixed(2));
-            hrsTriplesDia = Number(Math.max(0, extraDia - hrsDoblesDia).toFixed(2));
-            if (hrsDoblesDia > 0) {
-              horasDoblesAcumuladasSemana = Number((horasDoblesAcumuladasSemana + hrsDoblesDia).toFixed(2));
-              diasConExtrasDobles++;
+        if (debeExportarExtra) {
+          const rDobles = rulesMap.get('HORAS_EXTRAS_DOBLES');
+          const rTriples = rulesMap.get('HORAS_EXTRAS_TRIPLES');
+
+          if (cfg.separarExtrasDoblesTriplesLFT) {
+            let hrsDoblesDia = 0;
+            let hrsTriplesDia = 0;
+
+            const cupoSemanalRestante = Math.max(0, Number((9 - horasDoblesAcumuladasSemana).toFixed(2)));
+            if (diasConExtrasDobles < 3 && cupoSemanalRestante > 0) {
+              hrsDoblesDia = Number(Math.min(extraDia, 3, cupoSemanalRestante).toFixed(2));
+              hrsTriplesDia = Number(Math.max(0, extraDia - hrsDoblesDia).toFixed(2));
+              if (hrsDoblesDia > 0) {
+                horasDoblesAcumuladasSemana = Number((horasDoblesAcumuladasSemana + hrsDoblesDia).toFixed(2));
+                diasConExtrasDobles++;
+              }
+            } else {
+              hrsTriplesDia = extraDia;
             }
-          } else {
-            hrsTriplesDia = extraDia;
-          }
 
-          if (hrsDoblesDia > 0 && rDobles) {
-            registerRuleOccurrence(rep, d, rDobles, hrsDoblesDia, 'HORAS', estatusLiberacion);
+            if (hrsDoblesDia > 0 && rDobles) {
+              registerRuleOccurrence(rep, d, rDobles, hrsDoblesDia, 'HORAS', estatusLiberacion);
+            }
+            if (hrsTriplesDia > 0 && rTriples) {
+              registerRuleOccurrence(rep, d, rTriples, hrsTriplesDia, 'HORAS', estatusLiberacion);
+            }
+          } else if (rDobles) {
+            registerRuleOccurrence(
+              rep,
+              d,
+              rDobles,
+              extraDia,
+              'HORAS',
+              estatusLiberacion
+            );
           }
-          if (hrsTriplesDia > 0 && rTriples) {
-            registerRuleOccurrence(rep, d, rTriples, hrsTriplesDia, 'HORAS', estatusLiberacion);
-          }
-        } else if (rDobles) {
-          registerRuleOccurrence(
-            rep,
-            d,
-            rDobles,
-            extraDia,
-            'HORAS',
-            estatusLiberacion
-          );
         }
       }
     });
@@ -561,7 +664,7 @@ export function buildContpaqiPayrollData(
 
   formatRows.push(...sortedFormatRows);
 
-  return { formatRows, movements, datesInPeriod };
+  return { formatRows, movements, datesInPeriod, unapprovedOvertimeAlerts };
 }
 
 export async function exportContpaqiExcel(

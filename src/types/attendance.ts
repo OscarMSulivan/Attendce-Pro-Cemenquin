@@ -119,6 +119,8 @@ export type SupervisorModificationType =
   | 'falta_confirmada'
   | 'ajuste_hora';
 
+export type TipoJornadaLFT = 'diurna' | 'mixta' | 'nocturna';
+
 export interface ProcessedDay {
   isoDate: string;
   dayName: string;
@@ -135,6 +137,8 @@ export interface ProcessedDay {
   rowClass: 'row-success' | 'row-warning' | 'row-danger' | 'row-default';
   horarioProgramado: DaySchedule | null;
   registrosCrudosDia: RawPunchItem[];
+  /** Clasificación LFT Arts. 60-61 (diurna 8h, mixta 7.5h, nocturna 7h) */
+  tipoJornada?: TipoJornadaLFT;
   // Autorización de Horas Extras por el Supervisor (para envío a RH y CONTPAQi)
   horasExtrasAutorizadas?: boolean;
   // Campos de trazabilidad cuando el supervisor trabaja la lista en el sistema
@@ -191,6 +195,8 @@ export interface OvertimeRulesConfig {
   redondeoExtra: OvertimeRoundingMode;
   /** Límite máximo de horas extras por día (0 = sin límite) */
   topeMaximoExtraDiarioHrs: number;
+  /** Si es true, topa la jornada normal diaria al máximo legal LFT Art. 61 (8h diurna, 7.5h mixta, 7h nocturna) */
+  aplicarTopeJornadaLFT?: boolean;
 }
 
 export const DEFAULT_OVERTIME_RULES: OvertimeRulesConfig = {
@@ -201,6 +207,19 @@ export const DEFAULT_OVERTIME_RULES: OvertimeRulesConfig = {
   modoCalculoExtra: 'desde_minuto_uno',
   redondeoExtra: 'exacto',
   topeMaximoExtraDiarioHrs: 0,
+  aplicarTopeJornadaLFT: false,
+};
+
+/** Preset estricto conforme a la LFT (cuenta desde el minuto 1, sin redondeo a la baja y con tope legal 8h/7.5h/7h) */
+export const LFT_STRICT_OVERTIME_RULES: OvertimeRulesConfig = {
+  minutosMinimosParaExtra: 1,
+  ignorarEntradaAnticipada: false,
+  permitirExtraAntesEntradaConUmbral: false,
+  minutosMinimosAntesEntrada: 0,
+  modoCalculoExtra: 'desde_minuto_uno',
+  redondeoExtra: 'exacto',
+  topeMaximoExtraDiarioHrs: 0,
+  aplicarTopeJornadaLFT: true,
 };
 
 export interface AppConfig {
