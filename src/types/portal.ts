@@ -395,6 +395,91 @@ export type IncidentType =
   | 'Checado sin Gafete'
   | 'Otro';
 
+export type CompanyFormatKey = 'Tiempo Extra' | IncidentType;
+
+export interface CompanyFormatTemplateMeta {
+  key: CompanyFormatKey;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export const COMPANY_FORMAT_CATALOG: Array<{
+  key: CompanyFormatKey;
+  label: string;
+  description: string;
+  category: 'asistencia' | 'permisos' | 'ausencias';
+}> = [
+  {
+    key: 'Tiempo Extra',
+    label: 'Autorización de Tiempo Extra (TE)',
+    description: 'Formato oficial para solicitar y autorizar horas extra del personal.',
+    category: 'asistencia',
+  },
+  {
+    key: 'Checado sin Gafete',
+    label: 'Checado sin Gafete / Omisión de Checada',
+    description: 'Justificante cuando un colaborador olvida su gafete o falta registro biométrico.',
+    category: 'asistencia',
+  },
+  {
+    key: 'Cambio de horario',
+    label: 'Cambio de Horario / Turno',
+    description: 'Solicitud de ajuste temporal o permanente de turno laboral.',
+    category: 'asistencia',
+  },
+  {
+    key: 'Permiso con goce',
+    label: 'Permiso con Goce de Sueldo',
+    description: 'Formato de permiso autorizado con goce salarial.',
+    category: 'permisos',
+  },
+  {
+    key: 'Permiso sin goce',
+    label: 'Permiso sin Goce de Sueldo',
+    description: 'Formato de permiso personal sin goce salarial.',
+    category: 'permisos',
+  },
+  {
+    key: 'Permiso de viaje',
+    label: 'Permiso de Viaje / Comisión',
+    description: 'Respaldo de comisión laboral o viaje de trabajo fuera de planta.',
+    category: 'permisos',
+  },
+  {
+    key: 'Home Office',
+    label: 'Trabajo Remoto (Home Office)',
+    description: 'Autorización para laborar en modalidad remota.',
+    category: 'permisos',
+  },
+  {
+    key: 'Vacaciones',
+    label: 'Solicitud de Vacaciones',
+    description: 'Formato oficial para programar y autorizar periodo vacacional.',
+    category: 'ausencias',
+  },
+  {
+    key: 'Pase Médico',
+    label: 'Pase Médico / Consulta',
+    description: 'Autorización de salida o consulta médica durante la jornada.',
+    category: 'ausencias',
+  },
+  {
+    key: 'Incapacidad',
+    label: 'Entrega de Incapacidad (IMSS)',
+    description: 'Carátula o formato interno de recepción de incapacidad médica.',
+    category: 'ausencias',
+  },
+  {
+    key: 'Otro',
+    label: 'Otro / Justificación Especial',
+    description: 'Formato comodín (ej. paternidad, matrimonio, defunción, etc.).',
+    category: 'permisos',
+  },
+];
+
 /**
  * Regla de negocio oficial para obligatoriedad de formato adjunto:
  * - OBLIGATORIO subir formato firmado:

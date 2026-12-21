@@ -190,6 +190,7 @@ interface ServerPortalDatabase {
   asignaciones?: Record<string, string>;
   config?: Record<string, unknown>;
   emailConfig?: ServerEmailConfig;
+  companyFormatTemplates?: Record<string, any>;
   otpTrustDays?: number;
   livePresence?: Record<string, any>;
   liveActivityFeed?: any[];
@@ -1491,6 +1492,7 @@ async function startServer() {
       '/api/biometric/push',
       '/api/biometric/upload-attlog',
       '/api/field-checkin/submit',
+      '/api/company-formats',
     ],
     bulkJsonParser
   );
@@ -2043,6 +2045,169 @@ async function startServer() {
       res.json({ ok: true, updatedAt: updated.updatedAt });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error interno del servidor.') });
+    }
+  });
+
+  // ============================================================================
+  // BIBLIOTECA DE FORMATOS OFICIALES DE LA EMPRESA POR TIPO DE INCIDENCIA
+  // ============================================================================
+  const ALLOWED_COMPANY_FORMAT_KEYS = new Set([
+    'Tiempo Extra',
+    'Vacaciones',
+    'Permiso con goce',
+    'Permiso sin goce',
+    'Cambio de horario',
+    'Permiso de viaje',
+    'Home Office',
+    'Pase Médico',
+    'Incapacidad',
+    'Checado sin Gafete',
+    'Otro',
+  ]);
+  const ALLOWED_TEMPLATE_EXTENSIONS = /\.(pdf|docx|doc|xlsx|xls|png|jpg|jpeg|webp)$/i;
+  const MAX_TEMPLATE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+  app.get('/api/company-formats', requireAuth, (_req, res) => {
+    const db = readDatabase();
+    const rawMap =
+      db.companyFormatTemplates && typeof db.companyFormatTemplates === 'object'
+        ? (db.companyFormatTemplates as Record<string, any>)
+        : {};
+    const formats: Record<string, any> = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (!v || typeof v !== 'object') continue;
+      formats[k] = {
+        key: k,
+        fileName: String(v.fileName || ''),
+        mimeType: String(v.mimeType || 'application/octet-stream'),
+        sizeBytes: Number(v.sizeBytes || 0),
+        uploadedAt: String(v.uploadedAt || ''),
+        uploadedBy: String(v.uploadedBy || ''),
+      };
+    }
+    return res.json({ ok: true, formats });
+  });
+
+  app.get('/api/company-formats/:key/download', requireAuth, (req, res) => {
+    const key = String(req.params.key || '').trim();
+    const db = readDatabase();
+    const rawMap =
+      db.companyFormatTemplates && typeof db.companyFormatTemplates === 'object'
+        ? (db.companyFormatTemplates as Record<string, any>)
+        : {};
+    const tpl = rawMap[key];
+    if (!tpl || typeof tpl.dataBase64 !== 'string') {
+      return res.status(404).json({ ok: false, error: 'No hay un formato personalizado cargado para este concepto.' });
+    }
+    const base64Part = tpl.dataBase64.includes(',') ? tpl.dataBase64.split(',')[1] : tpl.dataBase64;
+    const buf = Buffer.from(base64Part, 'base64');
+    const safeFileName = String(tpl.fileName || `formato_${key}.pdf`).replace(/[\r\n"\\]/g, '_');
+    res.setHeader('Content-Type', String(tpl.mimeType || 'application/octet-stream'));
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(buf);
+  });
+
+  app.post('/api/company-formats/:key', requireAdminOrRh, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const key = String(req.params.key || '').trim();
+      if (!ALLOWED_COMPANY_FORMAT_KEYS.has(key)) {
+        return res.status(400).json({ ok: false, error: 'Tipo de formato de incidencia no válido.' });
+      }
+      const { fileName, mimeType, dataBase64 } = req.body || {};
+      const cleanName = String(fileName || '').trim().slice(0, 180);
+      if (!cleanName || !ALLOWED_TEMPLATE_EXTENSIONS.test(cleanName)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Formato de archivo no permitido. Sube únicamente PDF, Word (.docx/.doc), Excel (.xlsx/.xls) o imagen (PNG/JPG/WebP).',
+        });
+      }
+      const rawData = String(dataBase64 || '').trim();
+      if (!rawData) {
+        return res.status(400).json({ ok: false, error: 'Archivo vacío.' });
+      }
+      const base64Part = rawData.includes(',') ? rawData.split(',')[1] : rawData;
+      const buf = Buffer.from(base64Part, 'base64');
+      if (buf.length === 0 || buf.length > MAX_TEMPLATE_BYTES) {
+        return res.status(400).json({
+          ok: false,
+          error: 'El archivo excede el tamaño máximo permitido (5 MB).',
+        });
+      }
+
+      const db = readDatabase();
+      const prevMap =
+        db.companyFormatTemplates && typeof db.companyFormatTemplates === 'object'
+          ? { ...(db.companyFormatTemplates as Record<string, any>) }
+          : {};
+      const nowIso = new Date().toISOString();
+      const entry = {
+        key,
+        fileName: cleanName,
+        mimeType: String(mimeType || 'application/octet-stream').slice(0, 120),
+        sizeBytes: buf.length,
+        dataBase64: rawData,
+        uploadedAt: nowIso,
+        uploadedBy: String(authUser?.name || authUser?.username || 'RH'),
+      };
+      prevMap[key] = entry;
+      writeDatabase({ companyFormatTemplates: prevMap });
+
+      recordAudit({
+        category: 'system',
+        action: 'company_format_uploaded',
+        actorId: String(authUser?.id || ''),
+        actorName: String(authUser?.name || authUser?.username || ''),
+        actorRole: String(authUser?.role || ''),
+        ip: getClientIp(req),
+        summary: `Subió formato oficial de empresa para "${key}": ${cleanName} (${(buf.length / 1024).toFixed(1)} KB)`,
+      });
+
+      return res.json({
+        ok: true,
+        format: {
+          key: entry.key,
+          fileName: entry.fileName,
+          mimeType: entry.mimeType,
+          sizeBytes: entry.sizeBytes,
+          uploadedAt: entry.uploadedAt,
+          uploadedBy: entry.uploadedBy,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error guardando formato oficial.') });
+    }
+  });
+
+  app.delete('/api/company-formats/:key', requireAdminOrRh, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const key = String(req.params.key || '').trim();
+      const db = readDatabase();
+      const prevMap =
+        db.companyFormatTemplates && typeof db.companyFormatTemplates === 'object'
+          ? { ...(db.companyFormatTemplates as Record<string, any>) }
+          : {};
+      if (!prevMap[key]) {
+        return res.status(404).json({ ok: false, error: 'No existe formato personalizado para ese concepto.' });
+      }
+      const deletedName = String(prevMap[key]?.fileName || '');
+      delete prevMap[key];
+      writeDatabase({ companyFormatTemplates: prevMap });
+
+      recordAudit({
+        category: 'system',
+        action: 'company_format_deleted',
+        actorId: String(authUser?.id || ''),
+        actorName: String(authUser?.name || authUser?.username || ''),
+        actorRole: String(authUser?.role || ''),
+        ip: getClientIp(req),
+        summary: `Eliminó formato oficial de empresa para "${key}" (${deletedName})`,
+      });
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Error eliminando formato oficial.') });
     }
   });
 

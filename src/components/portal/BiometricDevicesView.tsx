@@ -50,13 +50,15 @@ interface BiometricDevicesViewProps {
 }
 
 interface DeviceDownloadProgress {
-  status: 'connecting' | 'waiting_adms' | 'done' | 'error';
+  status: 'connecting' | 'waiting_adms' | 'done' | 'timeout' | 'error';
   percent: number;
   stageLabel: string;
   detail?: string;
   baselinePunches: number;
   baselineSyncAt?: string;
   finishedAt?: string;
+  elapsedSec?: number;
+  maxWaitSec?: number;
 }
 
 function isDeviceRecentlyOnline(dev: BiometricDevice): boolean {
@@ -440,36 +442,40 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
             data.message || `${dev.name}: orden de descarga enviada. Esperando respuesta del reloj...`,
             'info'
           );
+          const maxWaitSec = 60;
           setDownloadProgressByDevice((prev) => ({
             ...prev,
             [dev.id]: {
               status: 'waiting_adms',
-              percent: 40,
-              stageLabel: 'Esperando que el reloj envíe sus checadas (ADMS)...',
-              detail: 'Consultando avances automáticamente cada 4 segundos.',
+              percent: 32,
+              stageLabel: 'Esperando respuesta del checador...',
+              detail: 'Orden enviada · escuchando señal del reloj en vivo.',
               baselinePunches,
               baselineSyncAt,
+              elapsedSec: 0,
+              maxWaitSec,
             },
           }));
 
-          let polls = 0;
-          const maxPolls = 12; // ~48s de seguimiento automático
+          let elapsed = 0;
           const pollTimer = window.setInterval(async () => {
-            polls += 1;
+            elapsed += 1;
             setDownloadProgressByDevice((prev) => {
               const cur = prev[dev.id];
               if (!cur || cur.status !== 'waiting_adms') return prev;
-              if (polls >= maxPolls) {
+              if (elapsed >= maxWaitSec) {
                 clearDeviceSyncTimer(dev.id);
                 return {
                   ...prev,
                   [dev.id]: {
                     ...cur,
-                    status: 'done',
+                    status: 'timeout',
                     percent: 100,
-                    stageLabel: 'Orden ADMS enviada',
+                    elapsedSec: maxWaitSec,
+                    maxWaitSec,
+                    stageLabel: 'El checador no respondió a tiempo',
                     detail:
-                      'El reloj aún puede estar esperando su siguiente ciclo de conexión (Delay). Si no llegaron nuevas checadas, revisa en 1-2 min.',
+                      'Sin respuesta del reloj en 60s. Verifica que tenga red/internet o su Delay configurado, o intenta nuevamente.',
                     finishedAt: new Date().toLocaleTimeString('es-MX', {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -482,12 +488,16 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
                 ...prev,
                 [dev.id]: {
                   ...cur,
-                  percent: Math.min(92, 40 + Math.round((polls / maxPolls) * 52)),
+                  elapsedSec: elapsed,
+                  maxWaitSec,
+                  percent: Math.min(92, 32 + Math.round((elapsed / maxWaitSec) * 60)),
                 },
               };
             });
-            await fetchStatus(true);
-          }, 4000);
+            if (elapsed % 4 === 0 && elapsed < maxWaitSec) {
+              await fetchStatus(true);
+            }
+          }, 1000);
           syncTimersRef.current.set(dev.id, pollTimer);
         } else {
           const readCount = Number(data.readCount ?? 0);
@@ -1114,31 +1124,38 @@ location /iclock/ {
                       if (!prog) return null;
                       const isActive = prog.status === 'connecting' || prog.status === 'waiting_adms';
                       const isDone = prog.status === 'done';
-                      const isErr = prog.status === 'error';
+                      const isFailed = prog.status === 'error' || prog.status === 'timeout';
                       return (
                         <div
-                          className={`px-3 py-2 rounded-lg border text-[11px] space-y-1.5 transition-all ${
-                            isErr
-                              ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                          className={`px-3 py-2.5 rounded-lg border text-[11px] space-y-2 transition-all ${
+                            isFailed
+                              ? 'bg-rose-500/10 border-rose-500/40 text-rose-200 animate-cemenq-shake'
                               : isDone
                               ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
                               : 'bg-sky-500/10 border-sky-500/35 text-sky-200'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold flex items-center gap-2 min-w-0">
                               {isActive ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+                                <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-60" />
+                                  <Wifi className="relative w-3.5 h-3.5 text-sky-300" />
+                                </span>
                               ) : isDone ? (
                                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              ) : prog.status === 'timeout' ? (
+                                <WifiOff className="w-3.5 h-3.5 text-rose-400 animate-pulse shrink-0" />
                               ) : (
-                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 animate-pulse shrink-0" />
                               )}
                               <span className="truncate">{prog.stageLabel}</span>
                             </span>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="font-mono text-[10px] font-bold opacity-90">
-                                {prog.percent}%
+                                {prog.status === 'waiting_adms' && prog.maxWaitSec
+                                  ? `${prog.elapsedSec ?? 0}s / ${prog.maxWaitSec}s`
+                                  : `${prog.percent}%`}
                               </span>
                               {!isActive && (
                                 <button
@@ -1159,24 +1176,38 @@ location /iclock/ {
                             </div>
                           </div>
 
-                          <div className="w-full h-1.5 rounded-full bg-black/40 overflow-hidden">
+                          <div className="relative w-full h-1.5 rounded-full bg-black/40 overflow-hidden">
                             <div
                               className={`h-full rounded-full transition-all duration-500 ${
-                                isErr
+                                isFailed
                                   ? 'bg-rose-400'
                                   : isDone
                                   ? 'bg-emerald-400'
-                                  : 'bg-gradient-to-r from-sky-400 via-[#A9DFD8] to-emerald-400 animate-pulse'
+                                  : 'bg-gradient-to-r from-sky-400 via-[#A9DFD8] to-emerald-400'
                               }`}
                               style={{ width: `${prog.percent}%` }}
                             />
+                            {isActive && (
+                              <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 rounded-full bg-white/45 blur-[1px] animate-cemenq-slide" />
+                            )}
                           </div>
 
-                          {prog.detail && (
-                            <div className="text-[10px] opacity-85 flex items-center justify-between gap-2">
+                          {(prog.detail || isFailed) && (
+                            <div className="text-[10px] opacity-90 flex items-center justify-between gap-2">
                               <span className="line-clamp-2">{prog.detail}</span>
-                              {prog.finishedAt && (
-                                <span className="font-mono shrink-0 opacity-75">{prog.finishedAt}</span>
+                              {isFailed ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSyncTcpNow(dev)}
+                                  className="shrink-0 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <RefreshCw className="w-2.5 h-2.5" />
+                                  Reintentar
+                                </button>
+                              ) : (
+                                prog.finishedAt && (
+                                  <span className="font-mono shrink-0 opacity-75">{prog.finishedAt}</span>
+                                )
                               )}
                             </div>
                           )}

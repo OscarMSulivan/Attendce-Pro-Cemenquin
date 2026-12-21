@@ -14,9 +14,11 @@ import {
   Paperclip,
   Download,
   Search,
-  FileText
+  FileText,
+  FolderOpen,
 } from 'lucide-react';
 import { IncidentRequest, IncidentStatus, PortalUser } from '../../types/portal';
+import { CompanyFormatsPanel } from './CompanyFormatsPanel';
 import saveAs from 'file-saver';
 
 interface IncidentsManagementViewProps {
@@ -37,6 +39,7 @@ export const IncidentsManagementView: React.FC<IncidentsManagementViewProps> = (
   onOpenAssignSchedules,
 }) => {
   const isRHOrAdmin = currentUser.role === 'rh' || currentUser.role === 'admin';
+  const [activeSubTab, setActiveSubTab] = useState<'solicitudes' | 'formatos'>('solicitudes');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -108,6 +111,38 @@ export const IncidentsManagementView: React.FC<IncidentsManagementViewProps> = (
 
   return (
     <div className="space-y-6 animate-fade-up">
+      {/* Navegación interna: Bandeja de Solicitudes vs Biblioteca de Formatos de la Empresa */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('solicitudes')}
+          className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 cursor-pointer border ${
+            activeSubTab === 'solicitudes'
+              ? 'bg-[#A9DFD8] text-[#171821] border-transparent shadow-sm'
+              : 'bg-[#21222D] text-slate-300 border-white/[0.06] hover:bg-white/10'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Bandeja de Solicitudes</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('formatos')}
+          className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 cursor-pointer border ${
+            activeSubTab === 'formatos'
+              ? 'bg-[#A9DFD8] text-[#171821] border-transparent shadow-sm'
+              : 'bg-[#21222D] text-slate-300 border-white/[0.06] hover:bg-white/10'
+          }`}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span>Formatos de la Empresa</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'formatos' ? (
+        <CompanyFormatsPanel canManage={isRHOrAdmin} />
+      ) : (
+        <>
       {/* Alerta Destacada para RH cuando un Supervisor solicitó un Cambio de Horario */}
       {isRHOrAdmin && pendingScheduleChangeRequests.length > 0 && (
         <div className="rounded-2xl p-4 sm:p-5 bg-sky-950/40 border border-sky-500/40 shadow-lg space-y-3">
@@ -464,6 +499,8 @@ export const IncidentsManagementView: React.FC<IncidentsManagementViewProps> = (
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
     </div>
   );

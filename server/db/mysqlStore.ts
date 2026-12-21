@@ -25,6 +25,7 @@ const PORTAL_KV_KEYS = [
   'emailConfig',
   'otpTrustDays',
   'departmentsCatalog',
+  'companyFormatTemplates',
   'deletedEmployeeIds',
   'updatedAt',
 ] as const;

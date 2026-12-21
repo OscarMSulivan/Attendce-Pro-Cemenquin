@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { 
   Palmtree, 
   UserCheck, 
@@ -16,12 +16,14 @@ import {
   FileSignature
 } from 'lucide-react';
 import {
+  CompanyFormatTemplateMeta,
   IncidentRequest,
   IncidentType,
   PortalUser,
   doesIncidentRequireMandatoryFile,
   doesIncidentSkipRHValidation,
 } from '../../types/portal';
+import { CompanyFormatsService } from '../../services/companyFormatsService';
 import { EmpleadoProcesado } from '../../types/attendance';
 
 interface NewIncidentModalProps {
@@ -161,8 +163,19 @@ export const NewIncidentModal: React.FC<NewIncidentModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Descargar plantilla pre-llenada para firma
+  const [companyFormats, setCompanyFormats] = useState<Record<string, CompanyFormatTemplateMeta>>({});
+
+  useEffect(() => {
+    CompanyFormatsService.list().then(setCompanyFormats);
+  }, []);
+
+  // Descargar formato oficial de la empresa si RH lo cargó, o plantilla genérica pre-llenada
   const handleDownloadPrintableTemplate = () => {
+    const customFmt = companyFormats[tipo];
+    if (customFmt) {
+      CompanyFormatsService.triggerDownload(tipo, customFmt.fileName);
+      return;
+    }
     const emp = availableEmployees.find(e => e.id === targetEmpId);
     const empNombre = esParaMi ? currentUser.name : emp?.nombre || `Colaborador #${targetEmpId}`;
     const supNombre = esParaMi
@@ -703,7 +716,11 @@ export const NewIncidentModal: React.FC<NewIncidentModalProps> = ({
                 className="text-[10px] font-bold text-indigo-300 hover:text-indigo-200 flex items-center gap-1 bg-indigo-500/15 px-2.5 py-1 rounded-lg border border-indigo-500/30 cursor-pointer"
               >
                 <Printer className="w-3 h-3" />
-                <span>Descargar Formato para Firma</span>
+                <span>
+                  {companyFormats[tipo]
+                    ? `Descargar Formato Oficial (${companyFormats[tipo].fileName})`
+                    : 'Descargar Formato para Firma'}
+                </span>
               </button>
             </div>
 

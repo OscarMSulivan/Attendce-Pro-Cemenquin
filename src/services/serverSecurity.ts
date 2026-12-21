@@ -200,13 +200,14 @@ export function sanitizePortalStateForUser(
     }
   }
 
-  // Admin y RH conservan vista global (con passwords/smtpPass sanitizados)
+  // Admin y RH conservan vista global (con passwords/smtpPass sanitizados y sin binarios pesados de plantillas)
   if (adminOrRh) {
+    const { companyFormatTemplates: _omittedTemplates, ...restDb } = db;
     const sanitizedUsers = Array.isArray(db.users)
       ? db.users.map((u: any) => sanitizeUserForClient(u))
       : db.users;
     return {
-      ...db,
+      ...restDb,
       users: sanitizedUsers,
       emailConfig: sanitizedEmailConfig,
       config: sanitizedConfig,
@@ -392,8 +393,9 @@ export function sanitizePortalStateForUser(
       })
     : db.fieldCheckins;
 
+  const { companyFormatTemplates: _omittedTemplates, ...restDb } = db;
   return {
-    ...db,
+    ...restDb,
     users: sanitizedUsers,
     emailConfig: sanitizedEmailConfig,
     config: sanitizedConfig,

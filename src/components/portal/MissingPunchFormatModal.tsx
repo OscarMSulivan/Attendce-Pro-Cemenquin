@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FileText,
@@ -20,7 +20,13 @@ import {
   Lock
 } from 'lucide-react';
 import { Employee, ProcessedDay } from '../../types/attendance';
-import { IncidentType, doesIncidentRequireMandatoryFile } from '../../types/portal';
+import {
+  CompanyFormatKey,
+  CompanyFormatTemplateMeta,
+  IncidentType,
+  doesIncidentRequireMandatoryFile,
+} from '../../types/portal';
+import { CompanyFormatsService } from '../../services/companyFormatsService';
 
 export type ResolutionMode = 'checada_sin_gafete' | 'permiso' | 'falta';
 
@@ -179,8 +185,22 @@ export const MissingPunchFormatModal: React.FC<MissingPunchFormatModalProps> = (
     return `OBLIGATORIO (Formato de ${permisoTipo} requerido)`;
   };
 
-  // Generar e imprimir/descargar plantilla de formato lista para firma si el supervisor la necesita
+  const [companyFormats, setCompanyFormats] = useState<Record<string, CompanyFormatTemplateMeta>>({});
+
+  useEffect(() => {
+    CompanyFormatsService.list().then(setCompanyFormats);
+  }, []);
+
+  const resolvedFormatKey: CompanyFormatKey =
+    mode === 'checada_sin_gafete' ? 'Checado sin Gafete' : permisoTipo;
+
+  // Descargar formato oficial de la empresa si RH lo cargó, o plantilla genérica pre-llenada
   const handleDownloadPrintableFormat = () => {
+    const customFmt = companyFormats[resolvedFormatKey];
+    if (customFmt) {
+      CompanyFormatsService.triggerDownload(resolvedFormatKey, customFmt.fileName);
+      return;
+    }
     const conceptoPermiso =
       permisoTipo === 'Otro' && especificacionOtro.trim()
         ? `OTRA JUSTIFICACIÓN: ${especificacionOtro.trim().toUpperCase()}`
@@ -613,7 +633,11 @@ export const MissingPunchFormatModal: React.FC<MissingPunchFormatModalProps> = (
                   className="text-[10px] font-bold text-indigo-300 hover:text-indigo-200 flex items-center gap-1 bg-indigo-500/15 px-2.5 py-1 rounded-lg border border-indigo-500/30 cursor-pointer"
                 >
                   <Printer className="w-3 h-3" />
-                  <span>Descargar Plantilla de Formato Pre-llenado</span>
+                  <span>
+                    {companyFormats[resolvedFormatKey]
+                      ? `Descargar Formato Oficial (${companyFormats[resolvedFormatKey].fileName})`
+                      : 'Descargar Plantilla de Formato Pre-llenado'}
+                  </span>
                 </button>
               </div>
 
