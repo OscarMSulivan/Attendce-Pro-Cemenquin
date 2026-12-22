@@ -1340,6 +1340,11 @@ export default function App() {
         return;
       }
 
+      if (payload.type === 'portal_sync_refresh') {
+        setHydrationNonce(n => n + 1);
+        return;
+      }
+
       const incomingState = payload.state;
       if (!incomingState) return;
 
@@ -1469,8 +1474,8 @@ export default function App() {
         const cachedDispersals = PortalService.loadDispersals();
         setDispersals(cachedDispersals);
 
-        // Si hay una dispersión activa y no vienen reportes en este paquete, asegurar que la semana y snapshot estén cargados
-        const activeDisp = cachedDispersals.find(d => !d.cancelada);
+        // Si hay una dispersión abierta vigente y no vienen reportes en este paquete, actualizar semana y snapshot al instante
+        const activeDisp = cachedDispersals.find(d => !d.cancelada && !d.cerrada);
         if (activeDisp) {
           if (activeDisp.semanaPeriodo && !incomingState.selectedWeek) {
             lastSyncedRefs.current.selectedWeek = activeDisp.semanaPeriodo;
@@ -1481,12 +1486,9 @@ export default function App() {
             Array.isArray(activeDisp.reportesSnapshot) &&
             activeDisp.reportesSnapshot.length > 0
           ) {
-            setReportes(prev => {
-              if (prev.length > 0) return prev;
-              const snap = activeDisp.reportesSnapshot as EmployeeReport[];
-              lastSyncedRefs.current.reportes = snap;
-              return snap;
-            });
+            const snap = activeDisp.reportesSnapshot as EmployeeReport[];
+            lastSyncedRefs.current.reportes = snap;
+            setReportes(snap);
           }
         }
       }

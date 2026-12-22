@@ -266,10 +266,33 @@ export class PortalService {
     this.pendingSyncPayload = null;
     if (!payload) return;
     const senderTabId = PushNotificationService.getClientTabId();
+    const wirePayload: Record<string, unknown> = { ...payload, senderTabId };
+    if (Array.isArray(wirePayload.dispersals)) {
+      wirePayload.dispersals = (wirePayload.dispersals as PayrollDispersal[]).map(d => {
+        if (!d || typeof d !== 'object') return d;
+        // Las semanas cerradas o canceladas no necesitan reenviar snapshots gigantes en cada sync
+        if (d.cerrada || d.cancelada) {
+          return { ...d, reportesSnapshot: undefined };
+        }
+        if (!Array.isArray(d.reportesSnapshot)) return d;
+        return {
+          ...d,
+          reportesSnapshot: d.reportesSnapshot.map((rep: any) => ({
+            ...rep,
+            dias: Array.isArray(rep?.dias)
+              ? rep.dias.map((day: any) => ({
+                  ...day,
+                  registrosCrudosDia: undefined,
+                }))
+              : rep?.dias,
+          })),
+        };
+      });
+    }
     fetch('/api/portal/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, senderTabId }),
+      body: JSON.stringify(wirePayload),
       keepalive: useKeepalive,
     })
       .then((res) => {

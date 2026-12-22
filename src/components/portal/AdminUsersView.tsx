@@ -624,7 +624,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEditingId(u.id);
     setName(u.name);
     setUsername(u.username || u.employeeId || u.email.split('@')[0]);
-    setPassword(u.password || u.employeeId || '12345');
+    setPassword('');
     setShowPassword(false);
     setEmail(u.email);
     setEmployeeId(u.employeeId || '');
@@ -769,7 +769,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       alert('Completa el nombre y el correo electrónico.');
       return;
     }
-    if (!username.trim() || !password.trim()) {
+    if (!username.trim() || (!editingId && !password.trim())) {
       alert('Define un usuario y una contraseña para iniciar sesión.');
       return;
     }
@@ -823,7 +823,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       id: userId,
       name: name.trim(),
       username: username.trim(),
-      password: password.trim(),
+      password: editingId && !password.trim() ? '••••••••' : password.trim(),
       email: email.trim(),
       role: primaryRole,
       roles: finalRoles,
@@ -2663,16 +2663,20 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
 
                       <div>
                         <label className="block text-xs font-bold text-slate-300 mb-1">
-                          Contraseña *
+                          {editingId ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
                         </label>
                         <div className="relative">
                           <input
                             type={showPassword ? 'text' : 'password'}
                             value={password}
                             onChange={e => setPassword(e.target.value)}
-                            placeholder="Contraseña de acceso"
+                            placeholder={
+                              editingId
+                                ? 'Dejar vacío para conservar la actual'
+                                : 'Contraseña de acceso'
+                            }
                             className="w-full pl-3.5 pr-9 py-2.5 bg-[#171821] border border-white/[0.1] rounded-xl text-xs font-mono font-bold text-white focus:border-[#A9DFD8] outline-none"
-                            required
+                            required={!editingId}
                           />
                           <button
                             type="button"

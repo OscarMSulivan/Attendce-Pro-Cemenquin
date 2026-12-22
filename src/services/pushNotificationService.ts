@@ -26,6 +26,7 @@ export interface RealtimePortalPayload {
   type:
     | 'connected'
     | 'portal_sync'
+    | 'portal_sync_refresh'
     | 'notification_dispatched'
     | 'dispersal_cancelled'
     | 'expiring_reminder'

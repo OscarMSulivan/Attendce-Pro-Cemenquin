@@ -1375,10 +1375,19 @@ const sseClients = new Set<{ id: string; res: express.Response }>();
 
 function broadcastRealtimeEvent(payload: Record<string, unknown>) {
   if (sseClients.size === 0) return;
-  const serialized = `data: ${JSON.stringify({
+  const enriched = {
     ...payload,
     timestamp: payload.timestamp || new Date().toISOString(),
-  })}\n\n`;
+  };
+  let serialized = `data: ${JSON.stringify(enriched)}\n\n`;
+  // Evitar frames SSE gigantes (>256 KB, p. ej. al dispersar snapshots de nómina) que proxies como Hostinger truncan o retrasan
+  if (payload.type === 'portal_sync' && Buffer.byteLength(serialized, 'utf-8') > 256 * 1024) {
+    serialized = `data: ${JSON.stringify({
+      type: 'portal_sync_refresh',
+      senderTabId: payload.senderTabId,
+      timestamp: enriched.timestamp,
+    })}\n\n`;
+  }
 
   for (const client of sseClients) {
     try {
@@ -1484,7 +1493,7 @@ async function startServer() {
   const captureRawBody = (req: any, _res: any, buf: Buffer) => {
     req.rawBody = buf;
   };
-  const bulkJsonParser = express.json({ limit: '15mb', verify: captureRawBody });
+  const bulkJsonParser = express.json({ limit: '50mb', verify: captureRawBody });
   app.use(
     [
       '/api/portal/sync',
@@ -1507,8 +1516,8 @@ async function startServer() {
       ? Number(process.env.SESSION_IDLE_TIMEOUT_SEC)
       : 360) * 1000
   );
-  // Margen de 15s en servidor para que el reloj del cliente cierre primero de forma limpia
-  const SERVER_IDLE_GRACE_MS = 15_000;
+  // Margen de 90s en servidor para evitar desconexiones prematuras cuando la pestaña duerme o el usuario escribe en el popup de desbloqueo
+  const SERVER_IDLE_GRACE_MS = 90_000;
 
   interface ActiveUserSession {
     sid: string;
@@ -1574,8 +1583,20 @@ async function startServer() {
     const payload = verifySessionToken(token, sessionSecret);
     if (!payload) return null;
     const uid = String(payload.uid);
-    const active = getActiveSessionForUser(uid);
-    if (!active || (payload.sid && active.sid !== payload.sid)) {
+    let active = getActiveSessionForUser(uid);
+    if (!active) {
+      // Si el proceso Node se reinició en Hostinger (RAM vacía) pero la cookie HMAC sigue vigente,
+      // rehidratar la sesión en memoria sin expulsar al usuario (mantiene bloqueo de otro sid distinto).
+      const now = Date.now();
+      active = {
+        sid: String(payload.sid || crypto.randomBytes(16).toString('hex')),
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 180),
+        startedAt: now,
+        lastActivityAt: now,
+      };
+      activeUserSessions.set(uid, active);
+    } else if (payload.sid && active.sid !== payload.sid) {
       return null;
     }
     active.lastActivityAt = Date.now();
