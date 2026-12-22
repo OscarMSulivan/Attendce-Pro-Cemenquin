@@ -6615,24 +6615,25 @@ export default function App() {
         <NewIncidentModal
           currentUser={currentUser}
           initialEmployeeId={initialIncidentEmployeeId}
-          availableEmployees={(reportes.length > 0
-            ? reportes.map(r => ({
-                id: r.empleado.id,
-                nombre: r.empleado.nombre,
-                supervisor: r.empleado.jefe,
-                totalHorasNormales: r.totalNormal,
-                totalHorasExtras: r.totalExtra,
-                asistencias: r.asistencias,
-                faltas: r.faltas,
-                retardos: r.retardos,
-                checadasHuerfanas: r.dias.filter(d => d.huerfana).length,
-                alertas: r.dias.filter(d => d.advertencia).map(d => d.advertencia || ''),
-                dias: r.dias
-              }))
-            : Object.values(empleadosDB).map(emp => ({
+          availableEmployees={(() => {
+            const normKey = (val: unknown) =>
+              String(val || '')
+                .trim()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/\s+/g, ' ')
+                .toUpperCase();
+
+            const byId = new Map<string, any>();
+
+            // 1. Incluir todos los empleados activos del padrón (empleadosDB)
+            Object.values(empleadosDB).forEach(emp => {
+              if (!emp || !isEmployeeActive(emp)) return;
+              byId.set(emp.id, {
                 id: emp.id,
                 nombre: emp.nombre,
-                supervisor: emp.jefe,
+                supervisor: emp.jefe || '',
+                empresa: emp.empresa,
                 totalHorasNormales: 0,
                 totalHorasExtras: 0,
                 asistencias: 0,
@@ -6640,14 +6641,60 @@ export default function App() {
                 retardos: 0,
                 checadasHuerfanas: 0,
                 alertas: [],
-                dias: []
-              }))
-          ).filter(e => {
-            if (currentUser.role === 'supervisor') {
-              return allowedSupervisors.includes(e.supervisor);
+                dias: [],
+              });
+            });
+
+            // 2. Complementar con métricas/días de reportes activos (si existen)
+            reportes.forEach(r => {
+              if (!r?.empleado || !isEmployeeActive(r.empleado)) return;
+              byId.set(r.empleado.id, {
+                id: r.empleado.id,
+                nombre: r.empleado.nombre,
+                supervisor: r.empleado.jefe || byId.get(r.empleado.id)?.supervisor || '',
+                empresa: r.empleado.empresa || byId.get(r.empleado.id)?.empresa,
+                totalHorasNormales: r.totalNormal,
+                totalHorasExtras: r.totalExtra,
+                asistencias: r.asistencias,
+                faltas: r.faltas,
+                retardos: r.retardos,
+                checadasHuerfanas: r.dias.filter(d => d.huerfana).length,
+                alertas: r.dias.filter(d => d.advertencia).map(d => d.advertencia || ''),
+                dias: r.dias,
+              });
+            });
+
+            const allMerged = Array.from(byId.values());
+            if (currentUser.role !== 'supervisor') {
+              return allMerged.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
             }
-            return true;
-          })}
+
+            const allowedSet = new Set<string>(
+              [
+                ...allowedSupervisors,
+                ...(currentUser.assignedLists || []),
+                currentUser.supervisorName || '',
+                currentUser.name || '',
+              ]
+                .map(normKey)
+                .filter(Boolean)
+            );
+            const rawManagedDepts = Array.isArray((currentUser as any).managedDepartments)
+              ? ((currentUser as any).managedDepartments as string[])
+              : [];
+            const managedDeptsSet = new Set<string>(rawManagedDepts.map(normKey).filter(Boolean));
+
+            const scoped = allMerged.filter(e => {
+              if (allowedSet.has(normKey(e.supervisor))) return true;
+              if (managedDeptsSet.size > 0) {
+                const rawEmp = empleadosDB[e.id];
+                if (rawEmp && managedDeptsSet.has(normKey(rawEmp.departamento))) return true;
+              }
+              return false;
+            });
+
+            return scoped.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+          })()}
           onClose={() => {
             setIsNewIncidentModalOpen(false);
             setInitialIncidentEmployeeId(undefined);

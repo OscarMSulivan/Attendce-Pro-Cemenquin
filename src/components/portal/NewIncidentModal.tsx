@@ -56,6 +56,20 @@ export const NewIncidentModal: React.FC<NewIncidentModalProps> = ({
     initialEmployeeId || availableEmployees[0]?.id || ''
   );
 
+  useEffect(() => {
+    if (esParaMi) return;
+    if (availableEmployees.length === 0) {
+      if (selectedEmpId) setSelectedEmpId('');
+      return;
+    }
+    const stillExists = availableEmployees.some(e => e.id === selectedEmpId);
+    if (!selectedEmpId || !stillExists) {
+      setSelectedEmpId(initialEmployeeId && availableEmployees.some(e => e.id === initialEmployeeId)
+        ? initialEmployeeId
+        : availableEmployees[0].id);
+    }
+  }, [availableEmployees, esParaMi, initialEmployeeId, selectedEmpId]);
+
   const [tipo, setTipo] = useState<IncidentType>('Vacaciones');
   const [especificacionOtro, setEspecificacionOtro] = useState<string>('');
   const [fechaInicio, setFechaInicio] = useState<string>(
@@ -433,11 +447,17 @@ export const NewIncidentModal: React.FC<NewIncidentModalProps> = ({
                 className="w-full rounded-lg px-3 py-2 bg-slate-950 border border-slate-800 text-slate-100 outline-none focus:border-blue-500"
                 required
               >
-                {availableEmployees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    #{emp.id} - {emp.nombre} ({emp.supervisor || 'Sin Supervisor'})
+                {availableEmployees.length === 0 ? (
+                  <option value="" disabled>
+                    Sin colaboradores asignados a tus listas — verifica tu asignación en RH
                   </option>
-                ))}
+                ) : (
+                  availableEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      #{emp.id} - {emp.nombre} ({emp.supervisor || 'Sin Supervisor'})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           ) : (
