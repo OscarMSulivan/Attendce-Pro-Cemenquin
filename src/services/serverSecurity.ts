@@ -147,8 +147,18 @@ function normalizeScopeKey(val: unknown): string {
     .trim()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
     .toUpperCase();
+}
+
+function normalizeScopeTokenKey(val: unknown): string {
+  const norm = normalizeScopeKey(val);
+  if (!norm) return '';
+  const tokens = norm.split(' ').filter(Boolean);
+  if (tokens.length < 2) return '';
+  return tokens.sort().join(' ');
 }
 
 function normalizeEmpIdKey(val: unknown): string {
@@ -216,27 +226,61 @@ export function sanitizePortalStateForUser(
 
   // --- AISLAMIENTO LFPDPPP (#10) PARA SUPERVISORES / GERENTES ---
   const allowedLists = new Set<string>();
+  const allowedListTokens = new Set<string>();
   const addList = (v: unknown) => {
     const k = normalizeScopeKey(v);
     if (k) allowedLists.add(k);
+    const tk = normalizeScopeTokenKey(v);
+    if (tk) allowedListTokens.add(tk);
   };
   addList(user?.supervisorName);
+  addList(user?.delegatedSupervisor);
   addList(user?.name);
   if (Array.isArray(user?.assignedLists)) {
     user.assignedLists.forEach(addList);
   }
 
   const managedDepts = new Set<string>();
+  const addDept = (d: unknown) => {
+    const k = normalizeScopeKey(d);
+    if (k) managedDepts.add(k);
+  };
   if (Array.isArray(user?.managedDepartments)) {
-    user.managedDepartments.forEach((d: unknown) => {
-      const k = normalizeScopeKey(d);
-      if (k) managedDepts.add(k);
-    });
+    user.managedDepartments.forEach(addDept);
+  }
+
+  const allowedGerencias = new Set<string>();
+  const addGerencia = (g: unknown) => {
+    const k = normalizeScopeKey(g);
+    if (k) allowedGerencias.add(k);
+  };
+  if (user?.isGerente) {
+    addGerencia(user?.gerenciaNombre);
+    addGerencia(user?.name);
+  }
+  if (Array.isArray(user?.assignedGerencias)) {
+    user.assignedGerencias.forEach(addGerencia);
+  }
+  if (Array.isArray(db.departmentsCatalog)) {
+    const uid = String(user?.id || '');
+    for (const dept of db.departmentsCatalog as Array<Record<string, any>>) {
+      if (!dept || typeof dept !== 'object') continue;
+      const gName = normalizeScopeKey(dept.gerenteNombre);
+      if (
+        (uid && String(dept.gerenteUserId || '') === uid) ||
+        (gName && (allowedGerencias.has(gName) || allowedLists.has(gName)))
+      ) {
+        addDept(dept.nombre);
+      }
+    }
   }
 
   const matchesAllowedList = (candidate: unknown): boolean => {
     const k = normalizeScopeKey(candidate);
-    return Boolean(k) && allowedLists.has(k);
+    if (!k) return false;
+    if (allowedLists.has(k)) return true;
+    const tk = normalizeScopeTokenKey(candidate);
+    return Boolean(tk) && allowedListTokens.has(tk);
   };
 
   // 1. Filtrar empleadosDB a solo personal bajo responsabilidad del supervisor/gerente
@@ -247,9 +291,11 @@ export function sanitizePortalStateForUser(
     for (const [k, emp] of Object.entries(db.empleadosDB)) {
       if (!emp || typeof emp !== 'object') continue;
       const empObj = emp as Record<string, any>;
-      const inList = matchesAllowedList(empObj.jefe);
+      const inList = matchesAllowedList(empObj.jefe) || matchesAllowedList(empObj.supervisor);
       const inDept = managedDepts.size > 0 && managedDepts.has(normalizeScopeKey(empObj.departamento));
-      if (!inList && !inDept) continue;
+      const inGerencia =
+        allowedGerencias.size > 0 && allowedGerencias.has(normalizeScopeKey(empObj.gerencia));
+      if (!inList && !inDept && !inGerencia) continue;
 
       allowedEmpIds.add(normalizeEmpIdKey(empObj.id || k));
       if (!canSeeSalaries) {

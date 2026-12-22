@@ -523,5 +523,34 @@ test('Paquete 3 (C4): validateFieldCheckinEvidence rechaza GPS falso (0,0), baja
   );
 });
 
+test('sanitizePortalStateForUser: incluye colaboradores por assignedLists (acentos/puntuación/orden) y delegatedSupervisor sin fugar otros', () => {
+  const db = {
+    users: [
+      { id: 'u_sup', name: 'Carlos', role: 'supervisor', assignedLists: ['Jose Silva'] },
+      { id: 'u_del', name: 'Suplente', role: 'supervisor', delegatedSupervisor: 'Jose Silva' },
+    ],
+    empleadosDB: {
+      '00101': { id: '00101', nombre: 'Colab Acento', jefe: 'JOSÉ SILVA', status: 'activo' },
+      '00102': { id: '00102', nombre: 'Colab Invertido', jefe: 'SILVA, JOSE.', status: 'activo' },
+      '00103': { id: '00103', nombre: 'Colab Campo Sup', supervisor: 'Jose  Silva', status: 'activo' },
+      '00201': { id: '00201', nombre: 'Colab Otro', jefe: 'PEDRO LOPEZ', status: 'activo' },
+    },
+    reportes: [],
+    dispersals: [],
+    incidents: [],
+    releases: {},
+    evaluationRecords: [],
+    notifications: [],
+    fieldCheckins: [],
+  };
+
+  const stateByList = sanitizePortalStateForUser(db, db.users[0]);
+  assert.deepEqual(Object.keys(stateByList.empleadosDB).sort(), ['00101', '00102', '00103']);
+
+  const stateByDelegated = sanitizePortalStateForUser(db, db.users[1]);
+  assert.deepEqual(Object.keys(stateByDelegated.empleadosDB).sort(), ['00101', '00102', '00103']);
+});
+
+
 
 

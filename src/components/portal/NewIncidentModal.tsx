@@ -459,6 +459,18 @@ export const NewIncidentModal: React.FC<NewIncidentModalProps> = ({
                   ))
                 )}
               </select>
+              {availableEmployees.length === 0 && (
+                <p className="mt-1.5 text-[11px] text-amber-400">
+                  Listas en tu perfil:{' '}
+                  <span className="font-bold">
+                    {[
+                      ...(currentUser.assignedLists || []),
+                      ...(currentUser.delegatedSupervisor ? [`Suplencia: ${currentUser.delegatedSupervisor}`] : []),
+                    ].join(', ') || currentUser.supervisorName || 'Ninguna'}
+                  </span>
+                  . Si está vacío, verifica en Catálogo de Empleados que tus colaboradores estén activos y asignados a esa lista.
+                </p>
+              )}
             </div>
           ) : (
             <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-300">

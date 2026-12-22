@@ -313,6 +313,7 @@ export default function App() {
   const [portalUsers, setPortalUsers] = useState<PortalUser[]>(() => PortalService.loadUsers());
   const [activeUserId, setActiveUserId] = useState<string>(() => PortalService.loadActiveUserId());
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => PortalService.isSessionAuthenticated());
+  const [hydrationNonce, setHydrationNonce] = useState<number>(0);
   const [portalTab, setPortalTab] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('cemenqtime_active_tab_v1');
@@ -1013,7 +1014,7 @@ export default function App() {
       .finally(() => {
         setIsServerHydrated(true);
       });
-  }, [isAuthenticated]);
+  }, [isAuthenticated, activeUserId, hydrationNonce]);
 
   // Guardar inmediatamente en localStorage cada vez que cambian reportes, resumen o semana seleccionada
   useEffect(() => {
@@ -4560,6 +4561,7 @@ export default function App() {
       }
     }
     setPendingRoleSelection(false);
+    setHydrationNonce(n => n + 1);
     setPortalTab(chosenRole === 'supervisor' ? 'trabajar_listas' : 'inicio');
     const roleLabel =
       chosenRole === 'admin'
@@ -6132,21 +6134,61 @@ export default function App() {
                     releases={releases}
                     notifications={notifications}
                     onMarkNotificationRead={handleMarkNotificationRead}
-                    assignedEmployees={Object.values(empleadosDB).filter(e => {
-                      if (!isEmployeeActive(e)) return false;
-                      const jefe = e.jefe?.trim().toUpperCase();
-                      return Boolean(jefe && workListSupervisors.includes(jefe));
-                    })}
+                    assignedEmployees={(() => {
+                      const normSup = (v: unknown) =>
+                        String(v || '')
+                          .trim()
+                          .normalize('NFD')
+                          .replace(/[\u0300-\u036f]/g, '')
+                          .replace(/[^a-zA-Z0-9\s]/g, ' ')
+                          .replace(/\s+/g, ' ')
+                          .trim()
+                          .toUpperCase();
+                      const tokSup = (v: unknown) => {
+                        const t = normSup(v).split(' ').filter(Boolean);
+                        return t.length >= 2 ? t.sort().join(' ') : '';
+                      };
+                      const allowedNorm = new Set(workListSupervisors.map(normSup).filter(Boolean));
+                      const allowedTok = new Set(workListSupervisors.map(tokSup).filter(Boolean));
+                      return Object.values(empleadosDB).filter(e => {
+                        if (!isEmployeeActive(e)) return false;
+                        const k = normSup(e.jefe);
+                        if (!k) return false;
+                        if (allowedNorm.has(k)) return true;
+                        const tk = tokSup(e.jefe);
+                        return Boolean(tk) && allowedTok.has(tk);
+                      });
+                    })()}
                     weeklyReports={
                       isCurrentWeekDispersed || userHasModuleAccess(currentUser, 'nomina')
-                        ? activeReportesOrSnapshot.filter(r => {
-                            const normId = normalizeEmployeeId(r.empleado.id) || r.empleado.id;
-                            const dbEmp = empleadosDB[normId] || empleadosDB[r.empleado.id];
-                            if (dbEmp && !isEmployeeActive(dbEmp)) return false;
-                            if (!isEmployeeActive(r.empleado)) return false;
-                            const jefe = r.empleado.jefe?.trim().toUpperCase();
-                            return Boolean(jefe && workListSupervisors.includes(jefe));
-                          })
+                        ? (() => {
+                            const normSup = (v: unknown) =>
+                              String(v || '')
+                                .trim()
+                                .normalize('NFD')
+                                .replace(/[\u0300-\u036f]/g, '')
+                                .replace(/[^a-zA-Z0-9\s]/g, ' ')
+                                .replace(/\s+/g, ' ')
+                                .trim()
+                                .toUpperCase();
+                            const tokSup = (v: unknown) => {
+                              const t = normSup(v).split(' ').filter(Boolean);
+                              return t.length >= 2 ? t.sort().join(' ') : '';
+                            };
+                            const allowedNorm = new Set(workListSupervisors.map(normSup).filter(Boolean));
+                            const allowedTok = new Set(workListSupervisors.map(tokSup).filter(Boolean));
+                            return activeReportesOrSnapshot.filter(r => {
+                              const normId = normalizeEmployeeId(r.empleado.id) || r.empleado.id;
+                              const dbEmp = empleadosDB[normId] || empleadosDB[r.empleado.id];
+                              if (dbEmp && !isEmployeeActive(dbEmp)) return false;
+                              if (!isEmployeeActive(r.empleado)) return false;
+                              const k = normSup(r.empleado.jefe);
+                              if (!k) return false;
+                              if (allowedNorm.has(k)) return true;
+                              const tk = tokSup(r.empleado.jefe);
+                              return Boolean(tk) && allowedTok.has(tk);
+                            });
+                          })()
                         : []
                     }
                     incidents={incidents}
@@ -6621,8 +6663,15 @@ export default function App() {
                 .trim()
                 .normalize('NFD')
                 .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-zA-Z0-9\s]/g, ' ')
                 .replace(/\s+/g, ' ')
+                .trim()
                 .toUpperCase();
+
+            const tokenKey = (val: unknown) => {
+              const tokens = normKey(val).split(' ').filter(Boolean);
+              return tokens.length >= 2 ? tokens.sort().join(' ') : '';
+            };
 
             const byId = new Map<string, any>();
 
@@ -6632,7 +6681,7 @@ export default function App() {
               byId.set(emp.id, {
                 id: emp.id,
                 nombre: emp.nombre,
-                supervisor: emp.jefe || '',
+                supervisor: emp.jefe || (emp as any).supervisor || '',
                 empresa: emp.empresa,
                 totalHorasNormales: 0,
                 totalHorasExtras: 0,
@@ -6645,7 +6694,30 @@ export default function App() {
               });
             });
 
-            // 2. Complementar con métricas/días de reportes activos (si existen)
+            // 2. Rescatar empleados desde snapshots de dispersiones activas si aún no están en empleadosDB
+            dispersals.forEach(d => {
+              if (d.cancelada || !Array.isArray(d.reportesSnapshot)) return;
+              d.reportesSnapshot.forEach((r: any) => {
+                if (!r?.empleado || !isEmployeeActive(r.empleado)) return;
+                if (byId.has(r.empleado.id)) return;
+                byId.set(r.empleado.id, {
+                  id: r.empleado.id,
+                  nombre: r.empleado.nombre,
+                  supervisor: r.empleado.jefe || '',
+                  empresa: r.empleado.empresa,
+                  totalHorasNormales: r.totalNormal || 0,
+                  totalHorasExtras: r.totalExtra || 0,
+                  asistencias: r.asistencias || 0,
+                  faltas: r.faltas || 0,
+                  retardos: r.retardos || 0,
+                  checadasHuerfanas: Array.isArray(r.dias) ? r.dias.filter((x: any) => x.huerfana).length : 0,
+                  alertas: Array.isArray(r.dias) ? r.dias.filter((x: any) => x.advertencia).map((x: any) => x.advertencia || '') : [],
+                  dias: Array.isArray(r.dias) ? r.dias : [],
+                });
+              });
+            });
+
+            // 3. Complementar con métricas/días de reportes activos (si existen)
             reportes.forEach(r => {
               if (!r?.empleado || !isEmployeeActive(r.empleado)) return;
               byId.set(r.empleado.id, {
@@ -6669,31 +6741,60 @@ export default function App() {
               return allMerged.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
             }
 
-            const allowedSet = new Set<string>(
-              [
-                ...allowedSupervisors,
-                ...(currentUser.assignedLists || []),
-                currentUser.supervisorName || '',
-                currentUser.name || '',
-              ]
-                .map(normKey)
-                .filter(Boolean)
-            );
+            const rawAllowed = [
+              ...allowedSupervisors,
+              ...(currentUser.assignedLists || []),
+              currentUser.supervisorName || '',
+              currentUser.delegatedSupervisor || '',
+              currentUser.name || '',
+            ];
+            const allowedSet = new Set<string>(rawAllowed.map(normKey).filter(Boolean));
+            const allowedTokenSet = new Set<string>(rawAllowed.map(tokenKey).filter(Boolean));
+
             const rawManagedDepts = Array.isArray((currentUser as any).managedDepartments)
               ? ((currentUser as any).managedDepartments as string[])
               : [];
             const managedDeptsSet = new Set<string>(rawManagedDepts.map(normKey).filter(Boolean));
+            const allowedGerenciasSet = new Set<string>(
+              [
+                ...(Array.isArray(currentUser.assignedGerencias) ? currentUser.assignedGerencias : []),
+                ...(currentUser.isGerente ? [currentUser.gerenciaNombre || '', currentUser.name || ''] : []),
+              ]
+                .map(normKey)
+                .filter(Boolean)
+            );
+            departmentsCatalog.forEach(dept => {
+              const gName = normKey(dept.gerenteNombre);
+              if (
+                (currentUser.id && String(dept.gerenteUserId || '') === String(currentUser.id)) ||
+                (gName && (allowedGerenciasSet.has(gName) || allowedSet.has(gName)))
+              ) {
+                const dn = normKey(dept.nombre);
+                if (dn) managedDeptsSet.add(dn);
+              }
+            });
 
             const scoped = allMerged.filter(e => {
-              if (allowedSet.has(normKey(e.supervisor))) return true;
-              if (managedDeptsSet.size > 0) {
-                const rawEmp = empleadosDB[e.id];
-                if (rawEmp && managedDeptsSet.has(normKey(rawEmp.departamento))) return true;
+              const supNorm = normKey(e.supervisor);
+              if (supNorm && allowedSet.has(supNorm)) return true;
+              const supTok = tokenKey(e.supervisor);
+              if (supTok && allowedTokenSet.has(supTok)) return true;
+              const rawEmp = empleadosDB[e.id];
+              if (rawEmp) {
+                if (managedDeptsSet.size > 0 && managedDeptsSet.has(normKey(rawEmp.departamento))) {
+                  return true;
+                }
+                if (allowedGerenciasSet.size > 0 && allowedGerenciasSet.has(normKey(rawEmp.gerencia))) {
+                  return true;
+                }
               }
               return false;
             });
 
-            return scoped.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+            // El servidor ya aísla empleadosDB/reportes al alcance del supervisor (LFPDPPP);
+            // si el filtro local no encontró coincidencia pero hay colaboradores recibidos del servidor, mostrarlos.
+            const finalList = scoped.length > 0 ? scoped : allMerged;
+            return finalList.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
           })()}
           onClose={() => {
             setIsNewIncidentModalOpen(false);
