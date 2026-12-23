@@ -93,7 +93,7 @@ export const FileDropzoneSection: React.FC<FileDropzoneSectionProps> = ({
 
       {/* Ledger de 3 columnas con divisores de 1px */}
       <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
-        {/* Paso 01: Base de Empleados */}
+        {/* Paso 01: Padrón Interno CemenQtime (Fuente de verdad — sin Excel de Padrón) */}
         <div className="p-4 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -101,61 +101,38 @@ export const FileDropzoneSection: React.FC<FileDropzoneSectionProps> = ({
                 <span className="px-1.5 py-0.5 rounded bg-[#171821] text-[#87888C] border border-white/[0.08] text-[10px] font-mono font-bold tabular-nums">
                   01
                 </span>
-                Padrón de empleados
+                Padrón y listas CemenQtime
               </span>
               {employeesCount > 0 ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-[#10B981] tabular-nums">
                   <CheckCircle className="w-3.5 h-3.5" />
-                  {employeesCount} guardados
+                  {employeesCount} activos
                 </span>
               ) : (
-                <span className="text-[10px] font-mono text-[#87888C]">Requerido</span>
+                <span className="text-[10px] font-mono text-amber-400">Sin personal</span>
               )}
             </div>
 
             <p className="text-[11px] text-[#87888C] mb-3 leading-relaxed">
-              Padrón permanente multi-empresa. Subir una nueva base fusiona y conserva los empleados existentes.
+              Las listas se construyen automáticamente desde tus supervisores y el padrón en MySQL. Si llega un ingreso nuevo en los eventos, se detectará automáticamente.
             </p>
           </div>
 
           <div className="space-y-2">
-            <input
-              type="file"
-              ref={fileEmpRef}
-              accept=".csv,.xlsx,.xls"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.[0]) {
-                  onLoadEmployees(e.target.files[0]);
-                  e.target.value = '';
-                }
-              }}
-            />
-
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => fileEmpRef.current?.click()}
-                disabled={isLoadingEmployees}
-                className="flex-1 py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 bg-[#171821] hover:bg-[#2B2B36] text-white border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#A9DFD8]" />
-                {isLoadingEmployees
-                  ? 'Procesando...'
-                  : employeesCount > 0
-                  ? 'Fusionar otra base / empresa'
-                  : 'Seleccionar archivo'}
-              </button>
-
-              {onOpenEmployeesModule && (
+              {onOpenEmployeesModule ? (
                 <button
                   type="button"
                   onClick={onOpenEmployeesModule}
-                  className="py-2 px-2.5 rounded-lg text-xs font-bold bg-[#A9DFD8]/15 hover:bg-[#A9DFD8]/25 text-[#A9DFD8] border border-[#A9DFD8]/30 transition-colors cursor-pointer shrink-0"
-                  title="Abrir módulo de Empleados y Listas"
+                  className="flex-1 py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 bg-[#A9DFD8]/15 hover:bg-[#A9DFD8]/25 text-[#A9DFD8] border border-[#A9DFD8]/30 transition-colors cursor-pointer"
                 >
-                  Ver Listas
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Gestionar Padrón y Listas
                 </button>
+              ) : (
+                <span className="text-[11px] text-[#10B981] font-semibold">
+                  ✓ Padrón activo en sistema
+                </span>
               )}
             </div>
 

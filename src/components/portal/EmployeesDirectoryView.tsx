@@ -62,6 +62,7 @@ interface EmployeesDirectoryViewProps {
     mode: 'unassign' | 'delete_employees',
     targetList?: string
   ) => void;
+  onAssignListDelegation?: (listName: string, delegateUserId: string) => void;
 }
 
 export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
@@ -77,6 +78,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   onDeleteEmployee,
   onRenameSupervisorList,
   onDeleteSupervisorLists,
+  onAssignListDelegation,
 }) => {
   const [viewMode, setViewMode] = useState<'by_employee' | 'by_list'>('by_employee');
   const [searchDraft, setSearchDraft] = useState<string>('');
@@ -91,6 +93,7 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
   const [filterStatus, setFilterStatus] = useState<'activos' | 'inactivos' | 'todos'>('activos');
   const [empresaUploadTag, setEmpresaUploadTag] = useState<string>('');
   const [showKardexModal, setShowKardexModal] = useState<boolean>(false);
+  const [showExcelImportTools, setShowExcelImportTools] = useState<boolean>(false);
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const [bajaTargetEmp, setBajaTargetEmp] = useState<Employee | null>(null);
@@ -181,16 +184,21 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
 
   const allLists = useMemo(() => {
     const set = new Set<string>();
-    allEmployees.forEach(e => {
-      if (e.jefe && e.jefe.trim()) set.add(e.jefe.trim().toUpperCase());
-    });
     portalUsers.forEach(u => {
+      if (!u || u.active === false) return;
       if (u.supervisorName && u.supervisorName.trim()) {
         set.add(u.supervisorName.trim().toUpperCase());
       }
       (u.assignedLists || []).forEach(l => {
         if (l && l.trim()) set.add(l.trim().toUpperCase());
       });
+      const roles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
+      if (roles.includes('supervisor') && !u.supervisorName && !(u.assignedLists && u.assignedLists.length > 0) && u.name?.trim()) {
+        set.add(u.name.trim().toUpperCase());
+      }
+    });
+    allEmployees.forEach(e => {
+      if (e.jefe && e.jefe.trim()) set.add(e.jefe.trim().toUpperCase());
     });
     return Array.from(set).sort();
   }, [allEmployees, portalUsers]);
@@ -613,33 +621,56 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
               }}
             />
 
-            <div className="flex items-center bg-white/[0.06] border border-white/15 rounded-xl p-1 gap-1.5">
-              <input
-                type="text"
-                value={empresaUploadTag}
-                onChange={e => setEmpresaUploadTag(e.target.value)}
-                placeholder="Etiqueta Empresa (opcional)"
-                className="px-2.5 py-1.5 bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none w-44 font-medium"
-              />
+            {showExcelImportTools ? (
+              <>
+                <div className="flex items-center bg-white/[0.06] border border-white/15 rounded-xl p-1 gap-1.5">
+                  <input
+                    type="text"
+                    value={empresaUploadTag}
+                    onChange={e => setEmpresaUploadTag(e.target.value)}
+                    placeholder="Etiqueta Empresa (opcional)"
+                    className="px-2.5 py-1.5 bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none w-44 font-medium"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isLoadingEmployees}
+                    className="px-3.5 py-2 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#0B0F17] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isLoadingEmployees ? 'Importando...' : 'Fusionar Base Excel'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowKardexModal(true)}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Importar Kardex (Mapeo)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowExcelImportTools(false)}
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/10 text-[#87888C] hover:text-white border border-white/10 cursor-pointer"
+                  title="Ocultar importación Excel"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isLoadingEmployees}
-                className="px-3.5 py-2 rounded-lg bg-[#A9DFD8] hover:bg-[#95d5cd] text-[#0B0F17] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                onClick={() => setShowExcelImportTools(true)}
+                className="px-3 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-[#87888C] hover:text-slate-200 border border-white/10 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                title="Herramienta opcional para carga masiva desde Excel"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{isLoadingEmployees ? 'Importando...' : 'Fusionar Base Excel'}</span>
+                <span>Importar Excel</span>
               </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowKardexModal(true)}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Importar Kardex (Mapeo)</span>
-            </button>
+            )}
 
             <button
               type="button"
@@ -1511,6 +1542,52 @@ export const EmployeesDirectoryView: React.FC<EmployeesDirectoryViewProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {onAssignListDelegation && (() => {
+                    const normList = listName.trim().toUpperCase();
+                    const activeDelegate = portalUsers.find(
+                      u =>
+                        u &&
+                        u.active !== false &&
+                        (u.delegatedSupervisor || '').trim().toUpperCase() === normList
+                    );
+                    const delegateCandidates = portalUsers
+                      .filter(u => u && u.active !== false)
+                      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#171821] border border-white/[0.06]">
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <ShieldCheck
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              activeDelegate ? 'text-[#FEB95A]' : 'text-[#87888C]'
+                            }`}
+                          />
+                          <span className="text-[#87888C] font-semibold">
+                            Suplencia / Paquete temporal:
+                          </span>
+                          {activeDelegate && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#FEB95A]/15 text-[#FEB95A] font-bold">
+                              {activeDelegate.name}
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          value={activeDelegate?.id || ''}
+                          onChange={e => onAssignListDelegation(listName, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-[#21222D] border border-white/10 text-[11px] font-semibold text-white outline-none focus:border-[#A9DFD8] cursor-pointer max-w-[220px]"
+                          title="Asignar temporalmente esta lista completa a otro usuario (ej. por vacaciones)"
+                        >
+                          <option value="">-- Sin suplencia activa --</option>
+                          {delegateCandidates.map(u => (
+                            <option key={u.id} value={u.id}>
+                              Cubre: {u.name} ({u.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })()}
 
                   {/* Lista compacta de integrantes */}
                   <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.05] pr-1">

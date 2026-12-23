@@ -20,6 +20,7 @@ export interface Employee {
   id: string;
   nombre: string;
   jefe: string;
+  supervisorUserId?: string; // ID del usuario supervisor dueño de esta lista en CemenQtime
   horario?: string; // Código de horario asignado (ej: "ADMO")
   tipoHorario?: string;
   puesto?: string;

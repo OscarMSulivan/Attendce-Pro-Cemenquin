@@ -1841,11 +1841,54 @@ export default function App() {
     }
   }, []);
 
-  // Lista de supervisores activos en el catálogo
+  // Resolver ID del usuario supervisor dueño de una lista en CemenQtime
+  const resolveSupervisorUserId = useCallback(
+    (listName?: string): string | undefined => {
+      const target = String(listName || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .toUpperCase();
+      if (!target) return undefined;
+      const norm = (v?: string) =>
+        String(v || '')
+          .trim()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/\s+/g, ' ')
+          .toUpperCase();
+      const matched = portalUsers.find(u => {
+        if (!u || u.active === false) return false;
+        if (norm(u.supervisorName) === target || norm(u.name) === target) return true;
+        return Array.isArray(u.assignedLists) && u.assignedLists.some(l => norm(l) === target);
+      });
+      return matched?.id;
+    },
+    [portalUsers]
+  );
+
+  // Lista oficial de supervisores construida desde los usuarios de CemenQtime + padrón
   const supervisorsList = useMemo(() => {
-    const list = [...new Set(Object.values(empleadosDB).map(e => e.jefe).filter(Boolean))].sort();
-    return list;
-  }, [empleadosDB]);
+    const set = new Set<string>();
+    portalUsers.forEach(u => {
+      if (!u || u.active === false) return;
+      if (u.supervisorName && u.supervisorName.trim()) {
+        set.add(normalizeSupervisorName(u.supervisorName).toUpperCase());
+      }
+      (u.assignedLists || []).forEach(l => {
+        if (l && l.trim()) set.add(normalizeSupervisorName(l).toUpperCase());
+      });
+      const roles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
+      if (roles.includes('supervisor') && !u.supervisorName && !(u.assignedLists && u.assignedLists.length > 0) && u.name?.trim()) {
+        set.add(normalizeSupervisorName(u.name).toUpperCase());
+      }
+    });
+    Object.values(empleadosDB).forEach(e => {
+      if (e.jefe && e.jefe.trim()) set.add(e.jefe.trim());
+    });
+    return Array.from(set).sort();
+  }, [empleadosDB, portalUsers]);
 
   // Lista de empresas registradas en el padrón permanente o en los reportes activos
   const companiesList = useMemo(() => {
@@ -2196,6 +2239,7 @@ export default function App() {
         ...emp,
         id: normId,
         jefe: cleanJefe,
+        supervisorUserId: emp.supervisorUserId || resolveSupervisorUserId(cleanJefe),
         horario: cleanSchedule,
         status: nextStatus,
         fechaBaja: nextStatus === 'inactivo' ? emp.fechaBaja || empleadosDB[normId]?.fechaBaja || nowISO : undefined,
@@ -2319,7 +2363,12 @@ export default function App() {
         }
         nextEmpleados[normId] = {
           ...current,
-          ...(patch.jefe ? { jefe: normalizeSupervisorName(patch.jefe) } : {}),
+          ...(patch.jefe
+            ? {
+                jefe: normalizeSupervisorName(patch.jefe),
+                supervisorUserId: resolveSupervisorUserId(patch.jefe),
+              }
+            : {}),
           ...(patch.empresa !== undefined ? { empresa: patch.empresa } : {}),
           ...(patch.departamento !== undefined
             ? { departamento: patch.departamento.trim() || undefined }
@@ -2549,6 +2598,43 @@ export default function App() {
     ]
   );
 
+  // Asignar o retirar suplencia temporal (paquete completo de una lista) a otro usuario (ej. por vacaciones)
+  const handleAssignListDelegation = useCallback(
+    (listName: string, delegateUserId: string) => {
+      const cleanList = normalizeSupervisorName(listName).toUpperCase();
+      if (!cleanList) return;
+      let targetUserName = '';
+      const nextUsers = portalUsers.map(u => {
+        if (!u) return u;
+        const hadThisList = (u.delegatedSupervisor || '').trim().toUpperCase() === cleanList;
+        if (delegateUserId && u.id === delegateUserId) {
+          targetUserName = u.name;
+          return { ...u, delegatedSupervisor: cleanList };
+        }
+        if (hadThisList) {
+          return { ...u, delegatedSupervisor: undefined };
+        }
+        return u;
+      });
+      setPortalUsers(nextUsers);
+      PortalService.saveUsers(nextUsers);
+      if (delegateUserId && targetUserName) {
+        showToast(
+          `Suplencia activa: "${targetUserName}" ahora puede trabajar temporalmente la prenómina de ${cleanList}.`,
+          'success',
+          'Suplencia Temporal Asignada'
+        );
+      } else {
+        showToast(
+          `Se retiró la suplencia temporal de la lista ${cleanList}.`,
+          'info',
+          'Suplencia Retirada'
+        );
+      }
+    },
+    [portalUsers, showToast]
+  );
+
   // Usar base guardada
   const handleUseSavedEmployees = () => {
     const saved = StorageService.loadSavedEmployees();
@@ -2637,6 +2723,34 @@ export default function App() {
       }
       setStatusType('success');
 
+      // Fase 4: detectar empleados nuevos que vienen en el Excel de Eventos pero aún no existen en el Padrón CemenQtime
+      const detectedMap = result.detectedEmployees || {};
+      const missingFromCatalog: Employee[] = [];
+      Object.keys(result.eventosDB).forEach(rawId => {
+        const normId = normalizeEmployeeId(rawId) || rawId;
+        if (!normId || empleadosDB[normId] || empleadosDB[rawId]) return;
+        const meta = detectedMap[rawId] || detectedMap[normId];
+        missingFromCatalog.push({
+          id: normId,
+          nombre: meta?.nombre || `Colaborador #${normId}`,
+          jefe: meta?.area ? normalizeSupervisorName(meta.area) : 'SIN ASIGNAR',
+          horario: 'ADMO',
+          status: 'activo',
+          origenArchivo: file.name,
+        });
+      });
+      if (missingFromCatalog.length > 0) {
+        setPendingNewEmployees({
+          employees: missingFromCatalog,
+          fileName: file.name,
+          skippedCount: Object.keys(result.eventosDB).length - missingFromCatalog.length,
+        });
+        showToast(
+          `Se detectaron ${missingFromCatalog.length} colaborador(es) nuevos en el archivo de eventos. Asígnales supervisor y horario para darlos de alta.`,
+          'info',
+          'Nuevos Colaboradores Detectados'
+        );
+      }
     } catch (err: any) {
       console.error(err);
       setStatusMessage(`✗ Error al cargar eventos: ${err.message || 'Verifica el archivo Excel'}`);
@@ -6237,6 +6351,7 @@ export default function App() {
                     onDeleteEmployee={handleDeleteEmployee}
                     onRenameSupervisorList={handleRenameSupervisorList}
                     onDeleteSupervisorLists={handleDeleteSupervisorLists}
+                    onAssignListDelegation={handleAssignListDelegation}
                   />
                 )}
 

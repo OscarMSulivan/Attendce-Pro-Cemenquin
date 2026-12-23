@@ -291,7 +291,9 @@ export function sanitizePortalStateForUser(
     for (const [k, emp] of Object.entries(db.empleadosDB)) {
       if (!emp || typeof emp !== 'object') continue;
       const empObj = emp as Record<string, any>;
-      const inList = matchesAllowedList(empObj.jefe) || matchesAllowedList(empObj.supervisor);
+      const uid = String(user?.id || '');
+      const inDirectOwner = Boolean(uid && empObj.supervisorUserId && String(empObj.supervisorUserId) === uid);
+      const inList = inDirectOwner || matchesAllowedList(empObj.jefe) || matchesAllowedList(empObj.supervisor);
       const inDept = managedDepts.size > 0 && managedDepts.has(normalizeScopeKey(empObj.departamento));
       const inGerencia =
         allowedGerencias.size > 0 && allowedGerencias.has(normalizeScopeKey(empObj.gerencia));

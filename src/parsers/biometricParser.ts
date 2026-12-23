@@ -11,6 +11,7 @@ import { ENTRADAS_PRIORIDAD, SALIDAS_PRIORIDAD, timeToMinutes } from '../core/ev
 export interface ParseBiometricResult {
   eventosDB: EventsDB;
   totalEventos: number;
+  detectedEmployees?: Record<string, { id: string; nombre: string; area?: string }>;
 }
 
 /**
@@ -108,6 +109,8 @@ export async function parseBiometricEventsFile(
   // 1. Buscar la fila de encabezados
   let headerRowIdx = -1;
   let colCodigoEmpleado = 0;
+  let colNombre = -1;
+  let colArea = -1;
   let colIdEmpleado = 7;
   let colFechaHora = 15;
   let colCodigoEvento = 19;
@@ -127,6 +130,10 @@ export async function parseBiometricEventsFile(
         const text = String(cell || '').toLowerCase().trim();
         if (text === 'codigoempleado' || text === 'código' || text === 'codigo') {
           colCodigoEmpleado = idx;
+        } else if (text.includes('nombrelargo') || text === 'nombre' || text === 'empleado') {
+          colNombre = idx;
+        } else if (text === 'area' || text === 'área' || text === 'supervisor') {
+          colArea = idx;
         } else if (text.includes('idempleadoregistrado') || (text.includes('idempleado') && !text.includes('area'))) {
           colIdEmpleado = idx;
         } else if (text.includes('fechahora') || text === 'fecha' || text === 'checada') {
@@ -146,6 +153,7 @@ export async function parseBiometricEventsFile(
   }
 
   const eventosDB: EventsDB = {};
+  const detectedEmployees: Record<string, { id: string; nombre: string; area?: string }> = {};
   let totalEventos = 0;
   let lastValidId = '';
 
@@ -175,6 +183,16 @@ export async function parseBiometricEventsFile(
 
     const rawFechaHora = row[colFechaHora];
     if (!id || !rawFechaHora) continue;
+
+    if (!detectedEmployees[id]) {
+      const rawName = colNombre >= 0 ? String(row[colNombre] || '').trim() : '';
+      const rawArea = colArea >= 0 ? String(row[colArea] || '').trim() : '';
+      detectedEmployees[id] = {
+        id,
+        nombre: rawName || `Colaborador #${id}`,
+        ...(rawArea ? { area: rawArea } : {}),
+      };
+    }
 
     const codigoEvento = String(row[colCodigoEvento] || '').trim().toUpperCase();
     const descripcion = String(row[colDescripcion] || '').trim().toUpperCase();
@@ -245,7 +263,7 @@ export async function parseBiometricEventsFile(
     totalEventos++;
   }
 
-  return { eventosDB, totalEventos };
+  return { eventosDB, totalEventos, detectedEmployees };
 }
 
 /**
