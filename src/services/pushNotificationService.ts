@@ -69,6 +69,8 @@ class PushNotificationManager {
   private eventSource: EventSource | null = null;
   private broadcastChannel: BroadcastChannel | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private streamEnabled = false;
   private listeners = new Set<(payload: RealtimePortalPayload) => void>();
   private navListeners = new Set<(data: { targetTab?: string; supervisor?: string; semana?: number }) => void>();
   private clientTabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -244,8 +246,26 @@ class PushNotificationManager {
     }
   }
 
+  disconnectRealtimeStream(): void {
+    this.streamEnabled = false;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.eventSource) {
+      try {
+        this.eventSource.close();
+      } catch {
+        // ignore
+      }
+      this.eventSource = null;
+    }
+  }
+
   connectRealtimeStream(): void {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
+    this.streamEnabled = true;
 
     // 1. BroadcastChannel para sincronización instantánea entre pestañas del mismo navegador
     if ('BroadcastChannel' in window && !this.broadcastChannel) {
@@ -264,15 +284,29 @@ class PushNotificationManager {
     // 2. Server-Sent Events (SSE) para recibir eventos push en tiempo real desde el servidor Express
     if (this.eventSource) return;
 
+    const BACKOFF_MS = [5000, 15000, 30000, 60000, 120000];
+
     const connectSSE = () => {
+      if (!this.streamEnabled || this.eventSource) return;
       try {
         const es = new EventSource(`/api/notifications/stream?clientId=${encodeURIComponent(this.clientTabId)}`);
         this.eventSource = es;
 
+        es.onopen = () => {
+          this.reconnectAttempts = 0;
+        };
+
+        es.addEventListener('session_expired', () => {
+          this.disconnectRealtimeStream();
+        });
+
         es.onmessage = (event) => {
           try {
             const payload = JSON.parse(event.data) as RealtimePortalPayload & { senderTabId?: string };
-            if (!payload || payload.type === 'connected') return;
+            if (!payload || payload.type === 'connected') {
+              this.reconnectAttempts = 0;
+              return;
+            }
             if (payload.senderTabId && payload.senderTabId === this.clientTabId) return;
             this.listeners.forEach((cb) => cb(payload));
           } catch {
@@ -281,10 +315,39 @@ class PushNotificationManager {
         };
 
         es.onerror = () => {
-          es.close();
+          try {
+            es.close();
+          } catch {
+            // ignore
+          }
           this.eventSource = null;
+          if (!this.streamEnabled) return;
+          if (this.reconnectAttempts >= BACKOFF_MS.length) {
+            // Detener reconexiones infinitas si el servidor sigue rechazando
+            this.streamEnabled = false;
+            return;
+          }
+          const delay = BACKOFF_MS[this.reconnectAttempts++];
           if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-          this.reconnectTimer = setTimeout(connectSSE, 3500);
+          this.reconnectTimer = setTimeout(async () => {
+            if (!this.streamEnabled) return;
+            // Verificar sesión antes de reabrir EventSource para evitar tormentas de HTTP 401
+            try {
+              const authCheck = await fetch('/api/auth/me', { cache: 'no-store' });
+              if (authCheck.status === 401 || authCheck.status === 403) {
+                this.disconnectRealtimeStream();
+                return;
+              }
+              const data = await authCheck.json().catch(() => null);
+              if (!data || !data.authenticated) {
+                this.disconnectRealtimeStream();
+                return;
+              }
+            } catch {
+              // Error de red temporal: permitir reintento con backoff
+            }
+            connectSSE();
+          }, delay);
         };
       } catch {
         // ignore SSE error
@@ -310,6 +373,9 @@ class PushNotificationManager {
     this.connectRealtimeStream();
     return () => {
       this.listeners.delete(callback);
+      if (this.listeners.size === 0) {
+        this.disconnectRealtimeStream();
+      }
     };
   }
 

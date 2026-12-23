@@ -351,7 +351,18 @@ function transformBase64FieldsDeep(
 
 let cachedMemoryDb: ServerPortalDatabase | null = null;
 let cachedDiskMtimeMs = 0;
-const cachedStateByTier = new Map<string, { json: string; gzip: Buffer | null }>();
+const MAX_STATE_CACHE_TIERS = 8;
+const cachedStateByTier = new Map<string, { gzip: Buffer; json?: string }>();
+
+function setCachedStateTier(tier: string, entry: { gzip: Buffer; json?: string }): void {
+  if (cachedStateByTier.has(tier)) {
+    cachedStateByTier.delete(tier);
+  } else if (cachedStateByTier.size >= MAX_STATE_CACHE_TIERS) {
+    const oldestKey = cachedStateByTier.keys().next().value;
+    if (oldestKey !== undefined) cachedStateByTier.delete(oldestKey);
+  }
+  cachedStateByTier.set(tier, entry);
+}
 
 function invalidatePortalStateHttpCache(): void {
   cachedStateByTier.clear();
@@ -1371,7 +1382,7 @@ async function checkAndSendExpiringReminders(options?: {
 }
 
 // Clientes conectados en tiempo real mediante Server-Sent Events (SSE) para Web Push sin recargar la página
-const sseClients = new Set<{ id: string; res: express.Response }>();
+const sseClients = new Set<{ id: string; userId?: string; sid?: string; res: express.Response }>();
 
 function broadcastRealtimeEvent(payload: Record<string, unknown>) {
   if (sseClients.size === 0) return;
@@ -1546,6 +1557,13 @@ async function startServer() {
     const payload = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
     // Si el mismo navegador presenta exactamente el mismo sid vigente, no es otro dispositivo
     if (payload && String(payload.uid) === String(userId) && payload.sid === active.sid) {
+      return false;
+    }
+    // Si es exactamente la misma IP y el mismo navegador (p. ej. cerró pestaña abruptamente o expiró cookie local),
+    // permitir reemplazar su propia sesión sin bloquearlo con 409 durante 6 minutos
+    const reqIp = getClientIp(req);
+    const reqUa = String(req.headers['user-agent'] || '').slice(0, 180);
+    if (reqIp && reqUa && active.ip === reqIp && active.userAgent === reqUa) {
       return false;
     }
     return true;
@@ -1775,85 +1793,209 @@ async function startServer() {
 
   // Stream de eventos en tiempo real (Server-Sent Events) para notificaciones Push sin refrescar la página
   app.get('/api/notifications/stream', requireAuth, (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const userId = String(authUser?.id || '');
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const tokenPayload = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
+      const sid = tokenPayload?.sid ? String(tokenPayload.sid) : undefined;
 
-    const clientId = String(req.query.clientId || `sse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-    const clientEntry = { id: clientId, res };
-    sseClients.add(clientEntry);
+      // Limitar a máximo 4 streams SSE simultáneos por usuario (cerrar los más antiguos para evitar fugas)
+      if (userId) {
+        const sameUserClients = Array.from(sseClients).filter(c => c.userId === userId);
+        while (sameUserClients.length >= 4) {
+          const oldest = sameUserClients.shift();
+          if (oldest) {
+            sseClients.delete(oldest);
+            try {
+              oldest.res.end();
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
 
-    res.write(
-      `data: ${JSON.stringify({
-        type: 'connected',
-        clientId,
-        timestamp: new Date().toISOString(),
-      })}\n\n`
-    );
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
 
-    const heartbeat = setInterval(() => {
-      try {
-        res.write(': heartbeat\n\n');
-      } catch {
+      const clientId = String(req.query.clientId || `sse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+      const clientEntry = { id: clientId, userId, sid, res };
+      sseClients.add(clientEntry);
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'connected',
+          clientId,
+          timestamp: new Date().toISOString(),
+        })}\n\n`
+      );
+
+      const cleanup = () => {
         clearInterval(heartbeat);
         sseClients.delete(clientEntry);
-      }
-    }, 25000);
+      };
 
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      sseClients.delete(clientEntry);
-    });
+      const heartbeat = setInterval(() => {
+        try {
+          if (res.writableEnded || res.destroyed) {
+            cleanup();
+            return;
+          }
+          // Cerrar stream limpiamente si la sesión del usuario expiró o cambió de sid
+          if (userId) {
+            const active = getActiveSessionForUser(userId);
+            if (!active || (sid && active.sid !== sid)) {
+              try {
+                res.write('event: session_expired\ndata: {}\n\n');
+                res.end();
+              } catch {
+                // ignore
+              }
+              cleanup();
+              return;
+            }
+          }
+          res.write(': heartbeat\n\n');
+        } catch {
+          cleanup();
+        }
+      }, 25000);
+
+      req.on('close', cleanup);
+      res.on('error', cleanup);
+    } catch {
+      if (!res.headersSent) {
+        res.status(204).end();
+      } else {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
+    }
   });
 
-  // Obtener el estado centralizado del portal (sanitizado por rol y con compresión GZIP cacheada por nivel)
+  // Servir foto de checada de campo bajo demanda (evita incrustar cientos de KB base64 en /api/portal/state)
+  app.get('/api/field-checkins/:id/photo', requireAuth, (req, res) => {
+    try {
+      const authUser = (req as any).authUser as Record<string, any>;
+      const recordId = String(req.params.id || '').trim();
+      if (!recordId) return res.status(400).end();
+      const db = readDatabase();
+      const visible = sanitizePortalStateForUser(db as Record<string, any>, authUser);
+      const list = Array.isArray(visible.fieldCheckins) ? visible.fieldCheckins : [];
+      const rec = list.find((fc: any) => fc && String(fc.id) === recordId);
+      const rawPhoto = typeof rec?.photoBase64 === 'string' ? rec.photoBase64 : '';
+      if (!rawPhoto) return res.status(404).end();
+
+      const match = rawPhoto.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      const mime = match ? match[1] : 'image/jpeg';
+      const b64 = match ? match[2] : rawPhoto;
+      const buf = Buffer.from(b64, 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(buf);
+    } catch {
+      return res.status(500).end();
+    }
+  });
+
+  // Compacta el estado antes de enviarlo por HTTP sin afectar funcionalidad en UI
+  function compactPortalStateForHttp(sanitized: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = { ...sanitized };
+
+    // 1. Dispersiones: omitir reportesSnapshot en semanas cerradas/canceladas y registrosCrudosDia redundantes
+    if (Array.isArray(out.dispersals)) {
+      out.dispersals = out.dispersals.map((d: any) => {
+        if (!d || typeof d !== 'object') return d;
+        if (d.cerrada || d.cancelada) {
+          const { reportesSnapshot: _omitted, ...meta } = d;
+          return meta;
+        }
+        if (!Array.isArray(d.reportesSnapshot)) return d;
+        return {
+          ...d,
+          reportesSnapshot: d.reportesSnapshot.map((rep: any) => ({
+            ...rep,
+            dias: Array.isArray(rep?.dias)
+              ? rep.dias.map((day: any) => {
+                  if (!day || typeof day !== 'object') return day;
+                  const { registrosCrudosDia: _rc, ...cleanDay } = day;
+                  return cleanDay;
+                })
+              : rep?.dias,
+          })),
+        };
+      });
+    }
+
+    // 2. Checadas de campo: reemplazar data URI base64 gigante por URL autenticada bajo demanda
+    if (Array.isArray(out.fieldCheckins)) {
+      out.fieldCheckins = out.fieldCheckins.map((fc: any) => {
+        if (!fc || typeof fc !== 'object') return fc;
+        if (typeof fc.photoBase64 === 'string' && fc.photoBase64.startsWith('data:image/')) {
+          return {
+            ...fc,
+            photoBase64: `/api/field-checkins/${encodeURIComponent(String(fc.id))}/photo`,
+          };
+        }
+        return fc;
+      });
+    }
+
+    // 3. Limitar historial de emailLogs en el payload inicial
+    if (Array.isArray(out.emailLogs) && out.emailLogs.length > 30) {
+      out.emailLogs = out.emailLogs.slice(0, 30);
+    }
+
+    return out;
+  }
+
+  // Obtener el estado centralizado del portal (sanitizado por rol, compactado y con caché LRU GZIP)
   app.get('/api/portal/state', requireAuth, (req, res) => {
     const authUser = (req as any).authUser as Record<string, any>;
     const tier = getStateCacheTier(authUser);
-    const db = readDatabase();
-    let cached = cachedStateByTier.get(tier);
-    if (!cached) {
-      const sanitized = sanitizePortalStateForUser(db as Record<string, any>, authUser);
-      cached = {
-        json: JSON.stringify({
-          ...sanitized,
-          serverInfo: {
-            uptime: Math.round(process.uptime()),
-          },
-        }),
-        gzip: null,
-      };
-      cachedStateByTier.set(tier, cached);
-    }
-
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Vary', 'Accept-Encoding');
 
+    const cached = cachedStateByTier.get(tier);
+    if (cached && acceptEncoding.includes('gzip')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.send(cached.gzip);
+    }
+
+    const db = readDatabase();
+    const sanitized = compactPortalStateForHttp(
+      sanitizePortalStateForUser(db as Record<string, any>, authUser)
+    );
+    const jsonPayload = JSON.stringify({
+      ...sanitized,
+      serverInfo: {
+        uptime: Math.round(process.uptime()),
+      },
+    });
+
     if (acceptEncoding.includes('gzip')) {
-      if (cached.gzip) {
-        res.setHeader('Content-Encoding', 'gzip');
-        return res.send(cached.gzip);
-      }
-      const payloadToCompress = cached.json;
-      zlib.gzip(payloadToCompress, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+      zlib.gzip(jsonPayload, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
         if (err) {
-          return res.send(payloadToCompress);
+          return res.send(jsonPayload);
         }
-        const entry = cachedStateByTier.get(tier);
-        if (entry && entry.json === payloadToCompress) {
-          entry.gzip = compressed;
-        }
+        // Guardar únicamente el buffer GZIP en caché LRU (sin duplicar el string JSON de varios MB en RAM)
+        setCachedStateTier(tier, { gzip: compressed });
         res.setHeader('Content-Encoding', 'gzip');
         return res.send(compressed);
       });
       return;
     }
 
-    return res.send(cached.json);
+    return res.send(jsonPayload);
   });
 
   // Sincronizar cambios (usuarios, listas asignadas, incidencias, liberaciones, dispersiones, notificaciones y nómina activa)
@@ -3431,22 +3573,33 @@ async function startServer() {
       const result = await checkAndSendExpiringReminders({
         forceTest: Boolean(forceTest),
       });
-      const db = readDatabase();
       if (result.remindersSent > 0) {
+        const db = readDatabase();
+        const compactDispersals = Array.isArray(db.dispersals)
+          ? db.dispersals.map((d: any) => {
+              if (!d || typeof d !== 'object') return d;
+              const { reportesSnapshot: _s, ...meta } = d;
+              return meta;
+            })
+          : [];
         broadcastRealtimeEvent({
           type: 'expiring_reminder',
           summary: `Se enviaron ${result.remindersSent} alerta(s) por vencimiento próximo de nómina`,
           state: {
-            dispersals: db.dispersals,
+            dispersals: compactDispersals,
             notifications: db.notifications,
           },
         });
+        return res.json({
+          ok: true,
+          ...result,
+          dispersals: compactDispersals,
+          notifications: db.notifications,
+        });
       }
-      res.json({
+      return res.json({
         ok: true,
         ...result,
-        dispersals: db.dispersals,
-        notifications: db.notifications,
       });
     } catch (err: any) {
       res.status(200).json({
@@ -3462,11 +3615,18 @@ async function startServer() {
       .then((result) => {
         if (result.remindersSent > 0) {
           const db = readDatabase();
+          const compactDispersals = Array.isArray(db.dispersals)
+            ? db.dispersals.map((d: any) => {
+                if (!d || typeof d !== 'object') return d;
+                const { reportesSnapshot: _s, ...meta } = d;
+                return meta;
+              })
+            : [];
           broadcastRealtimeEvent({
             type: 'expiring_reminder',
             summary: `Se enviaron ${result.remindersSent} alerta(s) automáticas por vencimiento próximo`,
             state: {
-              dispersals: db.dispersals,
+              dispersals: compactDispersals,
               notifications: db.notifications,
             },
           });

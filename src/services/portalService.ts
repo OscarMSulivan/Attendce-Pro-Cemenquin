@@ -289,13 +289,17 @@ export class PortalService {
         };
       });
     }
+    const controller = !useKeepalive && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 25000) : null;
     fetch('/api/portal/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(wirePayload),
       keepalive: useKeepalive,
+      ...(controller ? { signal: controller.signal } : {}),
     })
       .then((res) => {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
         if (useKeepalive) return;
         if (!res.ok) {
           window.dispatchEvent(
@@ -314,6 +318,7 @@ export class PortalService {
         window.dispatchEvent(new CustomEvent('cemenqtime:sync-ok'));
       })
       .catch(() => {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
         if (useKeepalive) return;
         window.dispatchEvent(
           new CustomEvent('cemenqtime:sync-error', {
@@ -454,6 +459,8 @@ export class PortalService {
     };
   }
 
+  private static inFlightStateFetch: Promise<any> | null = null;
+
   /**
    * Obtiene el estado centralizado desde el servidor Express (/api/portal/state)
    * fusionando usuarios, liberaciones, dispersiones e incidencias con localStorage para nunca perder datos tras un push.
@@ -480,10 +487,17 @@ export class PortalService {
     serverInfo?: { hostname: string; uptime: number; storagePath: string };
   } | null> {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return null;
-    try {
-      const res = await fetch('/api/portal/state');
-      if (!res.ok) return null;
-      const data = await res.json();
+    if (this.inFlightStateFetch) return this.inFlightStateFetch;
+    const run = (async () => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? window.setTimeout(() => controller.abort(), 20000) : null;
+      try {
+        const res = await fetch('/api/portal/state', {
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
 
       // 1. Fusión acumulativa de Usuarios (igual que horarios: local + servidor respetando deletedUserIds)
       const localUsers = this.loadUsers();
@@ -640,9 +654,15 @@ export class PortalService {
         }
       }
       return data;
-    } catch {
-      return null;
-    }
+      } catch {
+        return null;
+      } finally {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        this.inFlightStateFetch = null;
+      }
+    })();
+    this.inFlightStateFetch = run;
+    return run;
   }
 
   static normalizeUserRecord(u: PortalUser): PortalUser {

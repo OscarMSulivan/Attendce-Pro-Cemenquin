@@ -1140,9 +1140,12 @@ export default function App() {
     [dispersals]
   );
 
-  // Revisión periódica (cada 3 min, pausada si la pestaña está oculta) de alertas por vencimiento
+  // Revisión periódica (cada 3 min, solo Admin/RH y pausada si la pestaña está oculta) de alertas por vencimiento
   useEffect(() => {
-    if (!isServerHydrated || !hasActiveDispersalWithDeadline) return;
+    const canCheckExpiring = currentUser?.role === 'admin' || currentUser?.role === 'rh';
+    if (!isAuthenticated || isSessionLocked || !isServerHydrated || !canCheckExpiring || !hasActiveDispersalWithDeadline) {
+      return;
+    }
 
     const checkExpiring = () => {
       if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
@@ -1176,7 +1179,7 @@ export default function App() {
     checkExpiring();
     const interval = setInterval(checkExpiring, 180000);
     return () => clearInterval(interval);
-  }, [isServerHydrated, hasActiveDispersalWithDeadline, showToast]);
+  }, [isAuthenticated, isSessionLocked, isServerHydrated, currentUser?.role, hasActiveDispersalWithDeadline, showToast]);
 
   // Sincronización automática de incidencias y vacaciones aprobadas con el motor de cálculo (solo si hay cambios reales)
   useEffect(() => {
@@ -1273,6 +1276,10 @@ export default function App() {
 
   // Suscripción a eventos en tiempo real (Server-Sent Events + BroadcastChannel + Web Push API) sin recargar la página
   useEffect(() => {
+    if (!isAuthenticated || isSessionLocked) {
+      PushNotificationService.disconnectRealtimeStream();
+      return;
+    }
     PushNotificationService.initServiceWorker();
 
     const unsubNav = PushNotificationService.onNotificationNavigate(data => {
@@ -1641,7 +1648,7 @@ export default function App() {
       unsubNav();
       unsubStream();
     };
-  }, [isAuthenticated, currentUser, showToast, applyIncomingPresence]);
+  }, [isAuthenticated, isSessionLocked, currentUser, showToast, applyIncomingPresence]);
 
   // ---------------------------------------------------------------------------
   // REPORTERO LIGERO EN VIVO PARA "THE OFFICE" (WATCHER DE PIXEL HQ — 0% CPU)
