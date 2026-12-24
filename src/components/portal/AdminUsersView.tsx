@@ -19,7 +19,7 @@ import {
   getUserAllowedModules,
   userHasModuleAccess,
 } from '../../types/portal';
-import { DEFAULT_OVERTIME_RULES, OvertimeRulesConfig } from '../../types/attendance';
+import { DEFAULT_OVERTIME_RULES, Employee, OvertimeRulesConfig, isEmployeeActive } from '../../types/attendance';
 import { OvertimeConfigContent } from '../OvertimeConfigModal';
 import { AuditLogPanel } from './AuditLogPanel';
 import { AccountTwoFactorCard } from './AccountTwoFactorCard';
@@ -64,6 +64,7 @@ import {
 
 interface AdminUsersViewProps {
   users: PortalUser[];
+  empleadosDB?: Record<string, Employee>;
   supervisorsInCatalog: string[];
   availableGerencias?: string[];
   departmentsCatalog?: DepartmentRecord[];
@@ -105,6 +106,7 @@ type ModalSectionTab = 'cuenta' | 'nomina_listas' | 'modulos';
 
 export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   users,
+  empleadosDB = {},
   supervisorsInCatalog,
   availableGerencias = [],
   departmentsCatalog = [],
@@ -124,6 +126,37 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   onUserPatched,
   onShowToast,
 }) => {
+  const normEmpLookup = (val?: string) =>
+    String(val || '')
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .toUpperCase();
+
+  const catalogEmployeesList = Object.values(empleadosDB)
+    .filter(e => e && isEmployeeActive(e))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+
+  const findLinkedEmployee = (empId?: string, userName?: string): Employee | undefined => {
+    const cleanId = String(empId || '').trim();
+    if (cleanId) {
+      const padded = /^\d+$/.test(cleanId) ? cleanId.padStart(5, '0') : cleanId;
+      const direct = empleadosDB[padded] || empleadosDB[cleanId];
+      if (direct) return direct;
+      const stripped = cleanId.replace(/^0+/, '');
+      const byNorm = Object.values(empleadosDB).find(
+        e => e && String(e.id || '').replace(/^0+/, '') === stripped
+      );
+      if (byNorm) return byNorm;
+    }
+    const cleanName = normEmpLookup(userName);
+    if (cleanName) {
+      return Object.values(empleadosDB).find(e => e && normEmpLookup(e.nombre) === cleanName);
+    }
+    return undefined;
+  };
+
   const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
   const [manualInviteInfo, setManualInviteInfo] = useState<{
     name: string;
@@ -559,6 +592,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [delegatedSupervisor, setDelegatedSupervisor] = useState('');
   const [active, setActive] = useState(true);
   const [notes, setNotes] = useState('');
+  const [employeePickerQuery, setEmployeePickerQuery] = useState('');
+  const [createOwnSupervisorList, setCreateOwnSupervisorList] = useState(true);
 
   const getDefaultModulesForRole = (targetRole: UserRole): PortalModule[] => {
     if (targetRole === 'admin') {
@@ -595,12 +630,12 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setShowPassword(false);
     setEmail('');
     setEmployeeId('');
+    setEmployeePickerQuery('');
     setRole(presetRole);
     setSelectedRoles([presetRole]);
     setAllowedModules(getDefaultModulesForRole(presetRole));
-    const initialList =
-      presetRole === 'supervisor' && supervisorsInCatalog[0] ? [supervisorsInCatalog[0]] : [];
-    setAssignedLists(initialList);
+    setAssignedLists([]);
+    setCreateOwnSupervisorList(presetRole === 'supervisor');
     setCustomListInput('');
     setIsGerente(false);
     setGerenciaNombre('');
@@ -628,6 +663,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setShowPassword(false);
     setEmail(u.email);
     setEmployeeId(u.employeeId || '');
+    setEmployeePickerQuery('');
+    setCreateOwnSupervisorList(false);
     const initialRoles: UserRole[] =
       Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
     setRole(initialRoles[0]);
@@ -780,7 +817,12 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         : employeeId.trim()
       : undefined;
 
-    const finalRoles: UserRole[] = selectedRoles.length > 0 ? selectedRoles : [role];
+    const finalRoles: UserRole[] = Array.from(
+      new Set([
+        ...(selectedRoles.length > 0 ? selectedRoles : [role]),
+        ...(createOwnSupervisorList ? (['supervisor'] as UserRole[]) : []),
+      ])
+    );
     const primaryRole: UserRole = finalRoles[0];
 
     const baseModules: PortalModule[] =
@@ -790,6 +832,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         ? [...allowedModules]
         : getDefaultModulesForRole(primaryRole);
 
+    if (createOwnSupervisorList && !baseModules.includes('trabajar_listas')) {
+      baseModules.push('trabajar_listas');
+    }
     if (isGerente && !baseModules.includes('calibracion')) {
       baseModules.push('calibracion');
     }
@@ -797,12 +842,19 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     const finalModules: PortalModule[] = Array.from(new Set(baseModules));
 
     const hasWorkListsAccess =
+      createOwnSupervisorList ||
       finalRoles.includes('supervisor') ||
       finalModules.includes('trabajar_listas') ||
       finalModules.includes('evaluaciones');
 
+    const ownListName = createOwnSupervisorList ? name.trim().toUpperCase() : '';
     const cleanLists = hasWorkListsAccess
-      ? assignedLists.map(l => l.trim().toUpperCase()).filter(Boolean)
+      ? Array.from(
+          new Set([
+            ...(ownListName ? [ownListName] : []),
+            ...assignedLists.map(l => l.trim().toUpperCase()).filter(Boolean),
+          ])
+        )
       : [];
 
     const cleanGerenciaTitle = isGerente ? gerenciaNombre.trim() || name.trim() : undefined;
@@ -1503,6 +1555,41 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                     </>
                                   )}
                                 </div>
+                                {(() => {
+                                  const linkedEmp = findLinkedEmployee(u.employeeId, u.name);
+                                  if (linkedEmp) {
+                                    return (
+                                      <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-[#A9DFD8]/10 border border-[#A9DFD8]/25 text-[11px]">
+                                        <UserCheck className="w-3 h-3 text-[#A9DFD8] shrink-0" />
+                                        <span className="text-slate-200 font-semibold">
+                                          Empleado <strong className="font-mono text-[#A9DFD8]">#{linkedEmp.id}</strong>
+                                          {linkedEmp.jefe ? (
+                                            <>
+                                              {' '}asignado con{' '}
+                                              <strong className="text-white">{linkedEmp.jefe}</strong>
+                                            </>
+                                          ) : (
+                                            ' (sin supervisor en padrón)'
+                                          )}
+                                        </span>
+                                        {(linkedEmp.puesto || linkedEmp.departamento) && (
+                                          <span className="text-[#87888C]">
+                                            · {[linkedEmp.puesto, linkedEmp.departamento].filter(Boolean).join(' / ')}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  }
+                                  if (u.employeeId) {
+                                    return (
+                                      <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-300 font-semibold">
+                                        <AlertCircle className="w-3 h-3 shrink-0" />
+                                        <span>ID #{u.employeeId} no encontrado en el Padrón de Empleados</span>
+                                      </div>
+                                    );
+                                  }
+                                  return null;
+                                })()}
                               </div>
                             </div>
                           </td>
@@ -2605,6 +2692,148 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           );
                         })}
                       </div>
+                    </div>
+
+                    {/* Vínculo directo con el Padrón de Empleados */}
+                    {catalogEmployeesList.length > 0 && (() => {
+                      const qEmp = normEmpLookup(employeePickerQuery);
+                      const filteredCatalogEmps = qEmp
+                        ? catalogEmployeesList.filter(
+                            e =>
+                              normEmpLookup(e.id).includes(qEmp) ||
+                              normEmpLookup(e.nombre).includes(qEmp) ||
+                              normEmpLookup(e.jefe).includes(qEmp) ||
+                              normEmpLookup(e.departamento).includes(qEmp)
+                          )
+                        : catalogEmployeesList;
+                      const linkedEmp = findLinkedEmployee(employeeId, editingId ? name : undefined);
+
+                      return (
+                        <div className="p-3.5 rounded-xl bg-[#171821] border border-[#A9DFD8]/25 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5">
+                              <UserCheck className="w-4 h-4 text-[#A9DFD8] shrink-0" />
+                              <span className="text-xs font-extrabold text-white">
+                                Ligar con Empleado del Padrón (toma datos automáticamente)
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-[#87888C]">
+                              {catalogEmployeesList.length} activos en padrón
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#87888C] absolute left-3 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={employeePickerQuery}
+                                onChange={e => setEmployeePickerQuery(e.target.value)}
+                                placeholder="Filtrar padrón por #ID, nombre o supervisor..."
+                                className="w-full pl-8 pr-3 py-2 bg-[#21222D] border border-white/[0.1] rounded-lg text-xs text-white placeholder-[#87888C] outline-none focus:border-[#A9DFD8]"
+                              />
+                            </div>
+                            <select
+                              value={linkedEmp?.id || ''}
+                              onChange={e => {
+                                const emp = empleadosDB[e.target.value];
+                                if (!emp) return;
+                                setEmployeeId(emp.id);
+                                setName(emp.nombre);
+                                if (emp.correo && (!email.trim() || !editingId)) {
+                                  setEmail(emp.correo);
+                                }
+                                if (!editingId && !username.trim()) {
+                                  setUsername(emp.id);
+                                }
+                              }}
+                              className="w-full px-3 py-2 bg-[#21222D] border border-white/[0.1] rounded-lg text-xs font-semibold text-white outline-none focus:border-[#A9DFD8] cursor-pointer"
+                            >
+                              <option value="">-- Seleccionar colaborador del padrón --</option>
+                              {filteredCatalogEmps.slice(0, 150).map(emp => (
+                                <option key={emp.id} value={emp.id}>
+                                  #{emp.id} — {emp.nombre} {emp.jefe ? `(Con: ${emp.jefe})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Reafirmación visual del vínculo en padrón */}
+                          {linkedEmp ? (
+                            <div className="px-3 py-2 rounded-lg bg-[#A9DFD8]/10 border border-[#A9DFD8]/30 text-[11px] space-y-1">
+                              <div className="flex items-center gap-1.5 text-slate-100 font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-[#A9DFD8] shrink-0" />
+                                <span>
+                                  Confirmación Padrón: El empleado{' '}
+                                  <strong className="font-mono text-[#A9DFD8]">#{linkedEmp.id}</strong> (
+                                  {linkedEmp.nombre}) está asignado con{' '}
+                                  <strong className="text-white">
+                                    {linkedEmp.jefe || 'SIN SUPERVISOR ASIGNADO'}
+                                  </strong>
+                                  .
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-300 pl-5">
+                                {linkedEmp.puesto && <span>Puesto: {linkedEmp.puesto}</span>}
+                                {linkedEmp.departamento && <span>Depto: {linkedEmp.departamento}</span>}
+                                {linkedEmp.empresa && <span>Empresa: {linkedEmp.empresa}</span>}
+                                {linkedEmp.horario && <span>Horario: {linkedEmp.horario}</span>}
+                              </div>
+                            </div>
+                          ) : employeeId.trim() ? (
+                            <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 flex items-center gap-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                El ID <strong>#{employeeId.trim()}</strong> no coincide con ningún empleado activo del padrón.
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Pregunta explícita: ¿Es Supervisor? → Crear lista oficial a su nombre */}
+                    <div
+                      className={`p-3.5 rounded-xl border transition-colors ${
+                        createOwnSupervisorList
+                          ? 'bg-[#20AEF3]/10 border-[#20AEF3]/40'
+                          : 'bg-[#171821] border-white/[0.08]'
+                      }`}
+                    >
+                      <label className="flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={createOwnSupervisorList}
+                          onChange={e => {
+                            const checked = e.target.checked;
+                            setCreateOwnSupervisorList(checked);
+                            if (checked) {
+                              setSelectedRoles(prev =>
+                                prev.includes('supervisor') ? prev : [...prev, 'supervisor']
+                              );
+                              setAllowedModules(prev =>
+                                prev.includes('trabajar_listas') ? prev : [...prev, 'trabajar_listas']
+                              );
+                            }
+                          }}
+                          className="w-4 h-4 mt-0.5 rounded accent-[#20AEF3]"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-extrabold text-white">
+                              ¿Este usuario es Supervisor? (Crear lista de nómina a su nombre)
+                            </span>
+                            {createOwnSupervisorList && name.trim() && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#20AEF3]/20 border border-[#20AEF3]/40 text-[10px] font-mono font-bold text-[#20AEF3]">
+                                Lista: {name.trim().toUpperCase()}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#87888C] mt-0.5 leading-snug">
+                            Al marcar esta opción, al guardar se creará automáticamente una lista oficial con su nombre para que puedas asignarle colaboradores desde el Padrón de Empleados.
+                          </p>
+                        </div>
+                      </label>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

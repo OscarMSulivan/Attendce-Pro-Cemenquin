@@ -6701,6 +6701,7 @@ export default function App() {
               {portalTab === 'usuarios' && userHasAnyAdminPanelAccess(currentUser) && (
                 <AdminUsersView
                   users={portalUsers}
+                  empleadosDB={empleadosDB}
                   supervisorsInCatalog={supervisorsList}
                   availableGerencias={availableGerencias}
                   departmentsCatalog={departmentsCatalog}
