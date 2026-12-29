@@ -121,6 +121,8 @@ export const BiometricDevicesView: React.FC<BiometricDevicesViewProps> = ({
   const [syncMode, setSyncMode] = useState<BiometricSyncMode>('manual');
   const [pollDelaySec, setPollDelaySec] = useState<number>(300);
   const [timezoneOffset, setTimezoneOffset] = useState<number>(-6);
+  const [selectedDeviceIds, setSelectedDeviceIds] = useState<Set<string>>(new Set());
+  const [isBulkSyncing, setIsBulkSyncing] = useState(false);
 
   const clearDeviceSyncTimer = useCallback((deviceId: string) => {
     const existing = syncTimersRef.current.get(deviceId);
@@ -996,6 +998,79 @@ location /iclock/ {
           </div>
         </div>
 
+        {/* Barra de selección múltiple para descarga masiva de checadores */}
+        {devices.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171821] border border-white/[0.08]">
+            <div className="flex items-center gap-3 flex-wrap">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={devices.length > 0 && selectedDeviceIds.size === devices.length}
+                  onChange={e => {
+                    if (e.target.checked) {
+                      setSelectedDeviceIds(new Set(devices.map(d => d.id)));
+                    } else {
+                      setSelectedDeviceIds(new Set());
+                    }
+                  }}
+                  className="w-4 h-4 rounded accent-[#A9DFD8] cursor-pointer"
+                />
+                <span>
+                  {selectedDeviceIds.size > 0
+                    ? `${selectedDeviceIds.size} de ${devices.length} checador(es) seleccionado(s)`
+                    : `Seleccionar todos (${devices.length})`}
+                </span>
+              </label>
+              {selectedDeviceIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDeviceIds(new Set())}
+                  className="text-[11px] font-semibold text-[#87888C] hover:text-white cursor-pointer"
+                >
+                  Limpiar selección
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={selectedDeviceIds.size === 0 || isBulkSyncing}
+              onClick={async () => {
+                const targets = devices.filter(d => selectedDeviceIds.has(d.id));
+                if (targets.length === 0) return;
+                setIsBulkSyncing(true);
+                onShowToast?.(
+                  `Enviando comando de descarga a ${targets.length} checador(es) seleccionados...`,
+                  'info'
+                );
+                try {
+                  for (const dev of targets) {
+                    await handleSyncTcpNow(dev);
+                  }
+                  onShowToast?.(
+                    `Comando de descarga enviado a ${targets.length} checador(es). Observa el avance en cada tarjeta.`,
+                    'success'
+                  );
+                } finally {
+                  setIsBulkSyncing(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+            >
+              {isBulkSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isBulkSyncing
+                  ? 'Enviando descargas...'
+                  : `Descargar checadas (${selectedDeviceIds.size})`}
+              </span>
+            </button>
+          </div>
+        )}
+
         {devices.length === 0 ? (
           <div className="rounded-xl border border-dashed border-white/15 bg-[#171821]/60 p-8 text-center space-y-2">
             <Cpu className="w-8 h-8 text-slate-500 mx-auto" />
@@ -1011,15 +1086,32 @@ location /iclock/ {
             {devices.map(dev => {
               const online = isDeviceRecentlyOnline(dev);
               const isBusy = busyDeviceId === dev.id;
+              const isSelected = selectedDeviceIds.has(dev.id);
               return (
                 <div
                   key={dev.id}
-                  className="rounded-xl border border-white/[0.08] bg-[#171821] p-4 flex flex-col justify-between gap-3"
+                  className={`rounded-xl border bg-[#171821] p-4 flex flex-col justify-between gap-3 transition-colors ${
+                    isSelected ? 'border-[#A9DFD8]/60 ring-1 ring-[#A9DFD8]/25' : 'border-white/[0.08]'
+                  }`}
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={e => {
+                              setSelectedDeviceIds(prev => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(dev.id);
+                                else next.delete(dev.id);
+                                return next;
+                              });
+                            }}
+                            title="Seleccionar este checador para descarga masiva"
+                            className="w-3.5 h-3.5 rounded accent-[#A9DFD8] cursor-pointer shrink-0"
+                          />
                           {renderModeBadge(dev.connectionMode)}
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/[0.06] text-slate-300">
                             {dev.model}
