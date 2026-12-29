@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test scripts/test-biometric.ts scripts/test-evaluations.ts scripts/test-payroll-security.ts scripts/test-security-hardening.ts scripts/test-mysql-layer.ts scripts/test-payroll-lft.ts",
+    "test": "tsx --test scripts/test-biometric.ts scripts/test-evaluations.ts scripts/test-payroll-security.ts scripts/test-security-hardening.ts scripts/test-mysql-layer.ts scripts/test-payroll-lft.ts scripts/test-payroll-email-excel.ts",
     "migrate:mysql": "tsx scripts/migrate-json-to-mysql.ts",
     "backup:mysql": "tsx scripts/backup-mysql.ts"
   },
@@ -23,7 +23,9 @@
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "file-saver": "^2.0.5",
+    "imapflow": "^2.15.3",
     "lucide-react": "^0.546.0",
+    "mailparser": "^3.15.17",
     "motion": "^12.23.24",
     "mysql2": "3.27.0",
     "nodemailer": "^10.4.0",
@@ -34,6 +36,7 @@
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/file-saver": "^2.0.7",
+    "@types/mailparser": "^3.9.0",
     "@types/node": "^22.14.0",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.0",

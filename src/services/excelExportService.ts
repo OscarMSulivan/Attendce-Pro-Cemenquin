@@ -6,6 +6,7 @@
 import ExcelJS from 'exceljs';
 import saveAs from 'file-saver';
 import { EmployeeReport, ProcessedDay } from '../types/attendance';
+import { attachMetadataAndCodesToWorkbook } from './payrollEmailWorkbook';
 
 /**
  * Construye el texto de revisión únicamente cuando:
@@ -683,6 +684,8 @@ export async function buildPayrollExcelFile(
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, '')
     .replace(/[^a-zA-Z0-9]/g, '');
+
+  attachMetadataAndCodesToWorkbook(workbook, reportes, numeroSemana, etiquetaSupervisor);
 
   const nombreArchivo = `area(${nombreLimpio || 'General'})_nomina(${numeroSemana}).xlsx`;
   const buffer = await workbook.xlsx.writeBuffer();

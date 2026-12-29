@@ -55,6 +55,7 @@ import { registerPresenceRoutes } from './server/routes/presenceRoutes';
 import { registerFieldCheckinRoutes } from './server/routes/fieldCheckinRoutes';
 import { registerBiometricRoutes } from './server/routes/biometricRoutes';
 import { registerWhatsappRoutes } from './server/routes/whatsappRoutes';
+import { registerImapInboundRoutes } from './server/routes/imapInboundRoutes';
 import {
   initMysqlSchema,
   isMysqlEnabled,
@@ -3484,8 +3485,9 @@ async function startServer() {
                       </div>
                       ${
                         d.attachmentFilename
-                          ? `<div style="background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: #0f766e;">
-                              📎 <strong>Archivo Excel Adjunto:</strong> ${escapeHtml(d.attachmentFilename)}
+                          ? `<div style="background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 12px; color: #0f766e; line-height: 1.5;">
+                              📎 <strong>Archivo Excel Adjunto:</strong> ${escapeHtml(d.attachmentFilename)}<br/>
+                              <span>Puedes <strong>responder este correo adjuntando el Excel trabajado</strong> (usa la pestaña <em>Códigos e Instrucciones</em>: VAC, INC, PSG, PCG, FAL, CSG, PM, DES) para que el sistema libere tu lista automáticamente. Si a un empleado le faltan <strong>ambas checadas</strong> en un día, la lista se liberará pero deberás subir el formato firmado a RH en el sistema.</span>
                             </div>`
                           : ''
                       }
@@ -4000,6 +4002,16 @@ async function startServer() {
   registerFieldCheckinRoutes(routeCtx);
   registerBiometricRoutes(routeCtx);
   registerWhatsappRoutes(routeCtx);
+  registerImapInboundRoutes({
+    app,
+    requireAdminOrRh,
+    readDatabase: () => readDatabase() as Record<string, any>,
+    writeDatabase: (partial) => writeDatabase(partial as Partial<ServerPortalDatabase>) as Record<string, any>,
+    resolveEmailConfig,
+    broadcastRealtimeEvent,
+    recordAudit: (ev) => recordAudit(ev as AuditEventInput),
+    safeErrorMessage,
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

@@ -133,6 +133,48 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
 
   // Estado del Modal de Configuración SMTP
   const [showSmtpModal, setShowSmtpModal] = useState(false);
+  const [isCheckingInboundMail, setIsCheckingInboundMail] = useState(false);
+  const [inboundMailFeedback, setInboundMailFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleCheckInboundEmails = async () => {
+    setIsCheckingInboundMail(true);
+    setInboundMailFeedback(null);
+    try {
+      const res = await fetch('/api/notifications/check-inbound-emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setInboundMailFeedback({
+          type: 'error',
+          text: data.error || 'No se pudo revisar el buzón de correo.',
+        });
+      } else if (Array.isArray(data.processed) && data.processed.length > 0) {
+        const names = data.processed.map((p: any) => `${p.supervisorName} (Sem ${p.semanaNumero})`).join(', ');
+        setInboundMailFeedback({
+          type: 'success',
+          text: `✓ Se procesaron y liberaron ${data.processed.length} lista(s) por correo: ${names}.`,
+        });
+      } else {
+        setInboundMailFeedback({
+          type: 'info',
+          text: `Buzón revisado (${data.checkedCount || 0} correo(s) nuevos). Sin archivos Excel de nómina pendientes.`,
+        });
+      }
+    } catch {
+      setInboundMailFeedback({
+        type: 'error',
+        text: 'Error de red al consultar el buzón de correo.',
+      });
+    } finally {
+      setIsCheckingInboundMail(false);
+    }
+  };
   const [smtpConfig, setSmtpConfig] = useState<EmailServerConfig>(() => PortalService.loadEmailConfig());
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [smtpTestResult, setSmtpTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -490,6 +532,18 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Botón Revisar Excel recibidos por correo (IMAP) */}
+          <button
+            type="button"
+            disabled={isCheckingInboundMail}
+            onClick={handleCheckInboundEmails}
+            className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-400/35 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+            title="Revisar el buzón de correo ahora mismo para procesar Excel devueltos por supervisores"
+          >
+            <Mail className={`w-3.5 h-3.5 ${isCheckingInboundMail ? 'animate-pulse' : ''}`} />
+            <span>{isCheckingInboundMail ? 'Revisando buzón...' : 'Revisar Excel por correo'}</span>
+          </button>
+
           {/* Botón Configurar Correo SMTP (solo usuarios con permiso smtp_correo) */}
           {canEditSmtp && (
             <button
@@ -555,6 +609,27 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
           </button>
         </div>
       </div>
+
+      {inboundMailFeedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            inboundMailFeedback.type === 'success'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+              : inboundMailFeedback.type === 'error'
+              ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+              : 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
+          }`}
+        >
+          <span>{inboundMailFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setInboundMailFeedback(null)}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Tablero Semáforo Resumen estilo Bento */}
       <div className="rounded-2xl p-5 sm:p-6 bg-white dark:bg-[#21222D] border border-slate-200 dark:border-white/[0.06] shadow-lg transition-colors">

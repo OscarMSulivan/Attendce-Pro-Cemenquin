@@ -1373,27 +1373,70 @@ export class PortalService {
       ...(semanaPeriodo ? { selectedWeek: semanaPeriodo } : {}),
     });
 
-    // Disparar envío automático en servidor Express con credenciales SMTP
+    // Disparar envío automático en servidor Express con credenciales SMTP + Excel adjunto por supervisor
     if (sendCorporateEmail && typeof window !== 'undefined' && window.location.protocol !== 'file:') {
       const resolvedOrigin = (emailCfg.portalUrl || '').trim() || window.location.origin;
-      fetch('/api/notifications/send-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          semanaNumero,
-          semanaPeriodo,
-          dispersadoPor,
-          dispatches: emailDispatches,
-          emailConfig: {
-            ...emailCfg,
+      const snapshotList = Array.isArray(snapshotMeta?.reportesSnapshot)
+        ? snapshotMeta.reportesSnapshot
+        : [];
+      void (async () => {
+        let enrichedDispatches: Array<Record<string, any>> = emailDispatches.map(d => ({ ...d }));
+        if (snapshotList.length > 0) {
+          try {
+            const { generatePayrollExcelBase64 } = await import('./excelExportService');
+            const normSup = (v: unknown) =>
+              String(v || '')
+                .trim()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/\s+/g, ' ')
+                .toUpperCase();
+            enrichedDispatches = await Promise.all(
+              emailDispatches.map(async d => {
+                const targetKey = normSup(d.supervisorName);
+                const supReports = snapshotList.filter(
+                  (r: any) => normSup(r?.empleado?.jefe) === targetKey
+                );
+                if (supReports.length === 0) return { ...d };
+                try {
+                  const { fileName, base64 } = await generatePayrollExcelBase64(
+                    supReports,
+                    semanaNumero,
+                    d.supervisorName
+                  );
+                  return {
+                    ...d,
+                    attachmentFilename: fileName,
+                    attachmentBase64: base64,
+                  };
+                } catch {
+                  return { ...d };
+                }
+              })
+            );
+          } catch {
+            // Si falla la generación de Excel, enviar igualmente el correo de notificación
+          }
+        }
+        await fetch('/api/notifications/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            semanaNumero,
+            semanaPeriodo,
+            dispersadoPor,
+            dispatches: enrichedDispatches,
+            emailConfig: {
+              ...emailCfg,
+              portalUrl: resolvedOrigin,
+            },
             portalUrl: resolvedOrigin,
-          },
-          portalUrl: resolvedOrigin,
-          limiteLiberacion: newDispersal.limiteLiberacion,
-          horasLimite: newDispersal.horasLimite,
-          mensaje: customMsg,
-        }),
-      }).catch(() => {
+            limiteLiberacion: newDispersal.limiteLiberacion,
+            horasLimite: newDispersal.horasLimite,
+            mensaje: customMsg,
+          }),
+        });
+      })().catch(() => {
         // Fallback silencioso en modo local
       });
     }
