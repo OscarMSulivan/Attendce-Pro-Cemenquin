@@ -490,10 +490,14 @@ test('Paquete 3 (C4): validateFieldCheckinEvidence rechaza GPS falso (0,0), baja
     validateFieldCheckinEvidence({ latitude: 0, longitude: 0, accuracyMeters: 15, requireLocation: true }).ok,
     false
   );
-  // Rechaza precisión demasiado baja (> 500m)
+  // Rechaza precisión demasiado baja (> 3000m) y acepta A-GPS en interiores (<= 3000m)
   assert.equal(
-    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 2500, requireLocation: true }).ok,
+    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 5000, requireLocation: true }).ok,
     false
+  );
+  assert.equal(
+    validateFieldCheckinEvidence({ latitude: 20.67, longitude: -103.35, accuracyMeters: 2000, requireLocation: true }).ok,
+    true
   );
   // Rechaza texto renombrado como JPEG (magic bytes inválidos)
   const fakeJpg = `data:image/jpeg;base64,${Buffer.from('NO_SOY_UN_JPEG'.repeat(400)).toString('base64')}`;

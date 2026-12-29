@@ -412,7 +412,7 @@ export function validateFieldCheckinEvidence(input: {
   maxAccuracyMeters?: number;
   minPhotoBytes?: number;
 }): { ok: true } | { ok: false; error: string } {
-  const maxAcc = input.maxAccuracyMeters ?? 500;
+  const maxAcc = input.maxAccuracyMeters ?? 3000;
   const minPhotoBytes = input.minPhotoBytes ?? 4096;
 
   if (input.latitude !== null || input.longitude !== null) {
@@ -434,7 +434,7 @@ export function validateFieldCheckinEvidence(input: {
     ) {
       return {
         ok: false,
-        error: `Precisión GPS insuficiente (${Math.round(input.accuracyMeters)} m; máximo permitido ${maxAcc} m). Muévete a un lugar abierto y reintenta.`,
+        error: `Precisión GPS muy baja (${Math.round(input.accuracyMeters)} m; máximo permitido ${maxAcc} m). Activa "Ubicación precisa" en tu celular o acércate a una puerta/ventana y toca Actualizar.`,
       };
     }
   }
