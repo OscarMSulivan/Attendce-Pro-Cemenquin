@@ -109,7 +109,13 @@ function applyParsedExcelToReports(
         upd.addedPunchesCount > 0 && upd.missingBothOriginally
           ? 'Requiere subir formato firmado a RH en el sistema.'
           : '';
-      const combinedNote = [d.notaSupervisorDia, upd.newNote, formatNote]
+      const teNote =
+        upd.overtimeApproved === true
+          ? 'Tiempo extra autorizado por correo'
+          : upd.overtimeApproved === false
+          ? 'Tiempo extra NO autorizado por correo'
+          : '';
+      const combinedNote = [d.notaSupervisorDia, upd.newNote, teNote, formatNote]
         .map(s => String(s || '').trim())
         .filter(Boolean)
         .filter((v, idx, arr) => arr.indexOf(v) === idx)
@@ -120,13 +126,22 @@ function applyParsedExcelToReports(
         entrada: nextEntrada,
         salida: nextSalida,
         incidencia: nextInc,
+        ...(typeof upd.overtimeApproved === 'boolean'
+          ? { horasExtrasAutorizadas: upd.overtimeApproved }
+          : {}),
         modificadoPorSupervisor: true,
         tipoModificacionSupervisor:
           upd.addedPunchesCount > 0 ? 'checada_manual' : 'incidencia_manual',
         ...(combinedNote ? { notaSupervisorDia: combinedNote } : {}),
       };
     });
-    return repChanged ? { ...rep, dias: nextDias } : rep;
+    if (!repChanged) return rep;
+    const nextTotalExtra = nextDias.reduce(
+      (acc: number, day: any) =>
+        acc + (day?.horasExtrasAutorizadas === true ? Number(day?.hExtra || 0) : 0),
+      0
+    );
+    return { ...rep, dias: nextDias, totalExtra: nextTotalExtra };
   });
 
   return { updated, appliedCount };
@@ -265,6 +280,8 @@ export function registerImapInboundRoutes(deps: ImapInboundRouteDeps): void {
             const summaryNote = [
               `Liberada automáticamente al recibir Excel por correo (${senderEmail || supKey}).`,
               result.dayUpdates.length > 0 ? `${result.dayUpdates.length} día(s) actualizados.` : 'Sin cambios respecto al envío original.',
+              result.overtimeApprovedCount > 0 ? `${result.overtimeApprovedCount} día(s) con Tiempo Extra autorizado.` : '',
+              result.overtimeRejectedCount > 0 ? `${result.overtimeRejectedCount} día(s) con Tiempo Extra NO autorizado.` : '',
               result.autoApprovedCsgCount > 0 ? `${result.autoApprovedCsgCount} Checado sin Gafete auto-aprobado(s).` : '',
               result.pendingFormatCount > 0
                 ? `⚠️ ${result.pendingFormatCount} caso(s) con 2 checadas faltantes requieren formato firmado en RH.`
@@ -285,7 +302,7 @@ export function registerImapInboundRoutes(deps: ImapInboundRouteDeps): void {
                 db.selectedWeek ||
                 '',
               supervisorNombre: supKey,
-              status: 'liberada',
+              status: 'liberado',
               liberadoPor: senderEmail ? `Correo (${senderEmail})` : supKey,
               fechaLiberacion: nowIso,
               empleadosCount: result.totalEmployeesInSheet,

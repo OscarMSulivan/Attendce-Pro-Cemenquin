@@ -93,6 +93,18 @@ function normalizeEmpId(raw: unknown): string {
   return /^\d+$/.test(s) ? String(parseInt(s, 10)).padStart(5, '0') : s.toUpperCase();
 }
 
+export function parseOvertimeApprovalCell(val: unknown): boolean | null {
+  const key = normalizeTextKey(val);
+  if (!key) return null;
+  if (key === 'SI' || key === 'YES' || key === 'TRUE' || key === '1' || key === 'AUTORIZADO' || key === 'AUTORIZAR') {
+    return true;
+  }
+  if (key === 'NO' || key === 'FALSE' || key === '0' || key === 'RECHAZADO' || key === 'NO AUTORIZADO') {
+    return false;
+  }
+  return null;
+}
+
 export interface EmbeddedPayrollMeta {
   version: 1;
   semanaNumero: number;
@@ -107,6 +119,8 @@ export interface EmbeddedPayrollMeta {
       entrada: string;
       salida: string;
       incidencia: string;
+      hExtra?: number;
+      horasExtrasAutorizadas?: boolean;
     }
   >;
 }
@@ -158,9 +172,18 @@ export function attachMetadataAndCodesToWorkbook(
   ruleRow.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
   ruleRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true };
 
+  const teRuleRow = codesSheet.addRow([
+    '⏱️ TIEMPO EXTRA (COLUMNA J — "Autorizar TE"): Selecciona "SI" en el menú desplegable para autorizar el tiempo extra de ese día (se sumará directo a nómina y CONTPAQi®), o "NO" para rechazarlo. Si se deja en blanco, no se autoriza.',
+  ]);
+  codesSheet.mergeCells('A4:C4');
+  teRuleRow.height = 32;
+  teRuleRow.getCell(1).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF065F46' } };
+  teRuleRow.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+  teRuleRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true };
+
   codesSheet.addRow([]);
 
-  const hdr = codesSheet.addRow(['CÓDIGO', 'INCIDENCIA EN SISTEMA', 'USO EN COLUMNA "INCIDENCIA" (COLUMNA J)']);
+  const hdr = codesSheet.addRow(['CÓDIGO', 'INCIDENCIA EN SISTEMA', 'USO EN COLUMNA "INCIDENCIA" (COLUMNA K)']);
   hdr.height = 22;
   for (let c = 1; c <= 3; c++) {
     const cell = hdr.getCell(c);
@@ -200,6 +223,8 @@ export function attachMetadataAndCodesToWorkbook(
         entrada: normalizeExcelTimeCell(d.entrada),
         salida: normalizeExcelTimeCell(d.salida),
         incidencia: String(d.incidencia || '').trim(),
+        hExtra: Number(d.hExtra || 0),
+        horasExtrasAutorizadas: d.horasExtrasAutorizadas,
       };
     }
   }
@@ -229,6 +254,7 @@ export interface ReturnedPayrollDayUpdate {
   newSalida?: string;
   newIncidence?: string;
   newNote?: string;
+  overtimeApproved?: boolean;
   addedPunchesCount: 0 | 1 | 2;
   missingBothOriginally: boolean;
 }
@@ -241,12 +267,15 @@ export interface ParsedReturnedPayrollExcel {
   totalEmployeesInSheet: number;
   pendingFormatCount: number;
   autoApprovedCsgCount: number;
+  overtimeApprovedCount: number;
+  overtimeRejectedCount: number;
 }
 
 /**
  * Lee un archivo Excel devuelto por un supervisor (por correo o carga), lo compara contra
- * la hoja oculta __CEMENQ_META__, aplica códigos de incidencia (VAC, INC, PSG, PCG, FAL, CSG, PM, DES)
- * y genera automáticamente las incidencias de "Checado sin Gafete" para las checadas agregadas.
+ * la hoja oculta __CEMENQ_META__, aplica códigos de incidencia (VAC, INC, PSG, PCG, FAL, CSG, PM, DES),
+ * autoriza/rechaza Tiempo Extra (SI/NO en columna Autorizar TE) y genera automáticamente
+ * las incidencias de "Checado sin Gafete" para las checadas agregadas.
  */
 export async function parseReturnedPayrollExcel(
   buffer: Buffer | ArrayBuffer | Uint8Array,
@@ -287,11 +316,25 @@ export async function parseReturnedPayrollExcel(
   );
   if (!mainSheet) return null;
 
+  // Detectar columnas dinámicamente desde la fila 2 (compatible con formato nuevo 13 cols y legado 12 cols)
+  let colTe: number | null = null;
+  let colInc = 10;
+  let colComment = 12;
+  const headerRow = mainSheet.getRow(2);
+  headerRow.eachCell((cell, colNumber) => {
+    const lbl = normalizeTextKey(cell.value);
+    if (lbl === 'AUTORIZAR TE' || lbl === 'AUTORIZAR TIEMPO EXTRA') colTe = colNumber;
+    else if (lbl === 'INCIDENCIA') colInc = colNumber;
+    else if (lbl === 'COMENTARIOS') colComment = colNumber;
+  });
+
   const dayUpdates: ReturnedPayrollDayUpdate[] = [];
   const autoIncidents: IncidentRequest[] = [];
   const seenEmpIds = new Set<string>();
   let pendingFormatCount = 0;
   let autoApprovedCsgCount = 0;
+  let overtimeApprovedCount = 0;
+  let overtimeRejectedCount = 0;
   const nowIso = new Date().toISOString();
 
   mainSheet.eachRow(row => {
@@ -314,8 +357,9 @@ export async function parseReturnedPayrollExcel(
 
     const cellEnt = normalizeExcelTimeCell(row.getCell(6).value);
     const cellSal = normalizeExcelTimeCell(row.getCell(7).value);
-    const cellIncRaw = String(row.getCell(10).value ?? '').trim();
-    const cellComment = String(row.getCell(12).value ?? '').trim();
+    const cellTeDecision = colTe ? parseOvertimeApprovalCell(row.getCell(colTe).value) : null;
+    const cellIncRaw = String(row.getCell(colInc).value ?? '').trim();
+    const cellComment = String(row.getCell(colComment).value ?? '').trim();
 
     const origHasEnt = Boolean(orig.entrada);
     const origHasSal = Boolean(orig.salida);
@@ -332,7 +376,15 @@ export async function parseReturnedPayrollExcel(
       Boolean(resolvedInc) &&
       normalizeTextKey(resolvedInc) !== normalizeTextKey(orig.incidencia);
 
-    if (changedEnt || changedSal || incidenceChanged || cellComment) {
+    const overtimeChanged =
+      cellTeDecision !== null && cellTeDecision !== orig.horasExtrasAutorizadas;
+
+    if (overtimeChanged) {
+      if (cellTeDecision === true) overtimeApprovedCount++;
+      else overtimeRejectedCount++;
+    }
+
+    if (changedEnt || changedSal || incidenceChanged || overtimeChanged || cellComment) {
       dayUpdates.push({
         empId,
         nombre: orig.nombre,
@@ -340,6 +392,7 @@ export async function parseReturnedPayrollExcel(
         ...(changedEnt ? { newEntrada: cellEnt } : {}),
         ...(changedSal ? { newSalida: cellSal } : {}),
         ...(incidenceChanged && resolvedInc ? { newIncidence: resolvedInc } : {}),
+        ...(overtimeChanged && cellTeDecision !== null ? { overtimeApproved: cellTeDecision } : {}),
         ...(cellComment ? { newNote: cellComment } : {}),
         addedPunchesCount,
         missingBothOriginally,
@@ -391,5 +444,7 @@ export async function parseReturnedPayrollExcel(
     totalEmployeesInSheet: seenEmpIds.size,
     pendingFormatCount,
     autoApprovedCsgCount,
+    overtimeApprovedCount,
+    overtimeRejectedCount,
   };
 }

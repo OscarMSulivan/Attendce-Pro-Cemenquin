@@ -172,7 +172,7 @@ export async function buildPayrollExcelFile(
       : `✓ REPORTE DE ASISTENCIA — SEMANA ${numeroSemana} | SUPERVISOR: ${etiquetaSupervisor.toUpperCase()} (${reportes.length} colaboradores)`;
 
   const bannerRow = worksheet.addRow([bannerTexto]);
-  worksheet.mergeCells(`A${bannerRow.number}:L${bannerRow.number}`);
+  worksheet.mergeCells(`A${bannerRow.number}:M${bannerRow.number}`);
   bannerRow.height = 26;
   bannerRow.eachCell(cell => {
     cell.fill = {
@@ -189,7 +189,7 @@ export async function buildPayrollExcelFile(
     cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   });
 
-  // Fila 2: Encabezado maestro con AutoFiltro activo en A2:L2
+  // Fila 2: Encabezado maestro con AutoFiltro activo en A2:M2
   const masterFilterRow = worksheet.addRow([
     'ID',
     'Colaborador',
@@ -200,6 +200,7 @@ export async function buildPayrollExcelFile(
     'Salida',
     'H. Normal',
     'H. Extra',
+    'Autorizar TE',
     'Incidencia',
     'Revisar',
     'Comentarios'
@@ -228,7 +229,7 @@ export async function buildPayrollExcelFile(
       ? (isNaN(parseInt(emp.empleado.id, 10)) ? emp.empleado.id : emp.empleado.id.padStart(5, '0'))
       : '';
 
-    // 1. Fila de Cabezal del Empleado (Unificada y con color de A a L)
+    // 1. Fila de Cabezal del Empleado (Unificada y con color de A a M)
     const titleRow = worksheet.addRow([
       `#${idFormatted}`,
       emp.empleado.nombre,
@@ -239,13 +240,14 @@ export async function buildPayrollExcelFile(
       '',
       'SUPERVISOR:',
       emp.empleado.jefe,
+      '',
       emp.empleado.horario ? `HORARIO: ${emp.empleado.horario}` : '',
       '',
       ''
     ]);
     titleRow.height = 22;
 
-    for (let c = 1; c <= 12; c++) {
+    for (let c = 1; c <= 13; c++) {
       const cell = titleRow.getCell(c);
       if (c === 1) {
         // Badge de ID en columna A
@@ -265,7 +267,7 @@ export async function buildPayrollExcelFile(
       };
     }
 
-    // 2. Fila de Sub-encabezado del bloque (Coloreada de A a L para que no se vea cortada)
+    // 2. Fila de Sub-encabezado del bloque (Coloreada de A a M para que no se vea cortada)
     const headRow = worksheet.addRow([
       'ID',
       'Colaborador',
@@ -276,12 +278,13 @@ export async function buildPayrollExcelFile(
       'Salida',
       'H. Normal',
       'H. Extra',
+      'Autorizar TE',
       'Incidencia',
       'Revisar',
       'Comentarios'
     ]);
     headRow.height = 20;
-    for (let c = 1; c <= 12; c++) {
+    for (let c = 1; c <= 13; c++) {
       const cell = headRow.getCell(c);
       cell.fill = {
         type: 'pattern',
@@ -307,6 +310,15 @@ export async function buildPayrollExcelFile(
         d.formatoSubidoNombre ? `[Formato adjunto: ${d.formatoSubidoNombre}]` : ''
       ].filter(Boolean).join(' ');
 
+      const autorizarTeValor =
+        d.hExtra > 0
+          ? d.horasExtrasAutorizadas === true
+            ? 'SI'
+            : d.horasExtrasAutorizadas === false
+            ? 'NO'
+            : ''
+          : '';
+
       const rowData = [
         idFormatted,
         emp.empleado.nombre,
@@ -317,6 +329,7 @@ export async function buildPayrollExcelFile(
         d.salida,
         d.hNormal,
         d.hExtra,
+        autorizarTeValor,
         incidenciaLimpia,
         alerta,
         comentarioDia
@@ -329,9 +342,21 @@ export async function buildPayrollExcelFile(
         totalExtra += d.hExtra;
       }
 
+      // Lista desplegable nativa de Excel (SI / NO) para autorizar Tiempo Extra en Columna J (10)
+      const teCell = row.getCell(10);
+      teCell.dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"SI,NO"'],
+        showErrorMessage: true,
+        errorStyle: 'information',
+        errorTitle: 'Autorizar Tiempo Extra',
+        error: 'Selecciona SI para autorizar el tiempo extra o NO para rechazarlo.',
+      };
+
       const inc = incidenciaLimpia.toUpperCase();
 
-      // Determinar color de fondo para las columnas de datos D..K
+      // Determinar color de fondo para las columnas de datos D..L
       let dataBgColor = isEven ? PALETTE.rowEven : PALETTE.rowOdd;
       let incBgColor: string | null = null;
       let incTextColor = 'FF0F172A';
@@ -398,15 +423,20 @@ export async function buildPayrollExcelFile(
       cellSup.alignment = { horizontal: 'left', vertical: 'middle' };
       cellSup.border = borderThin;
 
-      // Estilizar Columnas D a K (4 a 11)
-      for (let colNumber = 4; colNumber <= 11; colNumber++) {
+      // Estilizar Columnas D a L (4 a 12)
+      for (let colNumber = 4; colNumber <= 12; colNumber++) {
         const cell = row.getCell(colNumber);
-        const bgToUse = (colNumber === 10 && incBgColor && !alerta && !isModSup) ? incBgColor : dataBgColor;
+        let bgToUse = (colNumber === 11 && incBgColor && !alerta && !isModSup) ? incBgColor : dataBgColor;
+        if (colNumber === 10) {
+          if (autorizarTeValor === 'SI') bgToUse = PALETTE.asistenciaBg;
+          else if (autorizarTeValor === 'NO') bgToUse = 'FFFEE2E2';
+          else if (d.hExtra > 0) bgToUse = 'FFFEF3C7';
+        }
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgToUse } };
         cell.border = borderThin;
 
         // Alineación por columna
-        if (colNumber >= 4 && colNumber <= 7) {
+        if ((colNumber >= 4 && colNumber <= 7) || colNumber === 10) {
           cell.alignment = { horizontal: 'center', vertical: 'middle' };
         } else if (colNumber === 8 || colNumber === 9) {
           cell.alignment = { horizontal: 'right', vertical: 'middle' };
@@ -415,7 +445,14 @@ export async function buildPayrollExcelFile(
         }
 
         // Tipografía y color de texto según el contenido
-        if (isModSup) {
+        if (colNumber === 10 && (autorizarTeValor === 'SI' || autorizarTeValor === 'NO')) {
+          cell.font = {
+            name: 'Calibri',
+            bold: true,
+            size: 9.5,
+            color: { argb: autorizarTeValor === 'SI' ? PALETTE.asistenciaText : 'FFB91C1C' }
+          };
+        } else if (isModSup) {
           cell.font = { name: 'Calibri', bold: true, size: 9.5, color: { argb: PALETTE.supModText } };
         } else if (alerta) {
           cell.font = { name: 'Calibri', bold: true, size: 9.5, color: { argb: PALETTE.alertaText } };
@@ -423,7 +460,7 @@ export async function buildPayrollExcelFile(
           cell.font = { name: 'Calibri', bold: true, size: 9.5, color: { argb: PALETTE.asistenciaText } };
         } else if (colNumber === 9 && d.hExtra > 0) {
           cell.font = { name: 'Calibri', bold: true, size: 9.5, color: { argb: PALETTE.extraText } };
-        } else if (colNumber === 10 && incBgColor) {
+        } else if (colNumber === 11 && incBgColor) {
           cell.font = { name: 'Calibri', bold: true, size: 9.5, color: { argb: incTextColor } };
         } else {
           cell.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF1E293B' } };
@@ -434,8 +471,8 @@ export async function buildPayrollExcelFile(
       row.getCell(8).numFmt = '0.00';
       row.getCell(9).numFmt = '0.00';
 
-      // Columna L (12) — Comentarios
-      const comentCell = row.getCell(12);
+      // Columna M (13) — Comentarios
+      const comentCell = row.getCell(13);
       comentCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isModSup ? PALETTE.supModBg : 'FFFFFFFF' } };
       comentCell.font = { name: 'Calibri', bold: isModSup, size: 9.5, color: { argb: isModSup ? PALETTE.supModText : 'FF0F172A' } };
       comentCell.border = {
@@ -446,7 +483,7 @@ export async function buildPayrollExcelFile(
       };
     });
 
-    // 4. Fila de TOTAL del empleado (Coloreada de A a L con acento en los totales)
+    // 4. Fila de TOTAL del empleado (Coloreada de A a M con acento en los totales)
     const footerRow = worksheet.addRow([
       idFormatted,
       emp.empleado.nombre,
@@ -459,11 +496,12 @@ export async function buildPayrollExcelFile(
       totalExtra,
       '',
       '',
+      '',
       ''
     ]);
     footerRow.height = 21;
 
-    for (let c = 1; c <= 12; c++) {
+    for (let c = 1; c <= 13; c++) {
       const cell = footerRow.getCell(c);
       const isSumCell = c === 7 || c === 8 || c === 9;
       cell.fill = {
@@ -494,14 +532,14 @@ export async function buildPayrollExcelFile(
     worksheet.addRow([]);
   });
 
-  // Activar AutoFiltro en toda la tabla desde la fila 2 (A2:L...)
+  // Activar AutoFiltro en toda la tabla desde la fila 2 (A2:M...)
   worksheet.autoFilter = {
     from: { row: 2, column: 1 },
-    to: { row: worksheet.rowCount, column: 12 }
+    to: { row: worksheet.rowCount, column: 13 }
   };
 
-  // Ajustar anchos de columnas A a L
-  const widthsHoja1 = [10, 32, 24, 13, 8, 10, 10, 12, 12, 22, 38, 42];
+  // Ajustar anchos de columnas A a M
+  const widthsHoja1 = [10, 32, 24, 13, 8, 10, 10, 12, 12, 14, 22, 38, 42];
   worksheet.columns.forEach((col, i) => {
     col.width = widthsHoja1[i] || 14;
   });
