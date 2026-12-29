@@ -607,7 +607,14 @@ location /iclock/ {
     proxy_set_header X-Real-IP $remote_addr;
 }`;
 
-  const renderModeBadge = (mode: BiometricConnectionMode) => {
+  const renderModeBadge = (mode: BiometricConnectionMode | 'manual') => {
+    if (mode === 'manual') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/35">
+          Manual
+        </span>
+      );
+    }
     if (mode === 'adms') {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">

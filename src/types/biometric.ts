@@ -109,7 +109,9 @@ export interface BiometricPunchRecord {
   deviceSn?: string;
   deviceId?: string;
   deviceName?: string;
-  source: BiometricConnectionMode;
+  source: BiometricConnectionMode | 'manual';
+  addedBy?: string;
+  manualReason?: string;
   receivedAt: string;
 }
 

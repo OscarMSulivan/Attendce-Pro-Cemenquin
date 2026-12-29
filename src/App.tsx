@@ -6460,6 +6460,68 @@ export default function App() {
                     selectedWeek={selectedWeek}
                     currentWeekNumber={currentWeekNumber}
                     toleranciaMin={10}
+                    canAddManualPunch={
+                      currentUser.role === 'admin' || currentUser.role === 'rh'
+                    }
+                    onManualPunchAdded={({ employeeId, date, time, tipo, motivo, addedBy }) => {
+                      const normId = normalizeEmployeeId(employeeId) || employeeId;
+                      const codigo = tipo === 'salida' ? 'SNT' : 'ENT';
+                      const descripcion = `Checada Manual · ${addedBy || currentUser.name}${motivo ? ` (${motivo})` : ''}`;
+
+                      // 1. Inyectar de inmediato en eventosDB para que quede disponible en cálculo de nómina
+                      setEventosDB(prev => {
+                        const empDates = { ...(prev[normId] || {}) };
+                        const existingDay = empDates[date] || {
+                          entradas: {},
+                          salidas: {},
+                          rstHoras: [],
+                          registrosCrudos: [],
+                          isRST: false,
+                          ret: false,
+                          todas: [],
+                        };
+                        const nextCrudos = [
+                          ...(existingDay.registrosCrudos || []).filter(r => r.hora.slice(0, 5) !== time),
+                          { hora: time, codigo, descripcion },
+                        ].sort((a, b) => a.hora.localeCompare(b.hora));
+                        const nextTodas = Array.from(
+                          new Set([...(existingDay.todas || []), time])
+                        ).sort();
+                        empDates[date] = {
+                          ...existingDay,
+                          entradas:
+                            tipo === 'entrada'
+                              ? {
+                                  ...existingDay.entradas,
+                                  ENT: Array.from(new Set([...(existingDay.entradas?.ENT || []), time])).sort(),
+                                }
+                              : existingDay.entradas,
+                          salidas:
+                            tipo === 'salida'
+                              ? {
+                                  ...existingDay.salidas,
+                                  SNT: Array.from(new Set([...(existingDay.salidas?.SNT || []), time])).sort(),
+                                }
+                              : existingDay.salidas,
+                          registrosCrudos: nextCrudos,
+                          todas: nextTodas,
+                        };
+                        return { ...prev, [normId]: empDates };
+                      });
+
+                      // 2. Reflejar automáticamente en la nómina activa si el empleado y fecha están en reportes
+                      const activeRep = reportes.find(
+                        r => (normalizeEmployeeId(r.empleado.id) || r.empleado.id) === normId
+                      );
+                      const activeDay = activeRep?.dias.find(d => d.isoDate === date);
+                      if (activeRep && activeDay) {
+                        const curEnt = activeDay.entrada && activeDay.entrada !== '--:--' ? activeDay.entrada : '';
+                        const curSal = activeDay.salida && activeDay.salida !== '--:--' ? activeDay.salida : '';
+                        const nextEnt = tipo === 'entrada' ? time : curEnt;
+                        const nextSal = tipo === 'salida' ? time : curSal;
+                        handleUpdateDayTimes(normId, date, nextEnt, nextSal);
+                      }
+                    }}
                     onRefreshFieldCheckins={fetchFieldCheckins}
                     onUploadHistoricalEvents={handleLoadEvents}
                     isUploadingEvents={isLoadingEvents}

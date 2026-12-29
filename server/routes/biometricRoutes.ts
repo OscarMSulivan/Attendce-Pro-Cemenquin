@@ -1361,6 +1361,80 @@ export function registerBiometricRoutes(ctx: ServerRouteContext): void {
     });
   });
 
+  // Agregar checada manual desde el módulo de Revisión de Checadas (persiste en MySQL con source='manual')
+  app.post('/api/biometric/punches/manual', requireAdminOrRh, (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawEmp = String(body.employeeId || '').trim();
+    const normEmp = normalizeBiometricEmpId(rawEmp);
+    const date = String(body.date || '').trim();
+    const rawTime = String(body.time || '').trim();
+    const tipo = String(body.tipo || 'entrada').trim().toLowerCase() === 'salida' ? 'salida' : 'entrada';
+    const motivo = String(body.motivo || '').trim().slice(0, 240);
+
+    if (!normEmp) {
+      return res.status(400).json({ ok: false, error: 'Número de empleado inválido.' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ ok: false, error: 'Fecha inválida (formato esperado YYYY-MM-DD).' });
+    }
+    const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (!timeMatch) {
+      return res.status(400).json({ ok: false, error: 'Hora inválida (formato esperado HH:MM).' });
+    }
+    const hh = Number(timeMatch[1]);
+    const mm = Number(timeMatch[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      return res.status(400).json({ ok: false, error: 'Hora fuera de rango (00:00 a 23:59).' });
+    }
+    const time = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+
+    const authUser = (req as any).authUser as Record<string, any> | undefined;
+    const actorName = String(authUser?.name || authUser?.username || 'Administrador').trim();
+    const nowIso = new Date().toISOString();
+
+    const record: BiometricPunchRecord = {
+      id: `${normEmp}|${date}|${time}`,
+      employeeId: normEmp,
+      date,
+      time,
+      timestamp: `${date} ${time}:00`,
+      punchState: tipo === 'salida' ? '1' : '0',
+      verifyMode: 'Manual',
+      deviceId: 'manual_rh',
+      deviceName: `Checada Manual (${actorName})`,
+      source: 'manual',
+      addedBy: actorName,
+      ...(motivo ? { manualReason: motivo } : {}),
+      receivedAt: nowIso,
+    };
+
+    const store = readBiometricHub();
+    const inserted = upsertBiometricPunches(store, [record]);
+    if (inserted === 0) {
+      // Si ya existía exactamente el mismo minuto, reemplazar con el registro manual solo si era manual; si era ZKTeco avisar
+      const existing = store.punches.find(p => p.id === record.id);
+      if (existing && existing.source !== 'manual') {
+        return res.status(409).json({
+          ok: false,
+          error: `Ya existe una checada de reloj biométrico para #${normEmp} el ${date} a las ${time}.`,
+        });
+      }
+      store.punches = store.punches.map(p => (p.id === record.id ? record : p));
+    }
+    writeBiometricHub(store, [record]);
+
+    recordAudit({
+      category: 'biometric',
+      action: 'manual_punch_added',
+      actorId: String(authUser?.id || 'admin'),
+      actorName,
+      actorRole: String(authUser?.role || 'admin'),
+      summary: `Agregó checada manual (${tipo.toUpperCase()}) para #${normEmp} el ${date} a las ${time}${motivo ? ` — ${motivo}` : ''}`,
+    });
+
+    return res.json({ ok: true, punch: record });
+  });
+
   // Lista dinámica de todos los relojes LAN registrados en CemenQtime (el agente la consulta en cada ciclo)
   app.get('/api/biometric/agent-devices', (req, res) => {
     const store = readBiometricHub();

@@ -11,6 +11,8 @@ import {
   Filter,
   MapPin,
   MessageCircle,
+  PenLine,
+  Plus,
   RefreshCw,
   Search,
   Upload,
@@ -34,13 +36,22 @@ interface AttendanceLookupViewProps {
   selectedWeek: string;
   currentWeekNumber: number;
   toleranciaMin?: number;
+  canAddManualPunch?: boolean;
+  onManualPunchAdded?: (punch: {
+    employeeId: string;
+    date: string;
+    time: string;
+    tipo: 'entrada' | 'salida';
+    motivo?: string;
+    addedBy?: string;
+  }) => void;
   onRefreshFieldCheckins?: () => void;
   onUploadHistoricalEvents?: (file: File) => void | Promise<void>;
   isUploadingEvents?: boolean;
   onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-type PunchSource = 'zkteco' | 'whatsapp' | 'archivo';
+type PunchSource = 'zkteco' | 'whatsapp' | 'manual' | 'archivo';
 type ComplianceStatus =
   | 'cumple'
   | 'retardo'
@@ -55,7 +66,7 @@ interface UnifiedPunch {
   id: string;
   hora: string; // HH:MM
   source: PunchSource;
-  label: string; // ej. "ZKTeco · MB360ID", "WhatsApp Campo", "Archivo Nómina"
+  label: string; // ej. "ZKTeco · MB360ID", "WhatsApp Campo", "Checada Manual", "Archivo Nómina"
   tipo?: 'entrada' | 'salida';
   photoBase64?: string;
   storeName?: string;
@@ -131,6 +142,8 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
   selectedWeek,
   currentWeekNumber,
   toleranciaMin = 10,
+  canAddManualPunch = false,
+  onManualPunchAdded,
   onRefreshFieldCheckins,
   onUploadHistoricalEvents,
   isUploadingEvents = false,
@@ -163,6 +176,14 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
   const [isLoadingBio, setIsLoadingBio] = useState<boolean>(false);
   const [previewWhatsappPunch, setPreviewWhatsappPunch] = useState<UnifiedPunch | null>(null);
 
+  // Modal de Checada Manual
+  const [manualModalOpen, setManualModalOpen] = useState<boolean>(false);
+  const [manualDate, setManualDate] = useState<string>('');
+  const [manualTime, setManualTime] = useState<string>('08:00');
+  const [manualTipo, setManualTipo] = useState<'entrada' | 'salida'>('entrada');
+  const [manualMotivo, setManualMotivo] = useState<string>('');
+  const [isSavingManual, setIsSavingManual] = useState<boolean>(false);
+
   const fetchBiometricPunches = useCallback(async () => {
     setIsLoadingBio(true);
     try {
@@ -185,6 +206,60 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
   useEffect(() => {
     fetchBiometricPunches();
   }, [fetchBiometricPunches]);
+
+  const openManualModal = (presetDate?: string, presetTipo?: 'entrada' | 'salida', presetTime?: string) => {
+    setManualDate(presetDate || endDate || toIsoDate(new Date()));
+    setManualTipo(presetTipo || 'entrada');
+    setManualTime(presetTime || (presetTipo === 'salida' ? '17:00' : '08:00'));
+    setManualMotivo('');
+    setManualModalOpen(true);
+  };
+
+  const handleSaveManualPunch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEmpId || !manualDate || !manualTime) return;
+    setIsSavingManual(true);
+    try {
+      const res = await fetch('/api/biometric/punches/manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeId: selectedEmpId,
+          date: manualDate,
+          time: manualTime,
+          tipo: manualTipo,
+          motivo: manualMotivo.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        onShowToast?.(data.error || 'No se pudo guardar la checada manual.', 'error');
+        return;
+      }
+      const saved: BiometricPunchRecord = data.punch;
+      setBiometricPunches(prev => {
+        const filtered = prev.filter(p => p.id !== saved.id);
+        return [saved, ...filtered];
+      });
+      onManualPunchAdded?.({
+        employeeId: saved.employeeId,
+        date: saved.date,
+        time: saved.time,
+        tipo: manualTipo,
+        motivo: saved.manualReason,
+        addedBy: saved.addedBy,
+      });
+      setManualModalOpen(false);
+      onShowToast?.(
+        `Checada manual (${manualTipo === 'salida' ? 'Salida' : 'Entrada'} ${saved.time}) guardada y reflejada en nómina.`,
+        'success'
+      );
+    } catch {
+      onShowToast?.('Error de red al guardar la checada manual.', 'error');
+    } finally {
+      setIsSavingManual(false);
+    }
+  };
 
   const dateList = useMemo(() => buildDateList(startDate, endDate), [startDate, endDate]);
 
@@ -235,13 +310,18 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
       });
     });
 
-    // 2. Checadas desde Relojes ZKTeco (ADMS / TCP / Agente LAN)
+    // 2. Checadas desde Relojes ZKTeco (ADMS / TCP / Agente LAN) y Checadas Manuales (BD MySQL)
     biometricPunches.forEach(p => {
+      const isManual = p.source === 'manual';
       addPunch(p.employeeId, p.date, {
-        id: `zk_${p.id}`,
+        id: `${isManual ? 'man' : 'zk'}_${p.id}`,
         hora: p.time.slice(0, 5),
-        source: 'zkteco',
-        label: p.deviceName ? `ZKTeco · ${p.deviceName}` : 'Reloj ZKTeco',
+        source: isManual ? 'manual' : 'zkteco',
+        label: isManual
+          ? `Checada Manual · ${p.addedBy || 'RH'}${p.manualReason ? ` (${p.manualReason})` : ''}`
+          : p.deviceName
+            ? `ZKTeco · ${p.deviceName}`
+            : 'Reloj ZKTeco',
         tipo: p.punchState === '1' || p.punchState === '5' ? 'salida' : 'entrada',
       });
     });
@@ -253,17 +333,19 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
         if (crudos.length > 0) {
           crudos.forEach((r, idx) => {
             const desc = (r.descripcion || '').toLowerCase();
-            // Evitar duplicar en la vista si ya fue inyectado desde WhatsApp o ZKTeco con la misma hora
+            // Evitar duplicar en la vista si ya fue inyectado desde WhatsApp, ZKTeco o Manual con la misma hora
             const normId = normalizeEmployeeId(empId);
             const existing = map.get(normId)?.get(isoDate) || [];
             const cleanHora = r.hora.slice(0, 5);
             if (existing.some(p => p.hora === cleanHora)) return;
 
-            const inferredSource: PunchSource = desc.includes('whatsapp')
-              ? 'whatsapp'
-              : desc.includes('zkteco')
-                ? 'zkteco'
-                : 'archivo';
+            const inferredSource: PunchSource = desc.includes('manual')
+              ? 'manual'
+              : desc.includes('whatsapp')
+                ? 'whatsapp'
+                : desc.includes('zkteco')
+                  ? 'zkteco'
+                  : 'archivo';
 
             addPunch(empId, isoDate, {
               id: `ev_${empId}_${isoDate}_${cleanHora}_${idx}`,
@@ -458,24 +540,28 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
         const empDates = unifiedIndex.get(emp.id);
         let zkCount = 0;
         let waCount = 0;
+        let manualCount = 0;
         let fileCount = 0;
         empDates?.forEach(list => {
           list.forEach(p => {
             if (p.source === 'zkteco') zkCount += 1;
             else if (p.source === 'whatsapp') waCount += 1;
+            else if (p.source === 'manual') manualCount += 1;
             else fileCount += 1;
           });
         });
         const totalForSource =
           sourceFilter === 'todas'
-            ? zkCount + waCount + fileCount
+            ? zkCount + waCount + manualCount + fileCount
             : sourceFilter === 'zkteco'
               ? zkCount
               : sourceFilter === 'whatsapp'
                 ? waCount
-                : fileCount;
+                : sourceFilter === 'manual'
+                  ? manualCount
+                  : fileCount;
 
-        return { emp, zkCount, waCount, fileCount, totalForSource };
+        return { emp, zkCount, waCount, manualCount, fileCount, totalForSource };
       })
       .filter(({ emp, totalForSource }) => {
         if (supervisorFilter && (emp.jefe || '').trim().toUpperCase() !== supervisorFilter) {
@@ -538,7 +624,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
 
   const selectedStats = useMemo(() => {
     if (!selectedEmployee) {
-      return { cumple: 0, retardos: 0, incompletas: 0, sinChecada: 0, zk: 0, wa: 0, archivo: 0 };
+      return { cumple: 0, retardos: 0, incompletas: 0, sinChecada: 0, zk: 0, wa: 0, manual: 0, archivo: 0 };
     }
     const allRows = buildEmployeeAuditRows(selectedEmployee);
     let cumple = 0;
@@ -547,6 +633,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
     let sinChecada = 0;
     let zk = 0;
     let wa = 0;
+    let manual = 0;
     let archivo = 0;
     allRows.forEach(r => {
       if (r.status === 'cumple' || r.status === 'tiempo_extra') cumple += 1;
@@ -556,10 +643,11 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
       r.punches.forEach(p => {
         if (p.source === 'zkteco') zk += 1;
         else if (p.source === 'whatsapp') wa += 1;
+        else if (p.source === 'manual') manual += 1;
         else archivo += 1;
       });
     });
-    return { cumple, retardos, incompletas, sinChecada, zk, wa, archivo };
+    return { cumple, retardos, incompletas, sinChecada, zk, wa, manual, archivo };
   }, [selectedEmployee, buildEmployeeAuditRows]);
 
   const handleQuickRange = (preset: 'semana' | '7d' | '15d' | 'mes_anterior') => {
@@ -944,6 +1032,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
             <option value="todas">Todas las Fuentes</option>
             <option value="whatsapp">Solo Bot WhatsApp</option>
             <option value="zkteco">Solo Relojes ZKTeco</option>
+            <option value="manual">Solo Checadas Manuales</option>
             <option value="archivo">Solo Archivo / Nómina</option>
           </select>
 
@@ -1100,7 +1189,7 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                   </div>
                 </div>
 
-                {/* Mini resumen de fuentes */}
+                {/* Mini resumen de fuentes + botón Agregar Checada Manual */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
                     <MessageCircle className="w-3.5 h-3.5" />
@@ -1110,10 +1199,25 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                     <Cpu className="w-3.5 h-3.5" />
                     ZKTeco: {selectedStats.zk}
                   </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold flex items-center gap-1">
+                    <PenLine className="w-3.5 h-3.5" />
+                    Manual: {selectedStats.manual}
+                  </span>
                   <span className="px-2.5 py-1 rounded-lg bg-slate-700/50 border border-white/10 text-slate-300 font-bold flex items-center gap-1">
                     <FileSpreadsheet className="w-3.5 h-3.5" />
                     Archivo: {selectedStats.archivo}
                   </span>
+                  {canAddManualPunch && (
+                    <button
+                      type="button"
+                      onClick={() => openManualModal()}
+                      className="px-3 py-1 rounded-lg bg-[#A9DFD8] hover:bg-[#95d2ca] text-[#171821] font-extrabold flex items-center gap-1 cursor-pointer transition-colors shadow-sm"
+                      title="Agregar una checada manual que se reflejará automáticamente en nómina"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Checada Manual</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1197,11 +1301,11 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                           </td>
 
                           <td className="py-3 px-3">
-                            {row.punches.length === 0 ? (
-                              <span className="text-slate-500 italic">Sin registros</span>
-                            ) : (
-                              <div className="flex flex-wrap gap-1.5">
-                                {row.punches.map(p => (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {row.punches.length === 0 ? (
+                                <span className="text-slate-500 italic">Sin registros</span>
+                              ) : (
+                                row.punches.map(p => (
                                   <button
                                     key={p.id}
                                     type="button"
@@ -1215,7 +1319,9 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                                         ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer'
                                         : p.source === 'zkteco'
                                           ? 'bg-sky-500/15 border-sky-500/35 text-sky-200'
-                                          : 'bg-slate-700/40 border-white/10 text-slate-200'
+                                          : p.source === 'manual'
+                                            ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                                            : 'bg-slate-700/40 border-white/10 text-slate-200'
                                     }`}
                                     title={p.label}
                                   >
@@ -1225,20 +1331,44 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
                                     {p.source === 'zkteco' && (
                                       <Cpu className="w-3 h-3 text-sky-400" />
                                     )}
+                                    {p.source === 'manual' && (
+                                      <PenLine className="w-3 h-3 text-amber-400" />
+                                    )}
                                     <span>{p.hora}</span>
-                                    <span className="text-[10px] font-sans font-normal opacity-80">
+                                    <span className="text-[10px] font-sans font-semibold opacity-85">
                                       {p.source === 'whatsapp'
                                         ? 'WA'
                                         : p.source === 'zkteco'
                                           ? 'ZK'
-                                          : 'Nóm'}
+                                          : p.source === 'manual'
+                                            ? 'Manual'
+                                            : 'Nóm'}
                                     </span>
                                     {p.photoBase64 && <Camera className="w-3 h-3 text-emerald-300" />}
                                     {p.coords && <MapPin className="w-3 h-3 text-sky-300" />}
                                   </button>
-                                ))}
-                              </div>
-                            )}
+                                ))
+                              )}
+                              {canAddManualPunch && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const suggestedTipo: 'entrada' | 'salida' =
+                                      row.punches.length === 0 ? 'entrada' : 'salida';
+                                    const suggestedTime =
+                                      suggestedTipo === 'entrada'
+                                        ? row.scheduledEntry || '08:00'
+                                        : row.scheduledExit || '17:00';
+                                    openManualModal(row.isoDate, suggestedTipo, suggestedTime);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-[10px] font-bold cursor-pointer transition-colors"
+                                  title={`Agregar checada manual el ${row.isoDate}`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Manual</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
 
                           <td className="py-3 px-3">{renderStatusBadge(row)}</td>
@@ -1252,6 +1382,127 @@ export const AttendanceLookupView: React.FC<AttendanceLookupViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Modal para Agregar Checada Manual */}
+      {manualModalOpen && selectedEmployee && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !isSavingManual && setManualModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveManualPunch}
+            className="w-full max-w-md rounded-3xl bg-[#21222D] border border-white/15 p-5 shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <PenLine className="w-4 h-4 text-amber-400" />
+                  Agregar Checada Manual
+                </h3>
+                <p className="text-xs text-[#87888C] mt-0.5">
+                  #{selectedEmployee.id} · {selectedEmployee.nombre}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingManual}
+                onClick={() => setManualModalOpen(false)}
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">Fecha</label>
+                <input
+                  type="date"
+                  required
+                  value={manualDate}
+                  onChange={e => setManualDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/15 text-xs text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">Hora (24h)</label>
+                <input
+                  type="time"
+                  required
+                  value={manualTime}
+                  onChange={e => setManualTime(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/15 text-xs text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">Tipo de Registro</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setManualTipo('entrada')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    manualTipo === 'entrada'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-[#171821] border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Entrada
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManualTipo('salida')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    manualTipo === 'salida'
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#171821] border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Salida
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Motivo / Observación (opcional)
+              </label>
+              <input
+                type="text"
+                maxLength={240}
+                value={manualMotivo}
+                onChange={e => setManualMotivo(e.target.value)}
+                placeholder="Ej. Olvidó gafete, falla en reloj de planta..."
+                className="w-full px-3 py-2 rounded-xl bg-[#171821] border border-white/15 text-xs text-white placeholder-slate-500"
+              />
+            </div>
+
+            <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+              Se guardará en MySQL identificada como <strong>Manual</strong> y se reflejará automáticamente en el cálculo de nómina.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingManual}
+                onClick={() => setManualModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingManual}
+                className="px-4 py-2 rounded-xl bg-[#A9DFD8] hover:bg-[#95d2ca] text-[#171821] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {isSavingManual ? 'Guardando...' : 'Guardar Checada Manual'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Modal de Evidencia WhatsApp (Selfie + GPS) */}
       {previewWhatsappPunch && (

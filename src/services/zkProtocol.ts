@@ -545,10 +545,15 @@ export function convertBiometricPunchesToEventsDB(
 
     const isExit = p.punchState === '1' || p.punchState === '5';
     const codigo = isExit ? 'SNT' : 'ENT';
+    const isManual = p.source === 'manual';
     const item: RawPunchItem = {
       hora: p.time,
       codigo,
-      descripcion: p.deviceName ? `ZKTeco · ${p.deviceName}` : 'ZKTeco Directo',
+      descripcion: isManual
+        ? `Checada Manual · ${p.addedBy || 'RH'}${p.manualReason ? ` (${p.manualReason})` : ''}`
+        : p.deviceName
+          ? `ZKTeco · ${p.deviceName}`
+          : 'ZKTeco Directo',
     };
 
     dayStore.registrosCrudos.push(item);
