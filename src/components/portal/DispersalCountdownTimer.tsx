@@ -4,12 +4,13 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Clock, AlertTriangle, CheckCircle2, Ban } from 'lucide-react';
+import { Clock, AlertTriangle, CheckCircle2, Ban, Lock } from 'lucide-react';
 
 interface DispersalCountdownTimerProps {
   limiteLiberacion?: string;
   isReleased?: boolean;
   isCancelled?: boolean;
+  isClosed?: boolean;
   compact?: boolean;
   className?: string;
 }
@@ -18,18 +19,19 @@ export const DispersalCountdownTimer: React.FC<DispersalCountdownTimerProps> = (
   limiteLiberacion,
   isReleased = false,
   isCancelled = false,
+  isClosed = false,
   compact = false,
   className = '',
 }) => {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    if (!limiteLiberacion || isReleased || isCancelled) return;
+    if (!limiteLiberacion || isReleased || isCancelled || isClosed) return;
     const interval = setInterval(() => {
       setNow(Date.now());
     }, 1000);
     return () => clearInterval(interval);
-  }, [limiteLiberacion, isReleased, isCancelled]);
+  }, [limiteLiberacion, isReleased, isCancelled, isClosed]);
 
   if (isCancelled) {
     return (
@@ -38,6 +40,17 @@ export const DispersalCountdownTimer: React.FC<DispersalCountdownTimerProps> = (
       >
         <Ban className="w-3.5 h-3.5" />
         <span>Cancelada</span>
+      </span>
+    );
+  }
+
+  if (isClosed) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold font-mono bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 ${className}`}
+      >
+        <Lock className="w-3.5 h-3.5" />
+        <span>Cerrada</span>
       </span>
     );
   }

@@ -6651,6 +6651,11 @@ export default function App() {
                   onCancelDispersal={handleCancelDispersal}
                   onDownloadSupervisorReturnedExcel={handleDownloadSupervisorReturnedExcel}
                   onOpenContpaqiModule={() => setPortalTab('contpaqi')}
+                  onSelectWeekPeriod={(periodo) => setSelectedWeek(periodo)}
+                  onNavigateToNomina={() => {
+                    setDispersionMode('prompt');
+                    setPortalTab('nomina');
+                  }}
                 />
               )}
 

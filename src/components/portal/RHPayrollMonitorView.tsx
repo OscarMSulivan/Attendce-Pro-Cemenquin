@@ -27,7 +27,8 @@ import {
   Sparkles,
   Settings,
   ShieldCheck,
-  Timer
+  Timer,
+  Lock
 } from 'lucide-react';
 import { PayrollDispersal, PayrollRelease, PortalUser, EmailServerConfig, getUserAllowedLists, userHasModuleAccess } from '../../types/portal';
 import { EmpleadoProcesado } from '../../types/attendance';
@@ -64,6 +65,8 @@ interface RHPayrollMonitorViewProps {
   onDownloadSupervisorReturnedExcel: (fileName: string, base64: string) => void;
   onUpdateReleaseStatus?: (releaseId: string, status: 'pendiente' | 'en_revision' | 'liberado') => void;
   onOpenContpaqiModule?: () => void;
+  onSelectWeekPeriod?: (semanaPeriodo: string) => void;
+  onNavigateToNomina?: () => void;
   defaultHorasLimite?: number;
 }
 
@@ -82,6 +85,8 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
   onCancelDispersal,
   onDownloadSupervisorReturnedExcel,
   onOpenContpaqiModule,
+  onSelectWeekPeriod,
+  onNavigateToNomina,
   defaultHorasLimite = 24,
 }) => {
   const [dispersalMessage, setDispersalMessage] = useState('');
@@ -185,7 +190,17 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
 
   // Buscar si esta semana ya fue dispersada
   const currentDispersal = dispersals.find((d) => d.semanaNumero === semanaNumero);
+  const openDispersals = useMemo(
+    () => dispersals.filter((d) => !d.cancelada && !d.cerrada && !d.pendienteDispersar),
+    [dispersals]
+  );
+  const hasNoOpenWeek = openDispersals.length === 0;
   const isGlobalCancelled = Boolean(currentDispersal?.cancelada);
+  const isGlobalClosed = Boolean(currentDispersal?.cerrada);
+  const isPendingDispersal = Boolean(currentDispersal?.pendienteDispersar);
+  const isWeekActiveOpen = Boolean(
+    currentDispersal && !isGlobalCancelled && !isGlobalClosed && !isPendingDispersal
+  );
   const cancelledSupervisorsSet = useMemo(
     () => new Set((currentDispersal?.supervisoresCancelados || []).map((s) => s.trim().toUpperCase())),
     [currentDispersal?.supervisoresCancelados]
@@ -223,7 +238,8 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
         matchedUser?.email || `${supName.toLowerCase().replace(/\s+/g, '.')}@empresa.com`;
 
       const isCancelled = isGlobalCancelled || cancelledSupervisorsSet.has(supName.trim().toUpperCase());
-      const isListDispersed = !isCancelled && notifiedListsSet.has(supName.trim().toUpperCase());
+      const wasDispersed = !isCancelled && !isPendingDispersal && notifiedListsSet.has(supName.trim().toUpperCase());
+      const isListDispersed = isWeekActiveOpen && wasDispersed;
 
       const totalNormal = supEmployees.reduce((sum, e) => sum + e.totalHorasNormales, 0);
       const totalExtra = supEmployees.reduce((sum, e) => sum + e.totalHorasExtras, 0);
@@ -285,16 +301,17 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
       const isLiberado = release?.status === 'liberado';
       const isEnRevision = release?.status === 'en_revision';
 
-      // Validación de vencimiento de tiempo
+      // Validación de vencimiento de tiempo (nunca vencida si la nómina está cerrada o cancelada)
       const deadline = currentDispersal?.limiteLiberacion;
       const isOverdue = Boolean(
-        isListDispersed && !isLiberado && deadline && new Date(deadline).getTime() < Date.now()
+        isListDispersed && !isGlobalClosed && !isLiberado && deadline && new Date(deadline).getTime() < Date.now()
       );
 
       return {
         name: supName,
         corporateEmail,
         isListDispersed,
+        wasDispersed,
         isCancelled,
         isOverdue,
         deadline,
@@ -325,6 +342,9 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
     notifiedListsSet,
     cancelledSupervisorsSet,
     isGlobalCancelled,
+    isGlobalClosed,
+    isPendingDispersal,
+    isWeekActiveOpen,
     currentDispersal,
   ]);
 
@@ -342,10 +362,12 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
   }, [supervisorStats, filterSupervisor, filterStatus]);
 
   const totalSupervisores = supervisorStats.length;
-  const dispersedListsCount = supervisorStats.filter((s) => s.isListDispersed).length;
+  const dispersedListsCount = supervisorStats.filter((s) => s.wasDispersed).length;
   const liberadosCount = supervisorStats.filter((s) => s.status === 'liberado').length;
-  const pendientesCount = totalSupervisores - liberadosCount;
-  const overdueCount = supervisorStats.filter((s) => s.isOverdue).length;
+  const pendientesCount = isWeekActiveOpen
+    ? supervisorStats.filter((s) => s.isListDispersed && s.status !== 'liberado').length
+    : 0;
+  const overdueCount = isWeekActiveOpen ? supervisorStats.filter((s) => s.isOverdue).length : 0;
   const porcentajeLiberacion =
     totalSupervisores > 0 ? Math.round((liberadosCount / totalSupervisores) * 100) : 0;
 
@@ -500,11 +522,58 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
 
   return (
     <div className="space-y-6 animate-fade-up">
+      {/* Aviso claro cuando no hay ninguna semana abierta o la semana seleccionada está cerrada */}
+      {(hasNoOpenWeek || isGlobalClosed) && (
+        <div className="rounded-2xl p-4 sm:p-5 bg-amber-50 dark:bg-amber-500/10 border border-amber-300/80 dark:border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-700 dark:text-amber-300 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                {hasNoOpenWeek
+                  ? 'No hay ninguna semana nominal abierta actualmente'
+                  : `La Semana ${semanaNumero} está cerrada (solo consulta)`}
+              </p>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                {isGlobalClosed
+                  ? `La nómina de la Semana ${semanaNumero} ya fue cerrada${
+                      currentDispersal?.fechaCierre
+                        ? ` el ${new Date(currentDispersal.fechaCierre).toLocaleString()}`
+                        : ''
+                    }${currentDispersal?.cerradaPor ? ` por ${currentDispersal.cerradaPor}` : ''}. No hay envíos pendientes ni temporizadores activos.`
+                  : 'Actualmente no existe ninguna dispersión activa para supervisores. Inicia una nueva nómina o reabre una desde Dispersión de Nómina.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {!hasNoOpenWeek && openDispersals[0]?.semanaPeriodo && onSelectWeekPeriod && (
+              <button
+                type="button"
+                onClick={() => onSelectWeekPeriod(openDispersals[0].semanaPeriodo)}
+                className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                Ver Semana {openDispersals[0].semanaNumero} Abierta
+              </button>
+            )}
+            {onNavigateToNomina && (
+              <button
+                type="button"
+                onClick={onNavigateToNomina}
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#21222D] hover:bg-amber-100/60 dark:hover:bg-[#2B2B36] text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-500/40 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Ir a Dispersión de Nómina
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Barra Superior de Dispersión y Acciones */}
       <div className="rounded-2xl p-5 sm:p-6 bg-white dark:bg-[#21222D] border border-slate-200 dark:border-white/[0.06] shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors">
         <div className="flex items-start sm:items-center gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-teal-500/15 dark:bg-[#A9DFD8]/15 border border-teal-500/35 dark:border-[#A9DFD8]/35 flex items-center justify-center text-teal-700 dark:text-[#A9DFD8] shrink-0">
-            <Send className="w-5 h-5" />
+            {isGlobalClosed ? <Lock className="w-5 h-5 text-amber-600 dark:text-amber-300" /> : <Send className="w-5 h-5" />}
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -514,6 +583,14 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
               {isGlobalCancelled ? (
                 <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/35 flex items-center gap-1">
                   <Ban className="w-3 h-3" /> Dispersión Cancelada
+                </span>
+              ) : isGlobalClosed ? (
+                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 flex items-center gap-1">
+                  <Lock className="w-3 h-3" /> Nómina Cerrada
+                </span>
+              ) : isPendingDispersal || !currentDispersal ? (
+                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-white/15">
+                  Sin Dispersión Activa
                 </span>
               ) : dispersedListsCount === totalSupervisores && totalSupervisores > 0 ? (
                 <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-700 dark:text-[#A9DFD8] border border-teal-500/35 flex items-center gap-1">
@@ -526,23 +603,27 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
               ) : null}
             </div>
             <p className="text-xs text-slate-500 dark:text-[#87888C] mt-0.5">
-              Supervisa el avance de los supervisores, cancela nóminas o dispersa con temporizador y alertas automáticas por correo.
+              {isGlobalClosed
+                ? 'Histórico de nómina cerrada. Para volver a dispersar o recibir liberaciones, reábrela desde Dispersión de Nómina.'
+                : 'Supervisa el avance de los supervisores, cancela nóminas o dispersa con temporizador y alertas automáticas por correo.'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {/* Botón Revisar Excel recibidos por correo (IMAP) */}
-          <button
-            type="button"
-            disabled={isCheckingInboundMail}
-            onClick={handleCheckInboundEmails}
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-400/35 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
-            title="Revisar el buzón de correo ahora mismo para procesar Excel devueltos por supervisores"
-          >
-            <Mail className={`w-3.5 h-3.5 ${isCheckingInboundMail ? 'animate-pulse' : ''}`} />
-            <span>{isCheckingInboundMail ? 'Revisando buzón...' : 'Revisar Excel por correo'}</span>
-          </button>
+          {!isGlobalClosed && (
+            <button
+              type="button"
+              disabled={isCheckingInboundMail}
+              onClick={handleCheckInboundEmails}
+              className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-400/35 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+              title="Revisar el buzón de correo ahora mismo para procesar Excel devueltos por supervisores"
+            >
+              <Mail className={`w-3.5 h-3.5 ${isCheckingInboundMail ? 'animate-pulse' : ''}`} />
+              <span>{isCheckingInboundMail ? 'Revisando buzón...' : 'Revisar Excel por correo'}</span>
+            </button>
+          )}
 
           {/* Botón Configurar Correo SMTP (solo usuarios con permiso smtp_correo) */}
           {canEditSmtp && (
@@ -571,8 +652,8 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
             </button>
           )}
 
-          {/* Botón Cancelar Nómina (cierra la nómina activa y borra la información ya obtenida) */}
-          {(dispersedListsCount > 0 || Boolean(currentDispersal) || empleados.length > 0) && onCancelDispersal && (
+          {/* Botón Cancelar Nómina (solo si no está cerrada ni cancelada) */}
+          {!isGlobalClosed && !isGlobalCancelled && (dispersedListsCount > 0 || Boolean(currentDispersal) || empleados.length > 0) && onCancelDispersal && (
             <button
               type="button"
               onClick={() => handleOpenCancelModal('all')}
@@ -584,29 +665,33 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setDispersalDialogMode('by_list');
-              setShowDispersalDialog(true);
-            }}
-            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#171821] dark:hover:bg-[#2B2B36] text-sky-700 dark:text-[#20AEF3] border border-sky-300 dark:border-[#20AEF3]/35 text-xs font-bold transition-all cursor-pointer"
-          >
-            <ListChecks className="w-4 h-4 text-sky-600 dark:text-[#20AEF3]" />
-            <span>Dispersar por Lista</span>
-          </button>
+          {!isGlobalClosed && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDispersalDialogMode('by_list');
+                  setShowDispersalDialog(true);
+                }}
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#171821] dark:hover:bg-[#2B2B36] text-sky-700 dark:text-[#20AEF3] border border-sky-300 dark:border-[#20AEF3]/35 text-xs font-bold transition-all cursor-pointer"
+              >
+                <ListChecks className="w-4 h-4 text-sky-600 dark:text-[#20AEF3]" />
+                <span>Dispersar por Lista</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setDispersalDialogMode('all');
-              setShowDispersalDialog(true);
-            }}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-500 dark:bg-[#A9DFD8] hover:bg-teal-600 dark:hover:bg-[#95d2ca] text-white dark:text-[#171821] text-xs font-extrabold transition-all shadow-md shadow-teal-500/15 cursor-pointer"
-          >
-            <Send className="w-4 h-4" />
-            <span>Dispersar Todas ({totalSupervisores})</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDispersalDialogMode('all');
+                  setShowDispersalDialog(true);
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-500 dark:bg-[#A9DFD8] hover:bg-teal-600 dark:hover:bg-[#95d2ca] text-white dark:text-[#171821] text-xs font-extrabold transition-all shadow-md shadow-teal-500/15 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                <span>Dispersar Todas ({totalSupervisores})</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -712,7 +797,13 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
               </p>
               <p className="text-xs font-bold text-slate-700 dark:text-[#E8E8EA] mt-1">Listas Dispersadas</p>
               <p className="text-[10px] font-mono text-sky-700 dark:text-[#20AEF3] mt-1">
-                {isGlobalCancelled ? '⚠️ Dispersión cancelada' : 'Notificadas a supervisores'}
+                {isGlobalCancelled
+                  ? '⚠️ Dispersión cancelada'
+                  : isGlobalClosed
+                  ? '🔒 Semana cerrada (histórico)'
+                  : !isWeekActiveOpen
+                  ? 'Sin dispersión activa'
+                  : 'Notificadas a supervisores'}
               </p>
             </div>
           </div>
@@ -724,9 +815,10 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
                 <Clock className="w-4 h-4" />
               </div>
               <DispersalCountdownTimer
-                limiteLiberacion={currentDispersal?.limiteLiberacion}
+                limiteLiberacion={isWeekActiveOpen ? currentDispersal?.limiteLiberacion : undefined}
                 isReleased={liberadosCount === totalSupervisores && totalSupervisores > 0}
                 isCancelled={isGlobalCancelled}
+                isClosed={isGlobalClosed}
                 compact
               />
             </div>
@@ -736,7 +828,15 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
               </p>
               <p className="text-xs font-bold text-slate-700 dark:text-[#E8E8EA] mt-1">Pendientes por Liberar</p>
               <p className="text-[10px] font-mono text-amber-700 dark:text-[#FEB95A] mt-1">
-                {overdueCount > 0 ? `⚠️ ${overdueCount} fuera de plazo` : 'Dentro del plazo'}
+                {isGlobalClosed
+                  ? 'Semana cerrada · sin envíos pendientes'
+                  : isGlobalCancelled
+                  ? 'Dispersión cancelada'
+                  : !isWeekActiveOpen
+                  ? 'Sin semana abierta'
+                  : overdueCount > 0
+                  ? `⚠️ ${overdueCount} fuera de plazo`
+                  : 'Dentro del plazo'}
               </p>
             </div>
           </div>
@@ -782,6 +882,10 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
                     <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/35 flex items-center gap-1 font-mono">
                       <Ban className="w-3 h-3" /> CANCELADA
                     </span>
+                  ) : isGlobalClosed ? (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/35 flex items-center gap-1 font-mono">
+                      <Lock className="w-3 h-3" /> SEMANA CERRADA
+                    </span>
                   ) : st.isListDispersed ? (
                     <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-sky-50 dark:bg-[#20AEF3]/15 text-sky-700 dark:text-[#20AEF3] border border-sky-200 dark:border-[#20AEF3]/35 flex items-center gap-1 font-mono">
                       <Send className="w-3 h-3" /> DISPERSADA (EN REVISIÓN)
@@ -792,12 +896,13 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
                     </span>
                   )}
 
-                  {/* Contador regresivo en vivo en cada fila */}
-                  {st.isListDispersed && (
+                  {/* Contador regresivo en vivo en cada fila (solo si la semana está abierta y dispersada) */}
+                  {st.isListDispersed && !isGlobalClosed && (
                     <DispersalCountdownTimer
                       limiteLiberacion={st.deadline}
                       isReleased={st.status === 'liberado'}
                       isCancelled={st.isCancelled}
+                      isClosed={isGlobalClosed}
                       compact
                     />
                   )}
@@ -824,7 +929,7 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
 
               {/* Botones de acción por supervisor */}
               <div className="flex items-center gap-2 flex-wrap self-end lg:self-center shrink-0">
-                {st.isListDispersed && st.status !== 'liberado' && onCancelDispersal && (
+                {!isGlobalClosed && st.isListDispersed && st.status !== 'liberado' && onCancelDispersal && (
                   <button
                     type="button"
                     onClick={() => handleOpenCancelModal(st.name)}
@@ -854,14 +959,16 @@ export const RHPayrollMonitorView: React.FC<RHPayrollMonitorViewProps> = ({
                   <span>Excel</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleDisperseSingleList(st.name)}
-                  className="px-3.5 py-1.5 rounded-xl bg-teal-500 dark:bg-[#A9DFD8] hover:bg-teal-600 dark:hover:bg-[#95d2ca] text-white dark:text-[#171821] text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{st.isListDispersed ? 'Re-Notificar' : 'Dispersar'}</span>
-                </button>
+                {!isGlobalClosed && (
+                  <button
+                    type="button"
+                    onClick={() => handleDisperseSingleList(st.name)}
+                    className="px-3.5 py-1.5 rounded-xl bg-teal-500 dark:bg-[#A9DFD8] hover:bg-teal-600 dark:hover:bg-[#95d2ca] text-white dark:text-[#171821] text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{st.isListDispersed ? 'Re-Notificar' : 'Dispersar'}</span>
+                  </button>
+                )}
               </div>
             </div>
           ))}
