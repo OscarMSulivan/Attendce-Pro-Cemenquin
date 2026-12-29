@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Store,
   Sun,
+  X,
 } from 'lucide-react';
 import type { FieldCheckinRecord, FieldCheckinSession } from '../../../types/fieldCheckin';
 import { calculateDistanceMeters } from '../../../utils/geofence';
@@ -82,6 +83,7 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
   const [submittedRecord, setSubmittedRecord] = useState<FieldCheckinRecord | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [downloadingReceipt, setDownloadingReceipt] = useState(false);
+  const [closedByUser, setClosedByUser] = useState(false);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowClock(new Date()), 1000);
@@ -471,7 +473,7 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
       // Tabla de detalles
       const rows: Array<[string, string]> = [
         ['Colaborador', `${submittedRecord.employeeName} (#${submittedRecord.employeeId})`],
-        ['Supervisor / Lista', submittedRecord.supervisor || 'N/A'],
+        ['Supervisor', submittedRecord.supervisor || 'N/A'],
         ['Punto de venta / Obra', submittedRecord.puntoVenta || 'Campo'],
         [
           'Ubicación GPS',
@@ -581,6 +583,24 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
     }
   };
 
+  const handleCloseCheckin = () => {
+    stopCamera();
+    stopGpsWatch();
+    try {
+      window.close();
+    } catch {
+      // ignore
+    }
+    try {
+      if (window.history.length > 1) {
+        window.history.back();
+      }
+    } catch {
+      // ignore
+    }
+    setClosedByUser(true);
+  };
+
   const formattedTime = nowClock.toLocaleTimeString('es-MX', {
     hour: '2-digit',
     minute: '2-digit',
@@ -688,7 +708,28 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
           )}
 
           {/* ACUSE DIGITAL OFICIAL DE ASISTENCIA */}
-          {!loading && submittedRecord && (
+          {!loading && submittedRecord && closedByUser && (
+            <div className="py-10 text-center space-y-3">
+              <div className="w-14 h-14 rounded-full bg-emerald-600 text-white flex items-center justify-center mx-auto shadow-lg">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <h2 className={`text-base font-black ${ui.title}`}>Checador cerrado</h2>
+              <p className={`text-xs leading-relaxed ${ui.muted}`}>
+                Tu {submittedRecord.tipo === 'entrada' ? 'entrada' : 'salida'} (Folio{' '}
+                <strong className="font-mono">{submittedRecord.id.toUpperCase()}</strong>) ya quedó guardada.
+                Ya puedes volver a WhatsApp o cerrar esta pestaña.
+              </p>
+              <button
+                type="button"
+                onClick={() => setClosedByUser(false)}
+                className={`mt-2 px-4 py-2 rounded-xl border text-xs font-bold cursor-pointer ${ui.toggleBtn}`}
+              >
+                Ver mi acuse nuevamente
+              </button>
+            </div>
+          )}
+
+          {!loading && submittedRecord && !closedByUser && (
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -745,7 +786,7 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
 
                 <div className="space-y-1.5 text-xs">
                   <div className="flex justify-between gap-2">
-                    <span className={ui.muted}>Supervisor / Lista:</span>
+                    <span className={ui.muted}>Supervisor:</span>
                     <strong className={`text-right ${ui.title}`}>{submittedRecord.supervisor}</strong>
                   </div>
                   <div className="flex justify-between gap-2">
@@ -790,7 +831,7 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                 )}
               </div>
 
-              {/* Botones de Descarga y Copiado del Acuse */}
+              {/* Botones de Descarga, Copiado y Cierre del Checador */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -810,6 +851,15 @@ export const MobileFieldCheckinPage: React.FC<MobileFieldCheckinPageProps> = ({ 
                   {copiedReceipt ? '¡Comprobante copiado!' : 'Copiar Comprobante'}
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleCloseCheckin}
+                className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                Cerrar checador
+              </button>
 
               <p className={`text-[11px] text-center leading-relaxed ${ui.muted}`}>
                 Tu asistencia ya quedó registrada y sincronizada en CemenQtime. Guarda tu acuse o vuelve a WhatsApp.
