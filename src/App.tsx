@@ -1910,15 +1910,28 @@ export default function App() {
 
   // Supervisores / Listas permitidas para el Módulo "Trabajar Listas" según las listas asignadas al usuario
   const workListSupervisors = useMemo(() => {
-    const explicitLists = getUserAllowedLists(currentUser);
-    if (explicitLists.length > 0) {
-      return explicitLists;
+    const set = new Set<string>(getUserAllowedLists(currentUser));
+    // Incluir listas donde algún empleado activo esté ligado directamente por supervisorUserId
+    if (currentUser.id) {
+      Object.values(empleadosDB).forEach(emp => {
+        if (!emp || !isEmployeeActive(emp)) return;
+        if (emp.supervisorUserId && emp.supervisorUserId === currentUser.id) {
+          const j = (emp.jefe || '').trim().toUpperCase();
+          if (j) set.add(j);
+        }
+      });
+    }
+    if (set.size > 0) {
+      return Array.from(set);
     }
     if (currentUser.role === 'admin' || userHasModuleAccess(currentUser, 'nomina')) {
       return supervisorsList;
     }
+    if (currentUser.name && currentUser.name.trim()) {
+      return [currentUser.name.trim().toUpperCase()];
+    }
     return [];
-  }, [currentUser, supervisorsList]);
+  }, [currentUser, supervisorsList, empleadosDB]);
 
   // Supervisores disponibles en el filtro global de Dispersión de Nómina
   const allowedSupervisors = useMemo(() => {
@@ -5145,22 +5158,61 @@ export default function App() {
   // Verificar si la semana actual ya fue dispersada (total o parcialmente) por Nóminas/RH
   const currentWeekDispersalObj = useMemo(() => {
     const isPayrollAdmin = userHasModuleAccess(currentUser, 'nomina');
+    const normSup = (v: unknown) =>
+      String(v || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+    const tokSup = (v: unknown) => {
+      const t = normSup(v).split(' ').filter(Boolean);
+      return t.length >= 2 ? t.sort().join(' ') : '';
+    };
+    const allowedNorm = new Set(workListSupervisors.map(normSup).filter(Boolean));
+    const allowedTok = new Set(workListSupervisors.map(tokSup).filter(Boolean));
+    const matchesList = (candidate: unknown) => {
+      const k = normSup(candidate);
+      if (!k) return false;
+      if (allowedNorm.has(k)) return true;
+      const tk = tokSup(candidate);
+      return Boolean(tk) && allowedTok.has(tk);
+    };
+    const matchesDispersalForUser = (d: PayrollDispersal) => {
+      if (isPayrollAdmin) return true;
+      if (d.supervisoresNotificados.some(s => matchesList(s))) return true;
+      if (Array.isArray(d.reportesSnapshot) && d.reportesSnapshot.length > 0) {
+        return d.reportesSnapshot.some((r: any) => {
+          const emp = r?.empleado;
+          if (!emp) return false;
+          if (currentUser.id && emp.supervisorUserId === currentUser.id) return true;
+          return matchesList(emp.jefe) || matchesList(emp.supervisor);
+        });
+      }
+      return false;
+    };
+
     const exactMatch = dispersals.find(d => d.semanaNumero === currentWeekNumber);
-    if (exactMatch && (isPayrollAdmin || (!exactMatch.cerrada && !exactMatch.pendienteDispersar))) {
+    if (
+      exactMatch &&
+      (isPayrollAdmin ||
+        (!exactMatch.cancelada && !exactMatch.cerrada && !exactMatch.pendienteDispersar && matchesDispersalForUser(exactMatch)))
+    ) {
       return exactMatch;
     }
     // Para supervisores (o si la semana en pantalla no coincide aún con la última dispersión abierta),
-    // resolver la dispersión abierta vigente que incluya alguna de sus listas
-    return dispersals.find(
-      d =>
-        !d.cancelada &&
-        !d.cerrada &&
-        !d.pendienteDispersar &&
-        (isPayrollAdmin ||
-          d.supervisoresNotificados.some(s =>
-            workListSupervisors.includes(s.trim().toUpperCase())
-          ))
+    // resolver la dispersión abierta vigente que incluya alguna de sus listas o empleados
+    const openMatch = dispersals.find(
+      d => !d.cancelada && !d.cerrada && !d.pendienteDispersar && matchesDispersalForUser(d)
     );
+    if (openMatch) return openMatch;
+    // Fallback de seguridad: para supervisores el servidor ya filtró dispersals a solo las suyas
+    if (!isPayrollAdmin) {
+      return dispersals.find(d => !d.cancelada && !d.cerrada && !d.pendienteDispersar);
+    }
+    return undefined;
   }, [dispersals, currentWeekNumber, currentUser, workListSupervisors]);
 
   const activeReportesOrSnapshot = useMemo<EmployeeReport[]>(() => {
@@ -6273,14 +6325,28 @@ export default function App() {
                       };
                       const allowedNorm = new Set(workListSupervisors.map(normSup).filter(Boolean));
                       const allowedTok = new Set(workListSupervisors.map(tokSup).filter(Boolean));
-                      return Object.values(empleadosDB).filter(e => {
-                        if (!isEmployeeActive(e)) return false;
-                        const k = normSup(e.jefe);
+                      const matchesSupName = (val: unknown) => {
+                        const k = normSup(val);
                         if (!k) return false;
                         if (allowedNorm.has(k)) return true;
-                        const tk = tokSup(e.jefe);
+                        const tk = tokSup(val);
                         return Boolean(tk) && allowedTok.has(tk);
+                      };
+                      const activeAll = Object.values(empleadosDB).filter(e => isEmployeeActive(e));
+                      const matched = activeAll.filter(e => {
+                        if (currentUser.id && e.supervisorUserId === currentUser.id) return true;
+                        return matchesSupName(e.jefe) || matchesSupName((e as any).supervisor);
                       });
+                      // Para supervisores no-admin, el servidor ya aisló empleadosDB a solo su equipo
+                      if (
+                        matched.length === 0 &&
+                        currentUser.role !== 'admin' &&
+                        currentUser.role !== 'rh' &&
+                        activeAll.length > 0
+                      ) {
+                        return activeAll;
+                      }
+                      return matched;
                     })()}
                     weeklyReports={
                       isCurrentWeekDispersed || userHasModuleAccess(currentUser, 'nomina')
@@ -6300,17 +6366,44 @@ export default function App() {
                             };
                             const allowedNorm = new Set(workListSupervisors.map(normSup).filter(Boolean));
                             const allowedTok = new Set(workListSupervisors.map(tokSup).filter(Boolean));
-                            return activeReportesOrSnapshot.filter(r => {
+                            const matchesSupName = (val: unknown) => {
+                              const k = normSup(val);
+                              if (!k) return false;
+                              if (allowedNorm.has(k)) return true;
+                              const tk = tokSup(val);
+                              return Boolean(tk) && allowedTok.has(tk);
+                            };
+                            const activeReportsAll = activeReportesOrSnapshot.filter(r => {
                               const normId = normalizeEmployeeId(r.empleado.id) || r.empleado.id;
                               const dbEmp = empleadosDB[normId] || empleadosDB[r.empleado.id];
                               if (dbEmp && !isEmployeeActive(dbEmp)) return false;
-                              if (!isEmployeeActive(r.empleado)) return false;
-                              const k = normSup(r.empleado.jefe);
-                              if (!k) return false;
-                              if (allowedNorm.has(k)) return true;
-                              const tk = tokSup(r.empleado.jefe);
-                              return Boolean(tk) && allowedTok.has(tk);
+                              return isEmployeeActive(r.empleado);
                             });
+                            const matched = activeReportsAll.filter(r => {
+                              const normId = normalizeEmployeeId(r.empleado.id) || r.empleado.id;
+                              const dbEmp = empleadosDB[normId] || empleadosDB[r.empleado.id];
+                              if (
+                                currentUser.id &&
+                                (r.empleado.supervisorUserId === currentUser.id ||
+                                  dbEmp?.supervisorUserId === currentUser.id)
+                              ) {
+                                return true;
+                              }
+                              return (
+                                matchesSupName(r.empleado.jefe) ||
+                                matchesSupName(dbEmp?.jefe) ||
+                                matchesSupName((r.empleado as any).supervisor)
+                              );
+                            });
+                            if (
+                              matched.length === 0 &&
+                              currentUser.role !== 'admin' &&
+                              currentUser.role !== 'rh' &&
+                              activeReportsAll.length > 0
+                            ) {
+                              return activeReportsAll;
+                            }
+                            return matched;
                           })()
                         : []
                     }

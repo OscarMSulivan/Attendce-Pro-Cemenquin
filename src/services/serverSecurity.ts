@@ -352,7 +352,15 @@ export function sanitizePortalStateForUser(
     return list.filter((r: any) => {
       const emp = r?.empleado;
       if (!emp) return false;
-      return isAllowedEmpId(emp.id) || matchesAllowedList(emp.jefe);
+      const inDirectOwner = Boolean(
+        selfId && emp.supervisorUserId && String(emp.supervisorUserId) === selfId
+      );
+      return (
+        inDirectOwner ||
+        isAllowedEmpId(emp.id) ||
+        matchesAllowedList(emp.jefe) ||
+        matchesAllowedList(emp.supervisor)
+      );
     });
   };
   const sanitizedReportes = filterReportList(db.reportes);
@@ -361,7 +369,26 @@ export function sanitizePortalStateForUser(
         .filter((d: any) => {
           if (!d || typeof d !== 'object') return false;
           const targets = Array.isArray(d.supervisoresNotificados) ? d.supervisoresNotificados : [];
-          return targets.length === 0 || targets.some((t: unknown) => matchesAllowedList(t));
+          if (targets.length === 0 || targets.some((t: unknown) => matchesAllowedList(t))) {
+            return true;
+          }
+          // También incluir la dispersión si su snapshot contiene empleados bajo responsabilidad de este supervisor
+          if (Array.isArray(d.reportesSnapshot)) {
+            return d.reportesSnapshot.some((r: any) => {
+              const emp = r?.empleado;
+              if (!emp) return false;
+              const inDirectOwner = Boolean(
+                selfId && emp.supervisorUserId && String(emp.supervisorUserId) === selfId
+              );
+              return (
+                inDirectOwner ||
+                isAllowedEmpId(emp.id) ||
+                matchesAllowedList(emp.jefe) ||
+                matchesAllowedList(emp.supervisor)
+              );
+            });
+          }
+          return false;
         })
         .map((d: any) => ({
           ...d,

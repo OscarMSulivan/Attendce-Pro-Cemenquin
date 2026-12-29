@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   FileSpreadsheet, 
@@ -116,13 +116,49 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
     mode: ResolutionMode;
   } | null>(null);
 
+  const normSup = useCallback(
+    (v: unknown) =>
+      String(v || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase(),
+    []
+  );
+
+  const matchesSupName = useCallback(
+    (a: unknown, b: unknown) => {
+      const na = normSup(a);
+      const nb = normSup(b);
+      if (!na || !nb) return false;
+      if (na === nb) return true;
+      const ta = na.split(' ').filter(Boolean);
+      const tb = nb.split(' ').filter(Boolean);
+      return ta.length >= 2 && ta.length === tb.length && ta.sort().join(' ') === tb.sort().join(' ');
+    },
+    [normSup]
+  );
+
   // Todas las listas de nómina asignadas a este usuario (o listas del catálogo si es Admin/RH sin lista específica restringida)
   const userAssignedLists = useMemo(() => {
     const lists = getUserAllowedLists(currentUser);
-    if (lists.length > 0) return lists;
-    if (availableSupervisorLists.length > 0) return availableSupervisorLists;
+    const merged = [...lists];
+    if (merged.length === 0 && availableSupervisorLists.length > 0) {
+      merged.push(...availableSupervisorLists);
+    }
+    // Asegurar que cualquier lista real presente en assignedEmployees no quede oculta por diferencia de formato
+    assignedEmployees.forEach(e => {
+      const j = (e.jefe || '').trim().toUpperCase();
+      if (j && !merged.some(existing => matchesSupName(existing, j))) {
+        merged.push(j);
+      }
+    });
+    if (merged.length > 0) return merged;
     return [currentUser.supervisorName || currentUser.name.toUpperCase()];
-  }, [currentUser, availableSupervisorLists]);
+  }, [currentUser, availableSupervisorLists, assignedEmployees, matchesSupName]);
 
   const [selectedListForWork, setSelectedListForWork] = useState<string>(
     () => userAssignedLists[0] || ''
@@ -135,14 +171,28 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
 
   // Buscar si RH dispersó la semana actual (o una dispersión abierta vigente) específicamente para esta lista de supervisor
   const currentDispersal = useMemo(() => {
+    const dispersalHasTarget = (d: PayrollDispersal) => {
+      if (d.supervisoresNotificados.some(s => matchesSupName(s, targetSupervisor))) {
+        return true;
+      }
+      if (Array.isArray(d.reportesSnapshot) && d.reportesSnapshot.length > 0) {
+        return d.reportesSnapshot.some((r: any) => {
+          const emp = r?.empleado;
+          if (!emp) return false;
+          if (currentUser.id && emp.supervisorUserId === currentUser.id) return true;
+          return matchesSupName(emp.jefe, targetSupervisor) || matchesSupName(emp.supervisor, targetSupervisor);
+        });
+      }
+      return false;
+    };
+
     const exactMatch = dispersals.find(d => d.semanaNumero === currentWeekNumber);
     if (
       exactMatch &&
       !exactMatch.cancelada &&
       !exactMatch.cerrada &&
-      exactMatch.supervisoresNotificados.some(
-        s => s.trim().toUpperCase() === targetSupervisor.trim().toUpperCase()
-      )
+      !exactMatch.pendienteDispersar &&
+      dispersalHasTarget(exactMatch)
     ) {
       return exactMatch;
     }
@@ -150,23 +200,29 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
       d =>
         !d.cancelada &&
         !d.cerrada &&
-        d.supervisoresNotificados.some(
-          s => s.trim().toUpperCase() === targetSupervisor.trim().toUpperCase()
-        )
+        !d.pendienteDispersar &&
+        dispersalHasTarget(d)
     );
     if (activeForTarget) return activeForTarget;
     // Si la semana actual está cerrada, no mostrarla al supervisor
     if (exactMatch?.cerrada) return undefined;
-    return exactMatch;
-  }, [dispersals, currentWeekNumber, targetSupervisor]);
+    // Fallback: si el supervisor solo tiene 1 lista y el servidor ya filtró dispersals a solo las suyas
+    if (userAssignedLists.length <= 1) {
+      return dispersals.find(d => !d.cancelada && !d.cerrada && !d.pendienteDispersar);
+    }
+    return exactMatch && !exactMatch.cerrada ? exactMatch : undefined;
+  }, [dispersals, currentWeekNumber, targetSupervisor, matchesSupName, currentUser.id, userAssignedLists.length]);
 
   // Filtrar empleados y reportes de la semana correspondientes a la lista seleccionada actualmente
   const activeListEmployees = useMemo(() => {
     if (userAssignedLists.length <= 1) return assignedEmployees;
     return assignedEmployees.filter(
-      e => (e.jefe || '').trim().toUpperCase() === targetSupervisor
+      e =>
+        (currentUser.id && e.supervisorUserId === currentUser.id && matchesSupName(e.jefe || targetSupervisor, targetSupervisor)) ||
+        matchesSupName(e.jefe, targetSupervisor) ||
+        matchesSupName((e as any).supervisor, targetSupervisor)
     );
-  }, [assignedEmployees, userAssignedLists.length, targetSupervisor]);
+  }, [assignedEmployees, userAssignedLists.length, targetSupervisor, matchesSupName, currentUser.id]);
 
   const activeListWeeklyReports = useMemo(() => {
     // Si no hay ninguna dispersión abierta para este supervisor (ej. RH cerró la nómina), ocultar los reportes
@@ -174,34 +230,36 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
       return [];
     }
 
+    const matchesRepTarget = (r: EmployeeReport) => {
+      if (userAssignedLists.length <= 1) return true;
+      if (currentUser.id && r.empleado?.supervisorUserId === currentUser.id && matchesSupName(r.empleado?.jefe || targetSupervisor, targetSupervisor)) {
+        return true;
+      }
+      return (
+        matchesSupName(r.empleado?.jefe, targetSupervisor) ||
+        matchesSupName((r.empleado as any)?.supervisor, targetSupervisor)
+      );
+    };
+
     if (
       Array.isArray(currentDispersal.reportesSnapshot) &&
       currentDispersal.reportesSnapshot.length > 0 &&
       currentDispersal.semanaNumero !== currentWeekNumber
     ) {
-      return (currentDispersal.reportesSnapshot as EmployeeReport[]).filter(
-        r => (r.empleado?.jefe || '').trim().toUpperCase() === targetSupervisor
-      );
+      return (currentDispersal.reportesSnapshot as EmployeeReport[]).filter(matchesRepTarget);
     }
 
-    const filteredPrimary =
-      userAssignedLists.length <= 1
-        ? weeklyReports
-        : weeklyReports.filter(
-            r => (r.empleado.jefe || '').trim().toUpperCase() === targetSupervisor
-          );
+    const filteredPrimary = weeklyReports.filter(matchesRepTarget);
     if (filteredPrimary.length > 0) return filteredPrimary;
 
     if (
       Array.isArray(currentDispersal.reportesSnapshot) &&
       currentDispersal.reportesSnapshot.length > 0
     ) {
-      return (currentDispersal.reportesSnapshot as EmployeeReport[]).filter(
-        r => (r.empleado?.jefe || '').trim().toUpperCase() === targetSupervisor
-      );
+      return (currentDispersal.reportesSnapshot as EmployeeReport[]).filter(matchesRepTarget);
     }
     return [];
-  }, [weeklyReports, userAssignedLists.length, targetSupervisor, currentDispersal, currentWeekNumber]);
+  }, [weeklyReports, userAssignedLists.length, targetSupervisor, currentDispersal, currentWeekNumber, matchesSupName, currentUser.id]);
 
   // Estados para el modal de liberación de nómina
   const [isWorkingOnRelease, setIsWorkingOnRelease] = useState(false);
@@ -631,19 +689,21 @@ export const SupervisorWorkspaceView: React.FC<SupervisorWorkspaceViewProps> = (
                       d.semanaNumero === currentWeekNumber &&
                       !d.cancelada &&
                       !d.cerrada &&
-                      d.supervisoresNotificados.some((s) => s.trim().toUpperCase() === upper)
+                      !d.pendienteDispersar &&
+                      d.supervisoresNotificados.some((s) => matchesSupName(s, lName))
                   ) ||
                   dispersals.find(
                     (d) =>
                       !d.cancelada &&
                       !d.cerrada &&
-                      d.supervisoresNotificados.some((s) => s.trim().toUpperCase() === upper)
+                      !d.pendienteDispersar &&
+                      d.supervisoresNotificados.some((s) => matchesSupName(s, lName))
                   );
                 const wk = dispForList?.semanaNumero ?? currentWeekNumber;
                 const rel = releases[`${wk}_${lName}`] || releases[`${wk}_${upper}`];
                 const released = rel?.status === 'liberado';
                 const empCount = assignedEmployees.filter(
-                  (e) => (e.jefe || '').trim().toUpperCase() === upper
+                  (e) => matchesSupName(e.jefe, lName) || matchesSupName((e as any).supervisor, lName)
                 ).length;
                 return { name: lName, week: wk, released, dispersed: Boolean(dispForList), empCount };
               });
